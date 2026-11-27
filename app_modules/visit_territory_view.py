@@ -1,0 +1,514 @@
+"""Field visits, route/territory assignment, follow-up closure, conversion, and coverage tabs."""
+
+from __future__ import annotations
+
+from datetime import date
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
+
+from app_modules.common import csv_download
+from core.database import (
+    ensure_invoice_detail,
+    insert_field_visit,
+    load_customer_assignments,
+    load_field_visits,
+    load_invoices,
+    load_visit_followups,
+    save_customer_assignment,
+    update_field_visit,
+    update_visit_followup,
+)
+from core.formatting import format_inr
+from core.sales_calculations import (
+    STANDARD_VISIT_OUTCOMES,
+    VISIT_PRIORITIES,
+    compute_rep_activity_dashboard,
+    compute_territory_coverage,
+    compute_visit_conversion,
+)
+
+
+def render_field_visits_tab(con, key: str, cust: pd.DataFrame, selected=None) -> None:
+    """Render route/territory assignment, visit planner, follow-up closure, and rep activity."""
+    st.subheader("Sales team visit planner, follow-ups & activity")
+    st.caption(
+        "Plan territory visits, record standardised outcomes, manage follow-up closures, and view representative activity. "
+        "Entries are operational records, not inferred from Marg transactions."
+    )
+    if "visit_saved_msg" in st.session_state:
+        st.success(st.session_state.pop("visit_saved_msg"))
+
+    assignments = load_customer_assignments(con)
+    asgn_map = (
+        assignments.set_index("customer_code").to_dict("index")
+        if not assignments.empty
+        else {}
+    )
+    loc_map = cust.set_index("code")["location"].to_dict()
+
+    with st.expander("Assign customers to sales representatives & territories"):
+        with st.form("customer_assignment_form"):
+            a1, a2, a3 = st.columns(3)
+            acust = a1.selectbox(
+                "Customer",
+                cust.sort_values("customer_name").code.tolist(),
+                format_func=lambda x: f"{x} · {cust.loc[cust.code.eq(x), 'customer_name'].iloc[0]}",
+                key="asgn_cust_code",
+            )
+            cur_a = asgn_map.get(acust, {})
+            arep = a2.text_input(
+                "Assigned sales representative",
+                value=str(cur_a.get("assigned_rep", "") or ""),
+            )
+            aterr = a3.text_input(
+                "Territory / route",
+                value=str(cur_a.get("territory", "") or loc_map.get(acust, "")),
+            )
+            if st.form_submit_button("Save customer assignment"):
+                save_customer_assignment(
+                    con, customer_code=acust, assigned_rep=arep, territory=aterr
+                )
+                st.session_state["visit_saved_msg"] = f"Saved territory/rep assignment for {acust}."
+                st.rerun()
+
+    with st.form("field_visit_form", clear_on_submit=True):
+        st.markdown("**Schedule a visit or record a completed visit**")
+        a, b, c, d = st.columns(4)
+        visit_date = a.date_input("Visit date", value=date.today())
+        representative = b.text_input("Sales representative", placeholder="Enter team member name")
+        status = c.selectbox("Visit status", ["Planned", "Completed", "Cancelled", "No-show"])
+        priority = d.selectbox("Visit priority", list(VISIT_PRIORITIES), index=2)
+
+        d1, d2, d3 = st.columns(3)
+        customer_code = d1.selectbox(
+            "Customer",
+            cust.sort_values("customer_name").code.tolist(),
+            format_func=lambda x: f"{x} · {cust.loc[cust.code.eq(x), 'customer_name'].iloc[0]}",
+        )
+        territory = d2.text_input(
+            "Territory / route (optional)",
+            placeholder="Defaults to customer/assigned territory",
+        )
+        purpose = d3.selectbox(
+            "Visit purpose",
+            [
+                "Routine relationship visit",
+                "Reactivation / dormant customer",
+                "Replenishment discussion",
+                "New product/category discussion",
+                "Order follow-up",
+                "Service issue follow-up",
+                "Payment/document follow-up",
+                "Other",
+            ],
+        )
+
+        o1, o2, o3 = st.columns(3)
+        outcome = o1.selectbox("Visit outcome", list(STANDARD_VISIT_OUTCOMES))
+        order_value = o2.number_input(
+            "Manual reported order value (₹)", min_value=0.0, value=0.0, step=500.0
+        )
+        next_followup = o3.date_input("Next follow-up date (optional)", value=None)
+        notes = st.text_area(
+            "Visit notes / requirements / commitments",
+            placeholder="Record only what was actually discussed or observed.",
+        )
+        submitted = st.form_submit_button("Save visit record", type="primary")
+        if submitted:
+            rep = representative.strip()
+            if not rep:
+                st.error("Enter the sales representative name before saving.")
+            elif status == "Completed" and outcome == "Pending":
+                st.error("Select an actual outcome for a completed visit.")
+            elif next_followup and next_followup < visit_date:
+                st.error("Next follow-up date cannot be earlier than the visit date.")
+            else:
+                customer_name = cust.loc[cust.code.eq(customer_code), "customer_name"].iloc[0]
+                eff_terr = (
+                    territory.strip()
+                    or str(asgn_map.get(customer_code, {}).get("territory", "") or "")
+                    or str(loc_map.get(customer_code, "") or "")
+                )
+                insert_field_visit(
+                    con,
+                    visit_date=visit_date.isoformat(),
+                    representative=rep,
+                    customer_code=customer_code,
+                    customer_name=customer_name,
+                    purpose=purpose,
+                    status=status,
+                    outcome=outcome,
+                    order_value=float(order_value),
+                    next_followup=next_followup.isoformat() if next_followup else None,
+                    notes=notes.strip(),
+                    snapshot_key=key,
+                    territory=eff_terr,
+                    priority=priority,
+                )
+                st.session_state["visit_saved_msg"] = "Visit record saved."
+                st.rerun()
+
+    visits = load_field_visits(con)
+    followups = load_visit_followups(con)
+    if visits.empty:
+        st.info(
+            "No field visits have been recorded yet. Start by adding a planned visit or a completed visit above."
+        )
+        return
+
+    visits["visit_date"] = pd.to_datetime(visits["visit_date"], errors="coerce")
+    visits["next_followup"] = pd.to_datetime(visits["next_followup"], errors="coerce")
+    today = pd.Timestamp(date.today())
+    overdue_visits = visits[
+        (visits.status == "Planned") & visits.visit_date.notna() & (visits.visit_date < today)
+    ]
+    completed = visits[visits.status.eq("Completed")]
+    pending_fups = (
+        followups[followups["status"].isin(["Pending", "In Progress"])]
+        if not followups.empty
+        else pd.DataFrame()
+    )
+    due_fups = (
+        pending_fups[pd.to_datetime(pending_fups["followup_date"], errors="coerce") <= today]
+        if not pending_fups.empty
+        else pd.DataFrame()
+    )
+
+    v1, v2, v3, v4, v5 = st.columns(5)
+    v1.metric("Visit records", len(visits))
+    v2.metric("Completed visits", len(completed))
+    v3.metric("Planned visits", int(visits.status.eq("Planned").sum()))
+    v4.metric("Overdue planned visits", len(overdue_visits))
+    v5.metric("Follow-ups due / pending", f"{len(due_fups)} / {len(pending_fups)}")
+
+    st.markdown("**Follow-up management & closure**")
+    if followups.empty:
+        st.info("No follow-ups scheduled yet.")
+    else:
+        st.dataframe(followups, width="stretch", alt="Visit follow-ups register")
+        fup_map = followups.set_index("followup_id").to_dict("index")
+        sel_fid = st.selectbox(
+            "Select follow-up to update / close",
+            followups["followup_id"].tolist(),
+            format_func=lambda fid: f"#{fid} · {fup_map[fid]['customer_name']} · due {fup_map[fid]['followup_date']} ({fup_map[fid]['status']})",
+            key="edit_followup_id",
+        )
+        cur_f = fup_map[sel_fid]
+        with st.form("update_followup_form"):
+            fu1, fu2, fu3, fu4 = st.columns(4)
+            f_opts = ["Pending", "In Progress", "Completed", "Cancelled"]
+            f_status = fu1.selectbox(
+                "Follow-up status",
+                f_opts,
+                index=f_opts.index(cur_f["status"]) if cur_f["status"] in f_opts else 0,
+            )
+            f_prio = fu2.selectbox(
+                "Priority",
+                list(VISIT_PRIORITIES),
+                index=list(VISIT_PRIORITIES).index(cur_f["priority"])
+                if cur_f["priority"] in VISIT_PRIORITIES
+                else 2,
+            )
+            f_rep = fu3.text_input("Assigned person", value=str(cur_f.get("assigned_to", "") or ""))
+            f_dt = fu4.date_input(
+                "Follow-up date",
+                value=pd.to_datetime(cur_f["followup_date"], errors="coerce").date(),
+            )
+            f_notes = st.text_area("Follow-up notes", value=str(cur_f.get("notes", "") or ""))
+            if st.form_submit_button("Update follow-up"):
+                update_visit_followup(
+                    con,
+                    followup_id=int(sel_fid),
+                    status=f_status,
+                    assigned_to=f_rep,
+                    followup_date=f_dt.isoformat(),
+                    priority=f_prio,
+                    notes=f_notes,
+                )
+                st.session_state["visit_saved_msg"] = f"Follow-up #{sel_fid} updated to {f_status}."
+                st.rerun()
+
+    st.markdown("**Visit register**")
+    f1, f2, f3 = st.columns(3)
+    rep_filter = f1.multiselect(
+        "Filter by representative", sorted(visits.representative.dropna().unique().tolist())
+    )
+    status_filter = f2.multiselect(
+        "Filter by status",
+        sorted(visits.status.dropna().unique().tolist()),
+        default=sorted(visits.status.dropna().unique().tolist()),
+    )
+    terr_opts = sorted([t for t in visits.get("territory", pd.Series(dtype=str)).dropna().unique().tolist() if str(t).strip()])
+    terr_filter = f3.multiselect("Filter by territory", terr_opts)
+
+    filtered = visits[visits.status.isin(status_filter)]
+    if rep_filter:
+        filtered = filtered[filtered.representative.isin(rep_filter)]
+    if terr_filter and "territory" in filtered.columns:
+        filtered = filtered[filtered.territory.isin(terr_filter)]
+
+    display = filtered.copy()
+    display["visit_date"] = display.visit_date.dt.strftime("%Y-%m-%d")
+    display["next_followup"] = display.next_followup.dt.strftime("%Y-%m-%d")
+    fields = [
+        c
+        for c in [
+            "visit_id",
+            "visit_date",
+            "representative",
+            "customer_code",
+            "customer_name",
+            "territory",
+            "priority",
+            "purpose",
+            "status",
+            "outcome",
+            "order_value",
+            "next_followup",
+            "followup_status",
+            "notes",
+        ]
+        if c in display.columns
+    ]
+    st.dataframe(display[fields], width="stretch", height=360, alt="Field visit register")
+    csv_download(
+        display[fields], "aaradhya_field_visit_register.csv", "Download filtered field visit register"
+    )
+    csv_download(
+        visits.assign(
+            visit_date=visits.visit_date.dt.strftime("%Y-%m-%d"),
+            next_followup=visits.next_followup.dt.strftime("%Y-%m-%d"),
+        )[fields],
+        "aaradhya_all_field_visits.csv",
+        "Download all field visits",
+    )
+
+    with st.expander("Update an existing visit's completion status / outcome"):
+        v_map = visits.set_index("visit_id").to_dict("index")
+        sel_vid = st.selectbox(
+            "Select visit ID",
+            visits["visit_id"].tolist(),
+            format_func=lambda vid: f"#{vid} · {v_map[vid]['customer_name']} ({v_map[vid]['status']})",
+            key="edit_visit_id",
+        )
+        cur_v = v_map[sel_vid]
+        with st.form("update_visit_form"):
+            uv1, uv2, uv3 = st.columns(3)
+            st_opts = ["Planned", "Completed", "Cancelled", "No-show"]
+            uv_status = uv1.selectbox(
+                "Visit status",
+                st_opts,
+                index=st_opts.index(cur_v["status"]) if cur_v["status"] in st_opts else 0,
+            )
+            out_opts = list(STANDARD_VISIT_OUTCOMES)
+            if cur_v["outcome"] not in out_opts:
+                out_opts.append(cur_v["outcome"])
+            uv_outcome = uv2.selectbox(
+                "Visit outcome", out_opts, index=out_opts.index(cur_v["outcome"])
+            )
+            uv_val = uv3.number_input(
+                "Manual reported order value (₹)",
+                min_value=0.0,
+                value=float(cur_v.get("order_value") or 0.0),
+                step=500.0,
+            )
+            uv_notes = st.text_area("Notes", value=str(cur_v.get("notes", "") or ""))
+            if st.form_submit_button("Update visit"):
+                if uv_status == "Completed" and uv_outcome == "Pending":
+                    st.error("Select an actual outcome for a completed visit.")
+                else:
+                    update_field_visit(
+                        con,
+                        visit_id=int(sel_vid),
+                        status=uv_status,
+                        outcome=uv_outcome,
+                        order_value=float(uv_val),
+                        notes=uv_notes,
+                    )
+                    st.session_state["visit_saved_msg"] = f"Visit #{sel_vid} updated."
+                    st.rerun()
+
+    st.markdown("**Sales representative activity dashboard**")
+    conv_res = None
+    if selected is not None:
+        invdf = load_invoices(con, key)
+        comp_v = visits[visits["status"] == "Completed"]
+        if not invdf.empty and not comp_v.empty:
+            conv_res = compute_visit_conversion(
+                invdf, comp_v, selected.cutoff_date, lookahead_days=30, cust_df=cust
+            )
+    rep_dash = compute_rep_activity_dashboard(visits, followups, conv_res)
+    if not rep_dash.empty:
+        st.dataframe(
+            rep_dash.style.format(
+                {
+                    "recorded_sales_following_visits": lambda v: format_inr(v),
+                    "reported_order_value_manual": lambda v: format_inr(v),
+                }
+            ),
+            width="stretch",
+            alt="Representative activity dashboard",
+        )
+        csv_download(
+            rep_dash,
+            "aaradhya_rep_activity_dashboard.csv",
+            "Download representative activity CSV",
+        )
+    st.caption(
+        "Order values reported during visits are manual entries, not reconciled Marg invoices. "
+        "Do not use visit counts or post-visit sales as a standalone employee-performance score; "
+        "territory mix, customer size, and observation windows matter."
+    )
+
+
+def render_visit_conversion_tab(
+    con, archive_dir: Path, selected, key: str, cust: pd.DataFrame | None = None
+) -> None:
+    """Render visit-to-sales conversion tab with purpose, territory, rep, and time-to-purchase."""
+    st.subheader("Visit-to-sales conversion intelligence")
+    st.caption(
+        "Measures subsequent invoiced purchases after completed visits. This is an observed time association, not proof that a visit caused the sale."
+    )
+    invoice_count = ensure_invoice_detail(con, archive_dir, selected)
+    if invoice_count == 0:
+        st.warning(
+            "Invoice-level detail is not available for this snapshot. Confirm that its original ZIP remains in the snapshots folder."
+        )
+        return
+
+    lookahead = st.selectbox("Post-visit observation window (days)", [7, 14, 30, 60, 90], index=2)
+    invdf = load_invoices(con, key)
+    vdf = load_field_visits(con, completed_only=True)
+    if vdf.empty:
+        st.info(
+            "No completed visits recorded yet. Record completed visits in the Field visits tab to begin measuring subsequent purchases."
+        )
+        return
+
+    conv = compute_visit_conversion(invdf, vdf, selected.cutoff_date, lookahead, cust_df=cust)
+    x1, x2, x3, x4, x5 = st.columns(5)
+    x1.metric("Completed visits", f"{conv['total_visits']:,}")
+    x2.metric("Visits followed by purchase", f"{conv['converted']:,}")
+    x3.metric("Observed conversion rate", f"{conv['rate']:.1f}%")
+    x4.metric("Subsequent invoiced sales", format_inr(conv["subsequent_sales"]))
+    x5.metric(
+        "Avg days to purchase",
+        f"{conv['avg_days_to_purchase']:.1f} d" if conv["avg_days_to_purchase"] is not None else "N/A",
+    )
+
+    visit_out = conv["visit_out"]
+    st.markdown("**Visit-level observed purchase outcomes**")
+    st.dataframe(
+        visit_out, width="stretch", height=360, alt="Visit-level observed purchase outcomes"
+    )
+    csv_download(
+        visit_out,
+        "aaradhya_visit_to_sales_conversion.csv",
+        "Download visit conversion report CSV",
+    )
+
+    if not visit_out.empty:
+        c1, c2 = st.columns(2)
+        with c1:
+            st.markdown("**Conversion by representative**")
+            st.dataframe(
+                conv["rep_summary"],
+                width="stretch",
+                alt="Representative-wise observed conversion outcomes",
+            )
+            csv_download(
+                conv["rep_summary"],
+                "aaradhya_representative_conversion_summary.csv",
+                "Download representative conversion summary CSV",
+            )
+        with c2:
+            st.markdown("**Conversion by visit purpose**")
+            st.dataframe(
+                conv["purpose_summary"],
+                width="stretch",
+                alt="Purpose-wise observed conversion outcomes",
+            )
+        st.markdown("**Conversion by territory**")
+        st.dataframe(
+            conv["territory_summary"],
+            width="stretch",
+            alt="Territory-wise observed conversion outcomes",
+        )
+
+    st.caption(
+        f"{conv['immature']} completed visits are excluded from the conversion-rate denominator because the selected snapshot does not yet cover the full {lookahead}-day observation window after those visits. Each invoice is assigned at most once to the most recent preceding completed visit for that customer. This is an observed association, not causal attribution."
+    )
+
+
+def render_customer_coverage_tab(con, cust: pd.DataFrame) -> None:
+    """Render customer and territory visit coverage tab."""
+    st.subheader("Customer coverage and territory planning")
+    st.caption(
+        "Shows customer records with no recorded completed visit or an elapsed period since the latest completed visit. It does not establish market share, competitor coverage or unmet demand."
+    )
+    all_visits = load_field_visits(con, completed_only=True)
+    assignments = load_customer_assignments(con)
+    coverage, area_summary = compute_territory_coverage(
+        cust, all_visits, assignments=assignments
+    )
+
+    a, b, c, d = st.columns(4)
+    a.metric("Customers in selected snapshot", len(coverage))
+    b.metric("No completed visit recorded", int(coverage.last_completed_visit.isna().sum()))
+    c.metric("Last visit over 60 days", int((coverage.days_since_completed_visit > 60).sum()))
+    d.metric("Visited within 30 days", int((coverage.days_since_completed_visit <= 30).sum()))
+
+    st.markdown("**Territory / area summary**")
+    st.dataframe(
+        area_summary.sort_values(["no_completed_visit", "over_60_days"], ascending=False).style.format(
+            {"recorded_sales": lambda v: format_inr(v), "no_visit_pct": "{:.1f}%"}
+        ),
+        width="stretch",
+        alt="Territory coverage summary",
+    )
+    csv_download(
+        area_summary,
+        "aaradhya_territory_coverage_summary.csv",
+        "Download territory coverage summary CSV",
+    )
+
+    st.markdown("**Customer-level visit coverage**")
+    statuses = sorted(coverage.visit_coverage_status.unique().tolist())
+    selected_status = st.multiselect("Coverage status", statuses, default=statuses)
+    areas = sorted(coverage.territory.unique().tolist())
+    selected_areas = st.multiselect("Territory / area", areas, default=areas)
+    covered = coverage[
+        coverage.visit_coverage_status.isin(selected_status) & coverage.territory.isin(selected_areas)
+    ].copy()
+    covered["last_completed_visit"] = covered.last_completed_visit.dt.strftime("%Y-%m-%d")
+    fields = [
+        "code",
+        "customer_name",
+        "territory",
+        "assigned_rep",
+        "visit_coverage_status",
+        "planning_priority",
+        "last_completed_visit",
+        "days_since_completed_visit",
+        "last_visit_representative",
+        "segment",
+        "growth_score",
+        "total_sales",
+        "invoice_count",
+    ]
+    st.dataframe(
+        covered[fields].sort_values(["planning_priority", "growth_score"], ascending=[True, False]),
+        width="stretch",
+        height=440,
+        alt="Customer-level visit coverage",
+    )
+    csv_download(
+        covered[fields],
+        "aaradhya_customer_visit_coverage.csv",
+        "Download customer visit coverage CSV",
+    )
+    st.caption(
+        "Coverage is based only on visit records entered in this application. A missing visit record means “not recorded here”, not proof that the customer was never visited. Location summaries depend on CITY and AREA fields in order.csv and optional territory assignments."
+    )

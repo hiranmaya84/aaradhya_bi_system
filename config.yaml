@@ -1,0 +1,17 @@
+# Aaradhya Continuous BI System v1.6 Configuration
+thresholds:
+  attention_days: 30
+  dormant_days: 60
+  critical_inactive_days: 90
+  decline_threshold_pct: 20.0
+  moderate_decline_pct: 5.0
+  growth_threshold_pct: 20.0
+  new_customer_window_days: 30
+  reactivated_gap_days: 60
+  narrow_breadth_threshold: 8
+  dedup_cooldown_days: 14
+  default_action_due_days: 7
+
+reporting:
+  default_period: "Daily operations"
+  matrix_top_products: 25

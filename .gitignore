@@ -1,0 +1,17 @@
+# Python & virtual environments
+.venv/
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+
+# Runtime SQLite databases, backups, logs, and uploaded snapshot archives
+data/*.sqlite
+data/*.sqlite-*
+backups/
+logs/
+snapshots/*.zip
+
+# OS / IDE clutter
+.DS_Store
+Thumbs.db

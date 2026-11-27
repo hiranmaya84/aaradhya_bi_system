@@ -1,0 +1,48 @@
+"""YAML configuration loader with safe defaults for Aaradhya Continuous BI System."""
+
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    "thresholds": {
+        "attention_days": 30,
+        "dormant_days": 60,
+        "critical_inactive_days": 90,
+        "decline_threshold_pct": 20.0,
+        "moderate_decline_pct": 5.0,
+        "growth_threshold_pct": 20.0,
+        "new_customer_window_days": 30,
+        "reactivated_gap_days": 60,
+        "narrow_breadth_threshold": 8,
+        "dedup_cooldown_days": 14,
+        "default_action_due_days": 7,
+    },
+    "reporting": {
+        "default_period": "Daily operations",
+        "matrix_top_products": 25,
+    },
+}
+
+
+def load_config(config_path: Path | None = None) -> dict[str, Any]:
+    """Load config.yaml merged onto safe defaults."""
+    cfg = copy.deepcopy(DEFAULT_CONFIG)
+    path = config_path or (Path(__file__).resolve().parent.parent / "config.yaml")
+    if not path.exists():
+        return cfg
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except Exception:
+        return cfg
+    if isinstance(raw, dict):
+        for section, vals in raw.items():
+            if isinstance(vals, dict) and isinstance(cfg.get(section), dict):
+                cfg[section].update(vals)
+            else:
+                cfg[section] = vals
+    return cfg

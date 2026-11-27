@@ -1,0 +1,435 @@
+"""Controlled SQLite schema versioning and safe upgrade migrations from v1.5 to v1.6."""
+
+from __future__ import annotations
+
+import shutil
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+
+CURRENT_SCHEMA_VERSION = 5
+
+
+def _ensure_migrations_table(con: sqlite3.Connection) -> None:
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            applied_at TEXT NOT NULL
+        )"""
+    )
+
+
+def get_schema_version(con: sqlite3.Connection) -> int:
+    """Return the highest applied schema migration version (0 if none)."""
+    _ensure_migrations_table(con)
+    row = con.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()
+    return int(row[0]) if row else 0
+
+
+def _table_exists(con: sqlite3.Connection, table_name: str) -> bool:
+    row = con.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table_name,)
+    ).fetchone()
+    return row is not None
+
+
+def _backup_before_migration(con: sqlite3.Connection, db_path: Path, backup_dir: Path | None) -> Path | None:
+    """Create an online SQLite backup before applying migrations on an existing database."""
+    if not db_path.exists() or db_path.stat().st_size == 0:
+        return None
+    if not _table_exists(con, "snapshots"):
+        return None
+    snap_count = con.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0]
+    if snap_count == 0:
+        return None
+
+    target_dir = backup_dir or (db_path.parent.parent / "backups")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    dest = target_dir / f"pre_migration_{stamp}_{db_path.name}"
+    dst_con = sqlite3.connect(str(dest))
+    try:
+        con.backup(dst_con)
+    finally:
+        dst_con.close()
+    return dest
+
+
+def _migration_1_v15_baseline_indexes(con: sqlite3.Connection) -> None:
+    """Ensure v1.5 baseline tables exist and add query indexes."""
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS snapshots (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, snapshot_key TEXT UNIQUE, source_file TEXT,
+        sha256 TEXT, uploaded_at TEXT, cutoff_date TEXT, period_start TEXT, period_end TEXT,
+        status TEXT, methodology TEXT, audit_json TEXT, warnings_json TEXT)"""
+    )
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS customer_metrics (
+        snapshot_key TEXT, code TEXT, payload TEXT, PRIMARY KEY(snapshot_key,code))"""
+    )
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS monthly_sales (
+        snapshot_key TEXT, month TEXT, sales REAL, invoices INTEGER, customers INTEGER,
+        PRIMARY KEY(snapshot_key,month))"""
+    )
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS product_preferences (
+        snapshot_key TEXT, code TEXT, payload TEXT, PRIMARY KEY(snapshot_key,code))"""
+    )
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS invoice_sales (
+        snapshot_key TEXT, invoice_key TEXT, customer_code TEXT, invoice_date TEXT, final_amount REAL,
+        PRIMARY KEY(snapshot_key,invoice_key))"""
+    )
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS field_visits (
+        visit_id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL,
+        visit_date TEXT NOT NULL, representative TEXT NOT NULL, customer_code TEXT NOT NULL,
+        customer_name TEXT NOT NULL, purpose TEXT NOT NULL, status TEXT NOT NULL,
+        outcome TEXT NOT NULL, order_value REAL NOT NULL DEFAULT 0,
+        next_followup TEXT, notes TEXT, snapshot_key TEXT)"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_snapshots_uploaded ON snapshots(uploaded_at DESC)"
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_invoice_sales_snap_cust_date ON invoice_sales(snapshot_key, customer_code, invoice_date)"
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_field_visits_cust_status_date ON field_visits(customer_code, status, visit_date)"
+    )
+
+
+def _migration_2_v16_phase2_tables(con: sqlite3.Connection) -> None:
+    """Add normalized customer/product/line tables, import_audit, app_settings, and audit_log."""
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS customers (
+            snapshot_key TEXT NOT NULL,
+            code TEXT NOT NULL,
+            customer_name TEXT NOT NULL,
+            city TEXT NOT NULL DEFAULT '',
+            area TEXT NOT NULL DEFAULT '',
+            is_unmatched INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(snapshot_key, code),
+            FOREIGN KEY(snapshot_key) REFERENCES snapshots(snapshot_key) ON DELETE CASCADE
+        )"""
+    )
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS products (
+            snapshot_key TEXT NOT NULL,
+            code TEXT NOT NULL,
+            product_name TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT '',
+            therapeutic_category TEXT NOT NULL DEFAULT '',
+            brand TEXT NOT NULL DEFAULT '',
+            manufacturer TEXT NOT NULL DEFAULT '',
+            product_form TEXT NOT NULL DEFAULT '',
+            strength TEXT NOT NULL DEFAULT '',
+            pack_size TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY(snapshot_key, code),
+            FOREIGN KEY(snapshot_key) REFERENCES snapshots(snapshot_key) ON DELETE CASCADE
+        )"""
+    )
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS invoice_lines (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            snapshot_key TEXT NOT NULL,
+            invoice_key TEXT NOT NULL,
+            customer_code TEXT NOT NULL,
+            invoice_date TEXT NOT NULL,
+            product_code TEXT NOT NULL,
+            product_name TEXT NOT NULL,
+            line_amount REAL NOT NULL DEFAULT 0,
+            is_unmatched_product INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY(snapshot_key) REFERENCES snapshots(snapshot_key) ON DELETE CASCADE
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_invoice_lines_snap_prod ON invoice_lines(snapshot_key, product_code)"
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_invoice_lines_snap_cust ON invoice_lines(snapshot_key, customer_code)"
+    )
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS import_audit (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            attempted_at TEXT NOT NULL,
+            source_file TEXT NOT NULL,
+            sha256 TEXT,
+            snapshot_key TEXT,
+            status TEXT NOT NULL,
+            error_message TEXT,
+            validation_json TEXT
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_import_audit_time ON import_audit(attempted_at DESC)"
+    )
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS app_settings (
+            setting_key TEXT PRIMARY KEY,
+            setting_value TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )"""
+    )
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS audit_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_at TEXT NOT NULL,
+            actor TEXT NOT NULL,
+            action TEXT NOT NULL,
+            entity_type TEXT,
+            entity_id TEXT,
+            details_json TEXT
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_audit_log_time ON audit_log(event_at DESC)"
+    )
+
+    # Backfill import_audit for pre-existing v1.5 snapshots when import_audit is empty.
+    existing_audit_count = con.execute("SELECT COUNT(*) FROM import_audit").fetchone()[0]
+    if existing_audit_count == 0:
+        snaps = con.execute(
+            "SELECT snapshot_key, source_file, sha256, uploaded_at, status, audit_json FROM snapshots ORDER BY id"
+        ).fetchall()
+        for snap_key, source_file, sha256, uploaded_at, status, audit_json in snaps:
+            con.execute(
+                """INSERT INTO import_audit(attempted_at, source_file, sha256, snapshot_key, status, error_message, validation_json)
+                   VALUES (?, ?, ?, ?, ?, NULL, ?)""",
+                (uploaded_at, source_file, sha256, snap_key, status or "Imported", audit_json),
+            )
+
+
+def _migration_3_v16_product_intelligence(con: sqlite3.Connection) -> None:
+    """Add product_metrics table and approved manual product_catalog_overrides table."""
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS product_metrics (
+            snapshot_key TEXT NOT NULL,
+            code TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            PRIMARY KEY(snapshot_key, code),
+            FOREIGN KEY(snapshot_key) REFERENCES snapshots(snapshot_key) ON DELETE CASCADE
+        )"""
+    )
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS product_catalog_overrides (
+            product_code TEXT PRIMARY KEY,
+            category TEXT NOT NULL DEFAULT '',
+            therapeutic_category TEXT NOT NULL DEFAULT '',
+            brand TEXT NOT NULL DEFAULT '',
+            manufacturer TEXT NOT NULL DEFAULT '',
+            product_form TEXT NOT NULL DEFAULT '',
+            strength TEXT NOT NULL DEFAULT '',
+            pack_size TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL
+        )"""
+    )
+
+
+def _migration_4_v16_action_centre_and_opportunities(con: sqlite3.Connection) -> None:
+    """Add actions, action_history, and opportunities tables with deduplication index."""
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS actions (
+            action_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            dedup_key TEXT NOT NULL,
+            snapshot_key TEXT,
+            customer_code TEXT NOT NULL,
+            customer_name TEXT NOT NULL,
+            action_category TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            priority TEXT NOT NULL,
+            suggested_action TEXT NOT NULL,
+            assigned_to TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            due_date TEXT,
+            status TEXT NOT NULL DEFAULT 'Open',
+            completed_at TEXT,
+            outcome TEXT NOT NULL DEFAULT '',
+            dismiss_reason TEXT NOT NULL DEFAULT '',
+            notes TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL
+        )"""
+    )
+    con.execute(
+        """CREATE UNIQUE INDEX IF NOT EXISTS idx_actions_active_dedup
+           ON actions(dedup_key)
+           WHERE status IN ('Open', 'Assigned', 'In Progress')"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_actions_status_prio_due ON actions(status, priority, due_date)"
+    )
+    con.execute("CREATE INDEX IF NOT EXISTS idx_actions_cust ON actions(customer_code)")
+
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS action_history (
+            history_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            action_id INTEGER NOT NULL,
+            changed_at TEXT NOT NULL,
+            changed_by TEXT NOT NULL,
+            old_status TEXT,
+            new_status TEXT NOT NULL,
+            assigned_to TEXT,
+            note TEXT,
+            FOREIGN KEY(action_id) REFERENCES actions(action_id) ON DELETE CASCADE
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_action_history_aid ON action_history(action_id, changed_at DESC)"
+    )
+
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS opportunities (
+            opportunity_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at TEXT NOT NULL,
+            snapshot_key TEXT,
+            customer_code TEXT NOT NULL,
+            customer_name TEXT NOT NULL,
+            opportunity_type TEXT NOT NULL,
+            priority TEXT NOT NULL DEFAULT 'Medium',
+            assigned_rep TEXT NOT NULL DEFAULT '',
+            proposed_action TEXT NOT NULL,
+            followup_date TEXT,
+            outcome TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'Identified',
+            completed_at TEXT,
+            notes TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_opportunities_status_cust ON opportunities(status, customer_code)"
+    )
+
+
+def _migration_5_v16_sales_team_enhancements(con: sqlite3.Connection) -> None:
+    """Extend field_visits and add customer_assignments, visit_followups, and visit_sales_conversion."""
+    existing_cols = {
+        row[1] for row in con.execute("PRAGMA table_info(field_visits)").fetchall()
+    }
+    if "territory" not in existing_cols:
+        con.execute("ALTER TABLE field_visits ADD COLUMN territory TEXT NOT NULL DEFAULT ''")
+    if "priority" not in existing_cols:
+        con.execute("ALTER TABLE field_visits ADD COLUMN priority TEXT NOT NULL DEFAULT 'Medium'")
+    if "followup_status" not in existing_cols:
+        con.execute(
+            "ALTER TABLE field_visits ADD COLUMN followup_status TEXT NOT NULL DEFAULT 'Open'"
+        )
+    if "followup_closed_at" not in existing_cols:
+        con.execute("ALTER TABLE field_visits ADD COLUMN followup_closed_at TEXT")
+
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS customer_assignments (
+            customer_code TEXT PRIMARY KEY,
+            assigned_rep TEXT NOT NULL DEFAULT '',
+            territory TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL
+        )"""
+    )
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS visit_followups (
+            followup_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            visit_id INTEGER NOT NULL,
+            customer_code TEXT NOT NULL,
+            customer_name TEXT NOT NULL,
+            followup_date TEXT NOT NULL,
+            priority TEXT NOT NULL DEFAULT 'Medium',
+            assigned_to TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'Pending',
+            closure_date TEXT,
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY(visit_id) REFERENCES field_visits(visit_id) ON DELETE CASCADE
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_visit_followups_status_date ON visit_followups(status, followup_date)"
+    )
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS visit_sales_conversion (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            snapshot_key TEXT NOT NULL,
+            lookahead_days INTEGER NOT NULL,
+            visit_id INTEGER NOT NULL,
+            customer_code TEXT NOT NULL,
+            subsequent_invoices INTEGER NOT NULL,
+            subsequent_sales REAL NOT NULL,
+            first_invoice_date TEXT,
+            days_to_purchase INTEGER,
+            computed_at TEXT NOT NULL,
+            UNIQUE(snapshot_key, lookahead_days, visit_id)
+        )"""
+    )
+
+    # Backfill visit_followups for existing field_visits with next_followup when table is empty.
+    f_count = con.execute("SELECT COUNT(*) FROM visit_followups").fetchone()[0]
+    if f_count == 0:
+        rows = con.execute(
+            """SELECT visit_id, customer_code, customer_name, next_followup, priority,
+                      representative, status, notes, created_at
+               FROM field_visits
+               WHERE next_followup IS NOT NULL AND TRIM(next_followup) != ''"""
+        ).fetchall()
+        for vid, ccode, cname, nfup, prio, rep, vstatus, vnotes, created_at in rows:
+            f_status = "Cancelled" if vstatus == "Cancelled" else "Pending"
+            con.execute(
+                """INSERT INTO visit_followups
+                   (visit_id, customer_code, customer_name, followup_date, priority, assigned_to,
+                    status, closure_date, notes, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)""",
+                (
+                    vid,
+                    ccode,
+                    cname,
+                    nfup,
+                    prio or "Medium",
+                    rep,
+                    f_status,
+                    vnotes or "",
+                    created_at,
+                    created_at,
+                ),
+            )
+
+
+MIGRATIONS: list[tuple[int, str, callable]] = [
+    (1, "v1.5 baseline tables and query indexes", _migration_1_v15_baseline_indexes),
+    (2, "v1.6 phase 2 normalized master/lines and audit tables", _migration_2_v16_phase2_tables),
+    (3, "v1.6 phase 3 product_metrics and approved catalog overrides", _migration_3_v16_product_intelligence),
+    (4, "v1.6 phase 4 actions, action_history, and opportunities", _migration_4_v16_action_centre_and_opportunities),
+    (5, "v1.6 phase 5 sales team assignments, follow-ups, and conversion cache", _migration_5_v16_sales_team_enhancements),
+]
+
+
+def run_migrations(
+    con: sqlite3.Connection,
+    db_path: Path | None = None,
+    backup_dir: Path | None = None,
+) -> list[int]:
+    """Run any pending schema migrations inside transactions with pre-migration backup."""
+    con.execute("PRAGMA foreign_keys = ON")
+    _ensure_migrations_table(con)
+    current = get_schema_version(con)
+    pending = [(v, name, fn) for (v, name, fn) in MIGRATIONS if v > current]
+    if not pending:
+        return []
+
+    if db_path is not None:
+        _backup_before_migration(con, db_path, backup_dir)
+
+    applied: list[int] = []
+    for version, name, fn in pending:
+        try:
+            fn(con)
+            con.execute(
+                "INSERT INTO schema_migrations(version, name, applied_at) VALUES (?, ?, ?)",
+                (version, name, datetime.now().isoformat(timespec="seconds")),
+            )
+            con.commit()
+            applied.append(version)
+        except Exception:
+            con.rollback()
+            raise
+    return applied

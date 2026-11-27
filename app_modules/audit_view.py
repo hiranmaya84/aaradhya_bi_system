@@ -1,0 +1,359 @@
+"""Sidebar snapshot upload, validation report, enhanced snapshot comparison, backup/restore, and audit log."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
+
+from app_modules.common import csv_download
+from core.backup_restore import (
+    create_database_backup,
+    create_full_backup_bundle,
+    restore_from_backup_bytes,
+)
+from core.data_import import analyze_zip
+from core.database import (
+    delete_snapshot,
+    ensure_invoice_detail,
+    load_audit_log,
+    load_customers,
+    load_import_audit,
+    load_invoice_lines,
+    load_invoices,
+    load_monthly,
+    log_audit_event,
+    log_import_attempt,
+    save_snapshot,
+)
+from core.formatting import format_inr
+from core.migrations import get_schema_version
+from core.sales_calculations import compare_snapshots_detailed
+
+
+def render_sidebar_snapshot_upload(con, archive_dir: Path) -> None:
+    """Render sidebar Marg ERP9 ZIP upload, validation, and audit logging."""
+    with st.sidebar:
+        st.header("Snapshot management")
+        upload = st.file_uploader("Upload a new Marg ERP9 export ZIP", type=["zip"])
+        if upload is not None and st.button("Validate and import snapshot", type="primary"):
+            raw = upload.getvalue()
+            digest = hashlib.sha256(raw).hexdigest()
+            try:
+                with st.spinner(
+                    "Extracting to temp workspace, validating tables, and recalculating customer intelligence…"
+                ):
+                    result = analyze_zip(raw, upload.name)
+                    ok, msg = save_snapshot(con, archive_dir, result, upload.name, raw)
+                st.session_state["last_validation_report"] = result.get("validation_report", [])
+                st.session_state["last_validation_file"] = upload.name
+                if ok:
+                    st.success(f"Snapshot imported: {msg}")
+                else:
+                    st.warning(msg)
+            except Exception as e:
+                log_import_attempt(
+                    con,
+                    source_file=upload.name,
+                    sha256=digest,
+                    snapshot_key=None,
+                    status="Failed",
+                    error_message=str(e),
+                )
+                st.error(f"Import failed; no snapshot was saved. {e}")
+        st.divider()
+        st.caption(
+            "Snapshots are append-only. Exact duplicate ZIP hashes are rejected. Existing snapshots are never overwritten."
+        )
+
+
+def render_audit_history_tab(
+    con,
+    selected,
+    snaps: pd.DataFrame,
+    *,
+    db_path: Path,
+    archive_dir: Path,
+    backup_dir: Path,
+) -> None:
+    """Render validation report, enhanced snapshot comparison, backup/restore, and audit history."""
+    if "last_validation_report" in st.session_state and st.session_state["last_validation_report"]:
+        st.subheader(
+            f"Latest import validation report ({st.session_state.get('last_validation_file', '')})"
+        )
+        st.dataframe(
+            pd.DataFrame(st.session_state["last_validation_report"]),
+            width="stretch",
+            alt="Latest import validation report",
+        )
+
+    st.subheader("Source audit and validation")
+    schema_ver = get_schema_version(con)
+    st.write(
+        {
+            "Source ZIP": selected.source_file,
+            "SHA-256": selected.sha256,
+            "Upload timestamp": selected.uploaded_at,
+            "Data cutoff": selected.cutoff_date,
+            "Sales period": f"{selected.period_start} to {selected.period_end}",
+            "Scoring methodology": selected.methodology,
+            "Database schema version": f"v{schema_ver}",
+        }
+    )
+
+    audit_data = json.loads(selected.audit_json)
+    if "validation_report" in audit_data:
+        st.markdown("**Snapshot validation report**")
+        st.dataframe(
+            pd.DataFrame(audit_data["validation_report"]),
+            width="stretch",
+            alt="Selected snapshot validation report",
+        )
+    with st.expander("Raw audit metadata JSON"):
+        st.json(audit_data)
+
+    for w in json.loads(selected.warnings_json):
+        st.warning(w)
+
+    st.subheader("Historical snapshots")
+    history = snaps[
+        [
+            "id",
+            "source_file",
+            "uploaded_at",
+            "cutoff_date",
+            "period_start",
+            "period_end",
+            "status",
+            "methodology",
+            "sha256",
+        ]
+    ]
+    st.dataframe(history, width="stretch", alt="Historical snapshots")
+
+    if len(snaps) > 1:
+        st.subheader("Snapshot comparison")
+        snap_indices = snaps.index.tolist()
+        col_a, col_b = st.columns(2)
+        idx_later = col_a.selectbox(
+            "Target (later) snapshot",
+            snap_indices,
+            index=0,
+            key="cmp_later",
+            format_func=lambda i: f"{snaps.loc[i, 'source_file']} · cutoff {snaps.loc[i, 'cutoff_date']} ({snaps.loc[i, 'uploaded_at']})",
+        )
+        idx_prev = col_b.selectbox(
+            "Baseline (previous) snapshot",
+            snap_indices,
+            index=1,
+            key="cmp_prev",
+            format_func=lambda i: f"{snaps.loc[i, 'source_file']} · cutoff {snaps.loc[i, 'cutoff_date']} ({snaps.loc[i, 'uploaded_at']})",
+        )
+
+        later_snap = snaps.loc[idx_later]
+        prev_snap = snaps.loc[idx_prev]
+
+        if later_snap.snapshot_key == prev_snap.snapshot_key:
+            st.info("Select two different snapshots to view a comparison.")
+        else:
+            ensure_invoice_detail(con, archive_dir, later_snap)
+            ensure_invoice_detail(con, archive_dir, prev_snap)
+
+            later_cust = load_customers(con, later_snap.snapshot_key)
+            prev_cust = load_customers(con, prev_snap.snapshot_key)
+            later_inv = load_invoices(con, later_snap.snapshot_key)
+            prev_inv = load_invoices(con, prev_snap.snapshot_key)
+            later_lines = load_invoice_lines(con, later_snap.snapshot_key)
+            prev_lines = load_invoice_lines(con, prev_snap.snapshot_key)
+            later_monthly = load_monthly(con, later_snap.snapshot_key)
+
+            cmp_res = compare_snapshots_detailed(
+                latest_cust=later_cust,
+                prev_cust=prev_cust,
+                latest_cutoff=later_snap.cutoff_date,
+                prev_cutoff=prev_snap.cutoff_date,
+                latest_inv=later_inv,
+                prev_inv=prev_inv,
+                latest_lines=later_lines,
+                prev_lines=prev_lines,
+                latest_monthly=later_monthly,
+            )
+
+            sd = cmp_res["source_diff"]
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Overlap cutoff", sd["overlap_cutoff"])
+            m2.metric("New post-cutoff sales", format_inr(sd["new_period_sales"]))
+            m3.metric("New post-cutoff invoices", f"{sd['new_period_invoices']:,}")
+            m4.metric("Historical overlap delta", format_inr(sd["historical_sales_revision"]))
+
+            if sd["has_historical_revision"]:
+                st.warning(
+                    f"Historical source data difference detected on or before {sd['overlap_cutoff']}: "
+                    f"overlapping period sales shifted by {format_inr(sd['historical_sales_revision'])} "
+                    f"({sd['overlap_invoices_previous']:,} vs {sd['overlap_invoices_latest']:,} invoices). "
+                    "This reflects edited/corrected historical Marg source records rather than new post-cutoff transactions."
+                )
+            else:
+                st.success(
+                    f"No historical source-data drift detected on or before {sd['overlap_cutoff']}; "
+                    "snapshot difference is from new transactions."
+                )
+
+            cust_diff = cmp_res["customer_diff"]
+            st.markdown("**Customer-level sales comparison**")
+            st.dataframe(
+                cust_diff.sort_values("sales_change", ascending=False),
+                width="stretch",
+                alt="Customer-level snapshot comparison",
+            )
+            csv_download(
+                cust_diff, "aaradhya_snapshot_comparison.csv", "Download customer comparison CSV"
+            )
+
+            q_col, p_col = st.columns(2)
+            with q_col:
+                st.markdown("**Quarterly sales summary (target snapshot)**")
+                if not cmp_res["quarterly"].empty:
+                    st.dataframe(
+                        cmp_res["quarterly"].style.format({"sales": lambda v: format_inr(v)}),
+                        width="stretch",
+                        alt="Quarterly sales summary",
+                    )
+            with p_col:
+                st.markdown("**Product-level comparison (unreconciled dis.AMMMOUNT)**")
+                pdiff = cmp_res["product_diff"]
+                if not pdiff.empty:
+                    st.dataframe(
+                        pdiff.sort_values("line_amount_change", ascending=False).head(200),
+                        width="stretch",
+                        alt="Product-level line amount comparison",
+                    )
+                    csv_download(
+                        pdiff,
+                        "aaradhya_product_snapshot_comparison.csv",
+                        "Download product comparison CSV",
+                    )
+                else:
+                    st.info("Line-level product comparison unavailable for one or both snapshots.")
+
+    st.divider()
+    st.subheader("Backup, restore & snapshot recovery")
+    b1, b2 = st.columns(2)
+    with b1:
+        st.markdown("**Create verified backup**")
+        if st.button("Generate full backup ZIP (DB + snapshots)", type="primary"):
+            try:
+                bundle_path, bundle_bytes = create_full_backup_bundle(
+                    db_path, archive_dir, backup_dir
+                )
+                log_audit_event(
+                    con,
+                    actor="operator",
+                    action="backup_created",
+                    entity_type="backup",
+                    entity_id=bundle_path.name,
+                )
+                st.session_state["latest_backup_bytes"] = bundle_bytes
+                st.session_state["latest_backup_name"] = bundle_path.name
+                st.success(f"Backup verified and saved to {bundle_path.name}")
+            except Exception as e:
+                st.error(f"Backup failed: {e}")
+
+        if "latest_backup_bytes" in st.session_state:
+            st.download_button(
+                "Download full backup ZIP",
+                st.session_state["latest_backup_bytes"],
+                file_name=st.session_state["latest_backup_name"],
+                mime="application/zip",
+            )
+
+        if st.button("Create SQLite DB-only backup"):
+            try:
+                db_bkp = create_database_backup(db_path, backup_dir, label="manual")
+                log_audit_event(
+                    con,
+                    actor="operator",
+                    action="db_backup_created",
+                    entity_type="backup",
+                    entity_id=db_bkp.name,
+                )
+                st.success(f"Database backup saved: {db_bkp.name}")
+            except Exception as e:
+                st.error(f"Database backup failed: {e}")
+
+    with b2:
+        st.markdown("**Restore from backup**")
+        restore_file = st.file_uploader(
+            "Upload backup ZIP or .sqlite file", type=["zip", "sqlite"], key="restore_uploader"
+        )
+        confirm_restore = st.checkbox(
+            "Confirm restore (automatically takes a pre-restore safety backup first)",
+            key="confirm_restore_chk",
+        )
+        if restore_file is not None and st.button("Restore selected backup"):
+            if not confirm_restore:
+                st.error("Check the restore confirmation box before proceeding.")
+            else:
+                try:
+                    info = restore_from_backup_bytes(
+                        restore_file.getvalue(),
+                        db_path=db_path,
+                        archive_dir=archive_dir,
+                        backup_dir=backup_dir,
+                        active_con=con,
+                    )
+                    st.cache_resource.clear()
+                    st.success(
+                        f"Restored {info['snapshots']} snapshots and {info['field_visits']} field visits."
+                    )
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Restore failed; live database unchanged. {e}")
+
+    with st.expander("Snapshot deletion (with confirmation)"):
+        st.caption(
+            "Deletes a snapshot and its derived metrics/invoices while preserving manual field-visit records."
+        )
+        del_idx = st.selectbox(
+            "Select snapshot to delete",
+            snaps.index.tolist(),
+            key="delete_snap_select",
+            format_func=lambda i: f"{snaps.loc[i, 'snapshot_key']} · {snaps.loc[i, 'source_file']} · cutoff {snaps.loc[i, 'cutoff_date']}",
+        )
+        del_row = snaps.loc[del_idx]
+        del_phrase = st.text_input(
+            f"Type `DELETE {del_row.snapshot_key}` to confirm", key="delete_phrase_input"
+        )
+        del_zip_chk = st.checkbox("Also remove archived source ZIP file from snapshots/", value=False)
+        if st.button("Delete selected snapshot"):
+            if del_phrase.strip() != f"DELETE {del_row.snapshot_key}":
+                st.error(f"Confirmation text must match: DELETE {del_row.snapshot_key}")
+            else:
+                ok_del, msg_del = delete_snapshot(
+                    con,
+                    archive_dir,
+                    del_row.snapshot_key,
+                    delete_archive_zip=del_zip_chk,
+                )
+                if ok_del:
+                    st.success(msg_del)
+                    st.rerun()
+                else:
+                    st.error(msg_del)
+
+    st.subheader("Import history & error log")
+    imp_df = load_import_audit(con)
+    if imp_df.empty:
+        st.info("No import attempts logged yet.")
+    else:
+        st.dataframe(imp_df, width="stretch", alt="Import history and error log")
+
+    with st.expander("Application audit log"):
+        alog = load_audit_log(con)
+        if alog.empty:
+            st.info("No audit events recorded yet.")
+        else:
+            st.dataframe(alog, width="stretch", alt="Application audit log")
