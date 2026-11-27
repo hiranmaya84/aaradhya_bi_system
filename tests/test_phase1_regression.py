@@ -295,6 +295,14 @@ def test_apptest_known_bugs_and_end_to_end_tabs(tmp_path: Path, monkeypatch: pyt
         at = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
         assert not at.exception, f"Visit conversion raised: {[e.value for e in at.exception]}"
 
+        at.radio(key="main_nav_section").set_value("Sales Team & Territory").run()
+        assert not at.exception, f"Sales Team section raised: {[e.value for e in at.exception]}"
+
+        at.radio(key="main_nav_section").set_value("Customer Intelligence").run()
+        at.text_input[0].set_value("MEDICAL").run()
+        assert not at.exception, f"Customer filter raised: {[e.value for e in at.exception]}"
+
+        at.radio(key="main_nav_section").set_value("Reports & Alerts").run()
         at.segmented_control[0].set_value("Weekly review").run()
         assert not at.exception, f"Weekly review raised: {[e.value for e in at.exception]}"
 
@@ -323,6 +331,7 @@ def test_apptest_known_bugs_and_end_to_end_tabs(tmp_path: Path, monkeypatch: pyt
             con.close()
 
         at = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+        at.radio(key="main_nav_section").set_value("Data & Audit Centre").run()
         assert not at.exception, f"Snapshot comparison raised: {[e.value for e in at.exception]}"
     finally:
         st.cache_resource.clear()

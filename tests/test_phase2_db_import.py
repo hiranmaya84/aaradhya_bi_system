@@ -304,7 +304,10 @@ def test_apptest_phase2_audit_backup_and_comparison(tmp_path: Path, monkeypatch:
         at = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
         assert not at.exception, f"Load raised: {[e.value for e in at.exception]}"
 
-        # Trigger full backup creation button in Tab 10
+        at.radio(key="main_nav_section").set_value("Data & Audit Centre").run()
+        assert not at.exception, f"Data & Audit Centre raised: {[e.value for e in at.exception]}"
+
+        # Trigger full backup creation button in Data & Audit Centre
         backup_btn = [b for b in at.button if "Generate full backup ZIP" in b.label][0]
         backup_btn.click().run()
         assert not at.exception, f"Backup button raised: {[e.value for e in at.exception]}"

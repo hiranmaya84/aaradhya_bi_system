@@ -229,6 +229,7 @@ def test_apptest_phase5_visits_followups_and_conversion(
         con.close()
 
         at = AppTest.from_file(str(APP_PATH), default_timeout=45).run()
+        at.radio(key="main_nav_section").set_value("Sales Team & Territory").run()
         assert not at.exception, f"Phase 5 UI raised: {[e.value for e in at.exception]}"
         assert not at.error, f"Phase 5 UI error: {[e.value for e in at.error]}"
     finally:

@@ -1,4 +1,4 @@
-"""Aaradhya Retail Chemist Intelligence — Streamlit entrypoint."""
+"""Aaradhya Retail Chemist Intelligence — Streamlit v1.6 entrypoint."""
 
 from __future__ import annotations
 
@@ -12,18 +12,18 @@ from app_modules.customer_view import (
     render_growth_ranking_tab,
     render_product_preferences_tab,
 )
-from app_modules.operations_reports_view import (
-    render_daily_operations_tab,
-    render_reports_alerts_tab,
-)
-from app_modules.overview_view import render_overview_kpis, render_overview_tab
+from app_modules.dashboard import render_management_dashboard
+from app_modules.navigation import resolve_user_and_navigation
 from app_modules.product_intelligence import render_product_intelligence_tab
+from app_modules.reports import render_reports_and_alerts_section
 from app_modules.sales_intelligence import render_sales_intelligence_tab
+from app_modules.settings import render_settings_admin_section
 from app_modules.visit_territory_view import (
     render_customer_coverage_tab,
     render_field_visits_tab,
     render_visit_conversion_tab,
 )
+from core.audit_engine import configure_file_logger
 from core.config import load_config
 from core.data_import import analyze_zip
 from core.database import get_app_paths, load_customers, load_monthly, load_snapshots, save_snapshot
@@ -33,19 +33,25 @@ st.set_page_config(page_title="Aaradhya Retail Chemist Intelligence", page_icon=
 
 CFG = load_config()
 PATHS = get_app_paths()
+APP_DIR = PATHS["app_dir"]
 DATA_DIR = PATHS["data_dir"]
 ARCHIVE_DIR = PATHS["archive_dir"]
 BACKUP_DIR = PATHS["backup_dir"]
+LOG_DIR = PATHS["log_dir"]
 DB_PATH = PATHS["db_path"]
 SEED_ZIP = PATHS["seed_zip"]
 
+LOGGER = configure_file_logger(LOG_DIR)
 CON = get_db_connection(str(DB_PATH), str(DATA_DIR), str(ARCHIVE_DIR), str(BACKUP_DIR))
 
 st.title("Aaradhya Retail Chemist Intelligence")
 st.caption(
-    "Standalone Marg ERP9 export intelligence + field visit management · Snapshot-preserving · SQLite-backed · App v1.6 (Phase 5) · Scoring methodology "
+    "Standalone Marg ERP9 export intelligence + field visit management · Snapshot-preserving · SQLite-backed · App v1.6 · Scoring methodology "
     + METHOD_VERSION
 )
+
+current_user, selected_section = resolve_user_and_navigation(CON)
+actor = current_user["username"] if current_user else "operator"
 
 render_sidebar_snapshot_upload(CON, ARCHIVE_DIR)
 
@@ -57,11 +63,23 @@ if snaps.empty and SEED_ZIP.exists():
             res = analyze_zip(raw, SEED_ZIP.name)
             save_snapshot(CON, ARCHIVE_DIR, res, SEED_ZIP.name, raw)
             snaps = load_snapshots(CON)
+            LOGGER.info("Imported initial seed snapshot %s", SEED_ZIP.name)
         except Exception as e:
+            LOGGER.exception("Initial seed import failed: %s", e)
             st.error(f"Initial seed import failed: {e}")
 
+if selected_section == "Settings & Administration":
+    render_settings_admin_section(
+        CON,
+        CFG,
+        config_path=APP_DIR / "config.yaml",
+        log_dir=LOG_DIR,
+        actor=actor,
+    )
+    st.stop()
+
 if snaps.empty:
-    st.info("Upload your first Marg ERP9 export ZIP to create Snapshot 01.")
+    st.info("Upload your first Marg ERP9 export ZIP from the sidebar to create Snapshot 01.")
     st.stop()
 
 choice_idx = st.selectbox(
@@ -77,53 +95,46 @@ if cust.empty:
     st.error("Snapshot metadata exists but customer metrics are missing.")
     st.stop()
 
-sales, invoices, n = render_overview_kpis(cust, selected)
+if selected_section == "Management Dashboard":
+    render_management_dashboard(CON, selected, key, cust, monthly, CFG)
 
-tabs = st.tabs(
-    [
-        "Overview",
-        "Sales intelligence",
-        "Customer intelligence",
-        "Growth ranking",
-        "Product intelligence",
-        "Product preferences",
-        "Action centre",
-        "Field visits",
-        "Visit-to-sales conversion",
-        "Customer coverage",
-        "Daily operations control",
-        "Reports & management alerts",
-        "Snapshot audit & history",
-    ]
-)
-
-with tabs[0]:
-    render_overview_tab(cust, monthly, selected)
-with tabs[1]:
+elif selected_section == "Sales Intelligence":
     render_sales_intelligence_tab(CON, ARCHIVE_DIR, selected, key, cust, monthly, CFG)
-with tabs[2]:
-    render_customer_intelligence_tab(
-        cust, con=CON, key=key, cutoff_date=selected.cutoff_date, cfg=CFG
-    )
-with tabs[3]:
-    render_growth_ranking_tab(cust)
-with tabs[4]:
-    render_product_intelligence_tab(CON, ARCHIVE_DIR, selected, key, cust, CFG)
-with tabs[5]:
-    render_product_preferences_tab(CON, key, cust)
-with tabs[6]:
+
+elif selected_section == "Customer Intelligence":
+    sub = st.tabs(["Customer intelligence & lifecycle", "Growth ranking"])
+    with sub[0]:
+        render_customer_intelligence_tab(
+            cust, con=CON, key=key, cutoff_date=selected.cutoff_date, cfg=CFG
+        )
+    with sub[1]:
+        render_growth_ranking_tab(cust)
+
+elif selected_section == "Product Intelligence":
+    sub = st.tabs(["Product analysis & matrix", "Historical customer preferences"])
+    with sub[0]:
+        render_product_intelligence_tab(CON, ARCHIVE_DIR, selected, key, cust, CFG)
+    with sub[1]:
+        render_product_preferences_tab(CON, key, cust)
+
+elif selected_section == "Sales Team & Territory":
+    sub = st.tabs(["Visit planner & activity", "Visit-to-sales conversion", "Customer & territory coverage"])
+    with sub[0]:
+        render_field_visits_tab(CON, key, cust, selected=selected)
+    with sub[1]:
+        render_visit_conversion_tab(CON, ARCHIVE_DIR, selected, key, cust=cust)
+    with sub[2]:
+        render_customer_coverage_tab(CON, cust)
+
+elif selected_section == "Action Centre":
     render_action_centre_tab(CON, key, cust, CFG)
-with tabs[7]:
-    render_field_visits_tab(CON, key, cust, selected=selected)
-with tabs[8]:
-    render_visit_conversion_tab(CON, ARCHIVE_DIR, selected, key, cust=cust)
-with tabs[9]:
-    render_customer_coverage_tab(CON, cust)
-with tabs[10]:
-    render_daily_operations_tab(CON, cust, sales)
-with tabs[11]:
-    render_reports_alerts_tab(CON, ARCHIVE_DIR, selected, key, cust, monthly, sales, invoices, n)
-with tabs[12]:
+
+elif selected_section == "Reports & Alerts":
+    render_reports_and_alerts_section(
+        CON, ARCHIVE_DIR, selected, key, cust, monthly, CFG, actor=actor
+    )
+
+elif selected_section == "Data & Audit Centre":
     render_audit_history_tab(
         CON,
         selected,

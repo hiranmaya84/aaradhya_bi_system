@@ -7,7 +7,7 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-CURRENT_SCHEMA_VERSION = 5
+CURRENT_SCHEMA_VERSION = 6
 
 
 def _ensure_migrations_table(con: sqlite3.Connection) -> None:
@@ -394,12 +394,66 @@ def _migration_5_v16_sales_team_enhancements(con: sqlite3.Connection) -> None:
             )
 
 
+def _migration_6_v16_alerts_reports_users(con: sqlite3.Connection) -> None:
+    """Add alerts, report_history, and users tables for Phase 6."""
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS alerts (
+            alert_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            dedup_key TEXT NOT NULL,
+            snapshot_key TEXT,
+            alert_type TEXT NOT NULL,
+            severity TEXT NOT NULL,
+            customer_code TEXT,
+            customer_name TEXT,
+            message TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'Active',
+            created_at TEXT NOT NULL,
+            acknowledged_at TEXT,
+            acknowledged_by TEXT
+        )"""
+    )
+    con.execute(
+        """CREATE UNIQUE INDEX IF NOT EXISTS idx_alerts_active_dedup
+           ON alerts(dedup_key)
+           WHERE status = 'Active'"""
+    )
+    con.execute("CREATE INDEX IF NOT EXISTS idx_alerts_status_sev ON alerts(status, severity)")
+
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS report_history (
+            report_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            generated_at TEXT NOT NULL,
+            generated_by TEXT NOT NULL,
+            report_name TEXT NOT NULL,
+            frequency TEXT NOT NULL,
+            snapshot_key TEXT,
+            period_label TEXT NOT NULL,
+            export_format TEXT NOT NULL,
+            summary_json TEXT
+        )"""
+    )
+
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS users (
+            user_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT UNIQUE NOT NULL,
+            display_name TEXT NOT NULL,
+            role TEXT NOT NULL,
+            password_hash TEXT NOT NULL,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )"""
+    )
+
+
 MIGRATIONS: list[tuple[int, str, callable]] = [
     (1, "v1.5 baseline tables and query indexes", _migration_1_v15_baseline_indexes),
     (2, "v1.6 phase 2 normalized master/lines and audit tables", _migration_2_v16_phase2_tables),
     (3, "v1.6 phase 3 product_metrics and approved catalog overrides", _migration_3_v16_product_intelligence),
     (4, "v1.6 phase 4 actions, action_history, and opportunities", _migration_4_v16_action_centre_and_opportunities),
     (5, "v1.6 phase 5 sales team assignments, follow-ups, and conversion cache", _migration_5_v16_sales_team_enhancements),
+    (6, "v1.6 phase 6 alerts, report_history, and users", _migration_6_v16_alerts_reports_users),
 ]
 
 

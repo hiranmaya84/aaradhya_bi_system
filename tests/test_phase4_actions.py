@@ -237,6 +237,7 @@ def test_apptest_phase4_action_centre_and_opportunity_ui(
         assert not at.exception, f"Phase 4 load raised: {[e.value for e in at.exception]}"
         assert not at.error, f"Phase 4 load error: {[e.value for e in at.error]}"
 
+        at.radio(key="main_nav_section").set_value("Action Centre").run()
         sync_btn = [b for b in at.button if "Sync / generate actions" in b.label][0]
         sync_btn.click().run()
         assert not at.exception, f"Action sync raised: {[e.value for e in at.exception]}"

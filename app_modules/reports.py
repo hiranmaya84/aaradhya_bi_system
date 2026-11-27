@@ -1,0 +1,288 @@
+"""Automated Reports (CSV/TXT/Excel/PDF + history + optional email) and In-App Alerts UI."""
+
+from __future__ import annotations
+
+from datetime import date
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
+
+from app_modules.common import csv_download
+from core.alert_engine import acknowledge_alert, load_alerts, sync_alerts
+from core.database import (
+    ensure_invoice_detail,
+    load_customer_assignments,
+    load_field_visits,
+    load_import_audit,
+    load_invoice_lines,
+    load_invoices,
+    load_product_master,
+    load_visit_followups,
+)
+from core.formatting import format_inr
+from core.report_engine import (
+    REPORT_CATALOG,
+    generate_report_bundle,
+    load_report_history,
+    record_report_history,
+    send_report_email,
+)
+from core.sales_calculations import compute_alert_register, compute_report_period_metrics
+from exports.csv_export import build_management_report_text
+from exports.excel_export import build_report_excel_bytes
+from exports.pdf_export import build_report_pdf_bytes
+
+
+def render_reports_and_alerts_section(
+    con,
+    archive_dir: Path,
+    selected,
+    key: str,
+    cust: pd.DataFrame,
+    monthly: pd.DataFrame,
+    cfg: dict,
+    actor: str = "operator",
+) -> None:
+    """Render quick period reports, 8 scheduled report packs (XLSX/PDF), and in-app alert queue."""
+    sales = float(cust.total_sales.sum())
+    invoices = int(cust.invoice_count.sum())
+    n = len(cust)
+
+    if "report_alert_msg" in st.session_state:
+        st.success(st.session_state.pop("report_alert_msg"))
+
+    st.subheader("Quick management summary & alert register")
+    st.caption(
+        "Builds downloadable summaries from the selected snapshot and manually recorded visit register. "
+        "Alerts are prompts for review, not diagnoses of customer intent."
+    )
+    report_type = (
+        st.segmented_control(
+            "Reporting period",
+            ["Daily operations", "Weekly review", "Monthly review"],
+            default="Daily operations",
+            key="report_period_seg",
+        )
+        or "Daily operations"
+    )
+    alert_drop = st.slider(
+        "Flag customer sales decline at or below (%)", min_value=10, max_value=60, value=20, step=5
+    )
+
+    ensure_invoice_detail(con, archive_dir, selected)
+    invdf = load_invoices(con, key)
+    lines_df = load_invoice_lines(con, key)
+    visits = load_field_visits(con)
+    followups = load_visit_followups(con)
+    assignments = load_customer_assignments(con)
+    products_df = load_product_master(con, key)
+
+    period_label, period_sales, period_invoices, period_customers = compute_report_period_metrics(
+        report_type=report_type,
+        cutoff_date=selected.cutoff_date,
+        monthly=monthly,
+        total_sales=sales,
+        total_invoices=invoices,
+        total_customers=n,
+        invdf=invdf if report_type == "Weekly review" else None,
+    )
+
+    a, b, c = st.columns(3)
+    a.metric("Report sales", format_inr(period_sales))
+    b.metric("Report invoices", f"{period_invoices:,}")
+    c.metric("Customers with sales", f"{period_customers:,}")
+
+    alert_df = compute_alert_register(cust, alert_drop)
+    if alert_df.empty:
+        st.success("No customers meet the selected decline/recency alert rules.")
+    else:
+        st.dataframe(
+            alert_df.sort_values("days_since_purchase", ascending=False),
+            width="stretch",
+            height=260,
+            alt="Management alert register",
+        )
+    csv_download(
+        alert_df, "aaradhya_management_alert_register.csv", "Download alert register CSV"
+    )
+
+    if not visits.empty:
+        visits["next_followup_dt"] = pd.to_datetime(visits["next_followup"], errors="coerce")
+        due_v = visits[
+            visits["next_followup_dt"].notna()
+            & (visits["next_followup_dt"] <= pd.Timestamp(date.today()))
+            & (~visits["status"].eq("Cancelled"))
+        ]
+        completed_v = visits[visits["status"] == "Completed"]
+    else:
+        due_v = pd.DataFrame()
+        completed_v = pd.DataFrame()
+
+    report_text = build_management_report_text(
+        period_label=period_label,
+        source_file=selected.source_file,
+        cutoff_date=selected.cutoff_date,
+        total_sales=sales,
+        total_invoices=invoices,
+        total_customers=n,
+        period_sales=period_sales,
+        period_invoices=period_invoices,
+        period_customers=period_customers,
+        alert_df=alert_df,
+        visit_count=len(visits),
+        completed_count=len(completed_v),
+        due_count=len(due_v),
+    )
+    st.download_button(
+        "Download management report (TXT)",
+        report_text.encode("utf-8"),
+        file_name="aaradhya_management_report.txt",
+        mime="text/plain",
+    )
+
+    st.divider()
+    st.subheader("Structured business reports (Excel & PDF)")
+    report_names = [name for name, _ in REPORT_CATALOG]
+    freq_lookup = dict(REPORT_CATALOG)
+    sel_report = st.selectbox(
+        "Select report pack",
+        report_names,
+        format_func=lambda nm: f"{nm} ({freq_lookup[nm]})",
+        key="structured_report_select",
+    )
+
+    bundle = generate_report_bundle(
+        report_name=sel_report,
+        selected=selected,
+        cust=cust,
+        monthly=monthly,
+        invdf=invdf,
+        lines_df=lines_df,
+        visits=visits,
+        followups=followups,
+        assignments=assignments,
+        products_df=products_df,
+        alert_drop=alert_drop,
+        cfg=cfg,
+    )
+    xlsx_bytes = build_report_excel_bytes(bundle)
+    pdf_bytes = build_report_pdf_bytes(bundle)
+
+    e1, e2, e3 = st.columns(3)
+    slug = sel_report.lower().replace(" ", "_")
+    if e1.download_button(
+        "Download Excel (.xlsx)",
+        xlsx_bytes,
+        file_name=f"aaradhya_{slug}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        key="dl_report_xlsx",
+    ):
+        record_report_history(con, bundle=bundle, export_format="XLSX", generated_by=actor)
+
+    if e2.download_button(
+        "Download PDF (.pdf)",
+        pdf_bytes,
+        file_name=f"aaradhya_{slug}.pdf",
+        mime="application/pdf",
+        key="dl_report_pdf",
+    ):
+        record_report_history(con, bundle=bundle, export_format="PDF", generated_by=actor)
+
+    if e3.button("Log report generation to history", key="log_report_btn"):
+        record_report_history(con, bundle=bundle, export_format="IN_APP", generated_by=actor)
+        st.session_state["report_alert_msg"] = f"Logged '{sel_report}' to report history."
+        st.rerun()
+
+    with st.expander("Preview report summary & tables"):
+        st.json(bundle["summary_metrics"])
+        for tname, tdf in bundle["tables"].items():
+            st.markdown(f"**{tname}**")
+            st.dataframe(tdf.head(50), width="stretch", alt=tname)
+
+    with st.expander("Optional SMTP email delivery"):
+        st.caption(
+            "Email delivery is strictly optional and only reports sent after SMTP server confirmation."
+        )
+        with st.form("smtp_email_form"):
+            s1, s2 = st.columns(2)
+            smtp_host = s1.text_input("SMTP host", placeholder="smtp.example.com")
+            smtp_port = int(s2.number_input("SMTP port", min_value=1, max_value=65535, value=587))
+            s3, s4 = st.columns(2)
+            smtp_user = s3.text_input("SMTP username")
+            smtp_pass = s4.text_input("SMTP password", type="password")
+            s5, s6 = st.columns(2)
+            sender = s5.text_input("Sender email")
+            recipient = s6.text_input("Recipient email")
+            attach_fmt = st.selectbox("Attachment format", ["PDF", "Excel (.xlsx)"])
+            if st.form_submit_button("Send report via SMTP"):
+                is_pdf = attach_fmt == "PDF"
+                ok_mail, mail_msg = send_report_email(
+                    smtp_host=smtp_host,
+                    smtp_port=smtp_port,
+                    username=smtp_user,
+                    password=smtp_pass,
+                    sender=sender,
+                    recipient=recipient,
+                    subject=f"Aaradhya BI — {sel_report} ({selected.cutoff_date})",
+                    body_text=report_text,
+                    attachment_name=f"aaradhya_{slug}.{'pdf' if is_pdf else 'xlsx'}",
+                    attachment_bytes=pdf_bytes if is_pdf else xlsx_bytes,
+                )
+                if ok_mail:
+                    record_report_history(con, bundle=bundle, export_format="EMAIL", generated_by=actor)
+                    st.success(mail_msg)
+                else:
+                    st.error(mail_msg)
+
+    st.divider()
+    st.subheader("In-app business alert centre")
+    import_audit_df = load_import_audit(con)
+    sync_alerts(
+        con,
+        snapshot_row=selected,
+        cust=cust,
+        monthly=monthly,
+        invdf=invdf,
+        visits=visits,
+        followups=followups,
+        import_audit_df=import_audit_df,
+        cfg=cfg,
+    )
+    all_alerts = load_alerts(con, active_only=False)
+    if all_alerts.empty:
+        st.info("No alerts recorded.")
+    else:
+        af1, af2 = st.columns(2)
+        st_f = af1.multiselect(
+            "Alert status", ["Active", "Acknowledged"], default=["Active"], key="inapp_alert_status"
+        )
+        sev_f = af2.multiselect(
+            "Severity",
+            ["Critical", "High", "Medium", "Info"],
+            default=["Critical", "High", "Medium", "Info"],
+            key="inapp_alert_sev",
+        )
+        aview = all_alerts[all_alerts["status"].isin(st_f) & all_alerts["severity"].isin(sev_f)]
+        st.dataframe(aview, width="stretch", height=300, alt="In-app business alerts")
+
+        active_ids = all_alerts[all_alerts["status"] == "Active"]["alert_id"].tolist()
+        if active_ids:
+            amap = all_alerts.set_index("alert_id").to_dict("index")
+            ack_id = st.selectbox(
+                "Acknowledge active alert",
+                active_ids,
+                format_func=lambda aid: f"#{aid} · [{amap[aid]['severity']}] {amap[aid]['alert_type']} — {amap[aid]['message'][:70]}",
+                key="ack_alert_select",
+            )
+            if st.button("Acknowledge selected alert"):
+                acknowledge_alert(con, int(ack_id), actor=actor)
+                st.session_state["report_alert_msg"] = f"Alert #{ack_id} acknowledged."
+                st.rerun()
+
+    with st.expander("Report generation history"):
+        rhist = load_report_history(con)
+        if rhist.empty:
+            st.info("No reports logged yet.")
+        else:
+            st.dataframe(rhist, width="stretch", alt="Report generation history")

@@ -205,6 +205,7 @@ def test_apptest_phase3_all_tabs_render_cleanly(tmp_path: Path, monkeypatch: pyt
         assert not at.exception, f"Phase 3 load raised: {[e.value for e in at.exception]}"
         assert not at.error, f"Phase 3 load error: {[e.value for e in at.error]}"
 
+        at.radio(key="main_nav_section").set_value("Sales Intelligence").run()
         at.selectbox(key="sales_trend_granularity").select("Quarterly").run()
         assert not at.exception, f"Quarterly trend raised: {[e.value for e in at.exception]}"
     finally:
