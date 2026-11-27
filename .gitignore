@@ -5,11 +5,12 @@ __pycache__/
 *.pyo
 .pytest_cache/
 
-# Runtime SQLite databases, backups, logs, and uploaded snapshot archives
+# Runtime SQLite databases, backups, logs, release archives, and uploaded snapshot archives
 data/*.sqlite
 data/*.sqlite-*
 backups/
 logs/
+dist/
 snapshots/*.zip
 
 # OS / IDE clutter
