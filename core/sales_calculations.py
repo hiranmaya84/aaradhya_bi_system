@@ -281,8 +281,10 @@ def compute_territory_coverage(
         default="Routine coverage",
     )
     coverage["territory"] = (
-        coverage[["city", "area"]].fillna("").astype(str).agg(" · ".join, axis=1).str.strip(" · ")
-    )
+        coverage["city"].fillna("").astype(str).str.strip()
+        + " · "
+        + coverage["area"].fillna("").astype(str).str.strip()
+    ).str.strip(" ·")
     if assignments is not None and not assignments.empty:
         asgn = assignments.rename(
             columns={"customer_code": "_acode", "assigned_rep": "assigned_rep", "territory": "assigned_territory"}

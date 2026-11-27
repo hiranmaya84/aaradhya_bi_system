@@ -55,8 +55,13 @@ def analyze_zip(file_bytes: bytes, filename: str) -> dict:
     if m.empty:
         raise ValueError("No dated TYPE S sales headers found after exclusions.")
 
-    keycols = ["CODEP_N", "DATE_N", "VCN_N"]
-    m["INVKEY"] = m[keycols].astype(str).agg("|".join, axis=1)
+    m["INVKEY"] = (
+        m["CODEP_N"].fillna("").astype(str)
+        + "|"
+        + m["DATE_N"].dt.strftime("%Y-%m-%d").fillna("")
+        + "|"
+        + m["VCN_N"].fillna("").astype(str)
+    )
     dup_headers = int(m.duplicated("INVKEY").sum())
     m = m.drop_duplicates("INVKEY", keep="last")
 
@@ -92,14 +97,19 @@ def analyze_zip(file_bytes: bytes, filename: str) -> dict:
     )
 
     for col in ["CITY", "AREA"]:
-        if col not in o.columns:
-            o[col] = ""
-    loc = o.set_index("ORDNO_N")[[c for c in ["CITY", "AREA"] if c in o.columns]].to_dict("index")
+        o[col] = norm(o[col]) if col in o.columns else ""
+    loc = o.set_index("ORDNO_N")[["CITY", "AREA"]].to_dict("index")
 
     d["CODEP_N"] = norm(d["CODEP"])
     d["DATE_N"] = parse_dates(d["DATE"])
     d["VCN_N"] = norm(d["VCN"])
-    d["INVKEY"] = d[["CODEP_N", "DATE_N", "VCN_N"]].astype(str).agg("|".join, axis=1)
+    d["INVKEY"] = (
+        d["CODEP_N"].fillna("").astype(str)
+        + "|"
+        + d["DATE_N"].dt.strftime("%Y-%m-%d").fillna("")
+        + "|"
+        + d["VCN_N"].fillna("").astype(str)
+    )
     d["PRODUCT_CODE"] = norm(d["CODE"])
     d["LINE_VALUE"] = num(d["AMMMOUNT"])
 

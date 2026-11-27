@@ -59,13 +59,16 @@ def render_customer_intelligence_tab(
         & cust_lc.behaviour_score.between(minscore, maxscore)
     ].copy()
     if q:
-        view = view[
-            view[["code", "customer_name", "city", "area"]]
-            .fillna("")
-            .astype(str)
-            .agg(" ".join, axis=1)
-            .str.contains(q, case=False, na=False)
-        ]
+        haystack = (
+            view["code"].fillna("").astype(str)
+            + " "
+            + view["customer_name"].fillna("").astype(str)
+            + " "
+            + view["city"].fillna("").astype(str)
+            + " "
+            + view["area"].fillna("").astype(str)
+        )
+        view = view[haystack.str.contains(q, case=False, na=False)]
 
     st.caption(
         "Lifecycle stage (`New`, `Reactivated`, `Dormant`, `Declining`, `Growing`, `Active`) complements "

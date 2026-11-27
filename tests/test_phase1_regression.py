@@ -86,6 +86,20 @@ def test_seed_zip_baseline_regression_targets():
     assert "dis.AMMMOUNT" in warnings_text
 
 
+def test_seed_zip_under_pandas3_infer_string():
+    """Verify analyze_zip works cleanly under pandas 3 StringDtype (infer_string=True)."""
+    prev = pd.options.future.infer_string
+    pd.options.future.infer_string = True
+    try:
+        res = analyze_zip(SEED_ZIP.read_bytes(), SEED_ZIP.name)
+        cust = res["customers"]
+        assert round(float(cust["total_sales"].sum()), 2) == 5684841.00
+        assert int(cust["invoice_count"].sum()) == 1196
+        assert len(cust) == 143
+    finally:
+        pd.options.future.infer_string = prev
+
+
 def test_duplicate_zip_rejection_and_snapshot_immutability(tmp_path: Path):
     """Verify duplicate SHA-256 ZIP uploads are rejected and snapshots are append-only."""
     archive_dir = tmp_path / "snapshots"

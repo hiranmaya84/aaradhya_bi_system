@@ -91,8 +91,10 @@ def build_customer_and_preference_rows(
         breadth = int(lines.PRODUCT_CODE.nunique())
         avg = sales / inv_count if inv_count else 0
         info = loc.get(code, {})
-        city = str(info.get("CITY", "") or "")
-        area = str(info.get("AREA", "") or "")
+        raw_city = info.get("CITY")
+        raw_area = info.get("AREA")
+        city = "" if pd.isna(raw_city) else str(raw_city).strip()
+        area = "" if pd.isna(raw_area) else str(raw_area).strip()
 
         actions = []
         if days > 60:

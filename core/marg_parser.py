@@ -34,7 +34,8 @@ def read_csv_from_zip(z: zipfile.ZipFile, filename: str) -> pd.DataFrame | None:
 def num(s: pd.Series) -> pd.Series:
     """Coerce currency/comma-formatted string Series to float, filling invalid values with 0."""
     return pd.to_numeric(
-        s.astype(str)
+        s.fillna("")
+        .astype(str)
         .str.replace(",", "", regex=False)
         .str.replace("₹", "", regex=False)
         .str.strip(),
@@ -44,7 +45,12 @@ def num(s: pd.Series) -> pd.Series:
 
 def norm(s: pd.Series) -> pd.Series:
     """Strip whitespace and normalize null-like string representations to empty string."""
-    return s.astype(str).str.strip().replace({"nan": "", "None": "", "NaN": ""})
+    return (
+        s.fillna("")
+        .astype(str)
+        .str.strip()
+        .replace({"nan": "", "None": "", "NaN": "", "<NA>": ""})
+    )
 
 
 def parse_dates(s: pd.Series) -> pd.Series:
