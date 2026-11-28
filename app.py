@@ -15,6 +15,9 @@ from app_modules.customer_view import (
     render_reorder_cadence_tab,
 )
 from app_modules.dashboard import render_management_dashboard
+from app_modules.financial_reconciliation_view import (
+    render_financial_reconciliation_dashboard,
+)
 from app_modules.navigation import resolve_user_and_navigation
 from app_modules.product_intelligence import (
     render_basket_cross_sell_tab,
@@ -53,7 +56,7 @@ CON = get_db_connection(str(DB_PATH), str(DATA_DIR), str(ARCHIVE_DIR), str(BACKU
 
 st.title("Aaradhya Retail Chemist Intelligence")
 st.caption(
-    "Standalone Marg ERP9 export intelligence + field visit management · Snapshot-preserving · SQLite-backed · App v1.7.0 · Scoring methodology "
+    "Standalone Marg ERP9 export intelligence + field visit management · Snapshot-preserving · SQLite-backed · App v1.7.1 · Scoring methodology "
     + METHOD_VERSION
 )
 
@@ -120,6 +123,7 @@ elif selected_section == "Customer Intelligence":
             "Customer intelligence & lifecycle",
             "Reorder cadence & churn risk",
             "Growth ranking",
+            "Accounting & receivables reconciliation",
             "Credit & receivables ageing (ledger)",
         ]
     )
@@ -134,6 +138,10 @@ elif selected_section == "Customer Intelligence":
     with sub[2]:
         render_growth_ranking_tab(cust)
     with sub[3]:
+        render_financial_reconciliation_dashboard(
+            CON, ARCHIVE_DIR, selected, cust, current_user=current_user
+        )
+    with sub[4]:
         render_receivables_ageing_tab(CON)
 
 elif selected_section == "Product Intelligence":

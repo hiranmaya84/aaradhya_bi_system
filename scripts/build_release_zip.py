@@ -5,7 +5,7 @@ from __future__ import annotations
 import zipfile
 from pathlib import Path
 
-RELEASE_ROOT_NAME = "aaradhya_bi_system_v1.7"
+RELEASE_ROOT_NAME = "aaradhya_bi_system_v1.7.1"
 
 INCLUDE_PATHS = [
     "app.py",

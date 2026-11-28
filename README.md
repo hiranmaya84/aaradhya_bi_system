@@ -1,4 +1,4 @@
-# Aaradhya Continuous BI System — v1.7
+# Aaradhya Continuous BI System — v1.7.1
 
 Standalone local business intelligence, operational action centre, field-visit management, quota tracking, and ledger reconciliation system for **Aaradhya Pharmaceuticals** (College Road, Padampur, Bargarh, Odisha).
 
@@ -61,7 +61,7 @@ Analyses Marg ERP9 ZIP exports independently without connecting to, modifying, o
 - **Reorder Cadence & Early Churn Risk:** Tracks per-customer median inter-order intervals (`mdis.FINAL` dates) and surfaces `Due soon`, `Overdue reorder`, and `Early churn risk` accounts.
 - **Product Basket Affinity & Repeat Stability:** Computes multi-SKU invoice co-occurrence (support, confidence, lift), SKU repeat stability bands, and conservative cross-sell discussion prompts.
 - **Sales Rep & Territory Targets:** Define Monthly/Quarterly revenue and visit targets (`manage_targets` permission) and track attainment against attributed `mdis.FINAL` sales.
-- **Marg Outstanding / Ledger Reconciliation:** Import Marg Outstanding/Ledger CSV or ZIP files under **Data & Audit Centre** to unlock `0–30 / 31–60 / 61–90 / 90+` day receivables ageing and snapshot exposure tracking under **Customer Intelligence**.
+- **Marg Accounting & Ledger Reconciliation (v1.7.1):** Reconcile full Marg ERP9 ZIP exports (`acgroup.csv`, `order.csv`, `gledger.csv`, `pendings.csv`, `pend.csv`) using exact `Decimal` paise precision under **Customer Intelligence → Accounting & receivables reconciliation**, verifying `O + D - C == order.BALANCE`, quarantining invalid/duplicate bills, computing `DUEDATE` ageing buckets (`Not due`, `Current`, `1–30`, `31–60`, `61–90`, `90+` days), tracking receipt/credit allocations, and keeping financial risk scoring disabled until reconciliation passes.
 
 ---
 

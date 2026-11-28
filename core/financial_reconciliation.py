@@ -1,0 +1,1213 @@
+"""Marg ERP9 Accounting Reconciliation Engine (Ledger Control, Bill-Wise Ageing, Receipt Allocation)."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import sqlite3
+import zipfile
+from datetime import datetime
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+
+import pandas as pd
+
+from core.auth import require_permission
+from core.database import log_audit_event
+from core.marg_parser import EXCLUDED, read_csv_from_zip
+
+RECON_METHOD_VERSION = "1.7.0"
+CENT = Decimal("0.01")
+LEDGER_TOLERANCE = Decimal("0.02")
+BILL_RECON_TOLERANCE = Decimal("0.01")
+
+AGEING_BUCKETS = (
+    "Not due",
+    "Current",
+    "1-30 days",
+    "31-60 days",
+    "61-90 days",
+    "90+ days",
+)
+
+
+def _dec(val) -> Decimal:
+    """Parse monetary value cleanly to fixed 2dp Decimal without float drift."""
+    if val is None:
+        return Decimal("0.00")
+    s = str(val).strip().replace(",", "")
+    if not s or s.lower() in ("nan", "none", "null"):
+        return Decimal("0.00")
+    try:
+        return Decimal(s).quantize(CENT, rounding=ROUND_HALF_UP)
+    except (InvalidOperation, ValueError):
+        return Decimal("0.00")
+
+
+def _clean_str(val) -> str:
+    if val is None or pd.isna(val):
+        return ""
+    s = str(val).strip()
+    return "" if s.lower() in ("nan", "none") else s
+
+
+def _parse_date_series(series: pd.Series) -> pd.Series:
+    return pd.to_datetime(series.astype(str).str.strip(), dayfirst=True, errors="coerce")
+
+
+def _read_accounting_tables(zip_bytes: bytes) -> dict[str, pd.DataFrame]:
+    """Read required accounting CSVs from a Marg ERP9 export ZIP cleanly."""
+    required = ("acgroup.csv", "order.csv", "gledger.csv", "pendings.csv", "pend.csv")
+    if not zipfile.is_zipfile(io.BytesIO(zip_bytes)):
+        raise ValueError("Accounting reconciliation requires a valid Marg ERP9 export ZIP archive.")
+    out: dict[str, pd.DataFrame] = {}
+    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+        bad = zf.testzip()
+        if bad is not None:
+            raise ValueError(f"Corrupt ZIP archive entry: {bad}")
+        names = zf.namelist()
+        for req in required:
+            matches = [n for n in names if n.lower().endswith("/" + req) or n.lower() == req]
+            if not matches:
+                raise ValueError(f"Marg ZIP missing required accounting table: {req}")
+            df = read_csv_from_zip(zf, matches[0])
+            df.columns = [str(c).strip().upper() for c in df.columns]
+            out[req] = df
+    return out
+
+
+def classify_debtor_groups(acgroup_df: pd.DataFrame) -> dict[str, tuple[str, str]]:
+    """
+    Drive customer receivable classification dynamically from acgroup.csv.
+    Maps group code -> (description, control_category).
+    Includes C6 (Sundry Debtors), C6z (E-commerce), and any child groups whose GROUP == 'C6'
+    or starting with 'C6', excluding Creditors (D3*).
+    """
+    groups: dict[str, tuple[str, str]] = {}
+    for _, r in acgroup_df.iterrows():
+        ordno = _clean_str(r.get("ORDNO"))
+        parnam = _clean_str(r.get("PARNAM"))
+        parent = _clean_str(r.get("GROUP"))
+        if not ordno:
+            continue
+        is_debtor_root = ordno == "C6" or parent == "C6" or ordno.startswith("C6")
+        if not is_debtor_root:
+            continue
+        upper_desc = parnam.upper()
+        if "FIELD STAFF" in upper_desc or "STAFF" in upper_desc:
+            cat = "Staff Debtor"
+        elif "E-COMMERCE" in upper_desc or ordno.lower() == "c6z":
+            cat = "Debtor Subcategory"
+        else:
+            cat = "Customer Debtor"
+        groups[ordno] = (parnam or ordno, cat)
+    return groups
+
+
+def classify_ageing_bucket(due_dt: pd.Timestamp | None, reporting_ts: pd.Timestamp) -> tuple[int, str]:
+    """Compute overdue days strictly from DUEDATE and assign Section 5 bucket."""
+    if due_dt is None or pd.isna(due_dt):
+        return 0, "Unverified date"
+    due_norm = due_dt.normalize()
+    rep_norm = reporting_ts.normalize()
+    if due_norm > rep_norm:
+        return 0, "Not due"
+    overdue = int((rep_norm - due_norm).days)
+    if overdue == 0:
+        return 0, "Current"
+    if overdue <= 30:
+        return overdue, "1-30 days"
+    if overdue <= 60:
+        return overdue, "31-60 days"
+    if overdue <= 90:
+        return overdue, "61-90 days"
+    return overdue, "90+ days"
+
+
+def analyze_marg_accounting_zip(
+    zip_bytes: bytes,
+    source_file: str,
+    *,
+    reporting_date: str | None = None,
+    snapshot_key: str | None = None,
+) -> dict:
+    """
+    Execute complete Marg ERP9 ledger control, bill-wise validation/ageing,
+    adjustment/allocation parsing, and customer reconciliation using Decimal precision.
+    Preserves original Marg balances; never applies silent balancing figures.
+    """
+    sha256 = hashlib.sha256(zip_bytes).hexdigest()
+    tables = _read_accounting_tables(zip_bytes)
+    acgroup_df = tables["acgroup.csv"]
+    order_df = tables["order.csv"]
+    gledger_df = tables["gledger.csv"]
+    pendings_df = tables["pendings.csv"]
+    pend_df = tables["pend.csv"]
+
+    # Reporting date defaults to max gledger transaction date if omitted
+    gl_dates = _parse_date_series(gledger_df["DATE"]) if "DATE" in gledger_df.columns else pd.Series(dtype="datetime64[ns]")
+    if reporting_date:
+        rep_ts = pd.Timestamp(reporting_date).normalize()
+    elif gl_dates.notna().any():
+        rep_ts = gl_dates.max().normalize()
+    else:
+        rep_ts = pd.Timestamp.today().normalize()
+    rep_date_str = rep_ts.strftime("%Y-%m-%d")
+
+    debtor_groups = classify_debtor_groups(acgroup_df)
+    if not debtor_groups:
+        raise ValueError("acgroup.csv contains no C6 Sundry Debtors group definitions.")
+
+    # Aggregate gledger movements using Decimal per account code
+    gl = gledger_df.copy()
+    gl["CODE_N"] = gl["CODE"].map(_clean_str)
+    gl["VOUCHER_N"] = gl["VOUCHER"].map(_clean_str) if "VOUCHER" in gl.columns else ""
+    gl["BOOK_N"] = gl["BOOK"].map(_clean_str).str.upper() if "BOOK" in gl.columns else ""
+    gl["TYPE_N"] = gl["TYPE"].map(_clean_str).str.upper() if "TYPE" in gl.columns else ""
+    gl["DATE_DT"] = gl_dates
+    gl["DEBIT_DEC"] = gl["DEBIT"].map(_dec) if "DEBIT" in gl.columns else Decimal("0.00")
+    gl["CREDIT_DEC"] = gl["CREDIT"].map(_dec) if "CREDIT" in gl.columns else Decimal("0.00")
+
+    gl_agg: dict[str, tuple[Decimal, Decimal]] = {}
+    for code_n, grp in gl.groupby("CODE_N"):
+        if not code_n:
+            continue
+        gl_agg[code_n] = (
+            sum(grp["DEBIT_DEC"].tolist(), Decimal("0.00")),
+            sum(grp["CREDIT_DEC"].tolist(), Decimal("0.00")),
+        )
+
+    exceptions: list[dict] = []
+    account_controls: list[dict] = []
+    debtor_accounts: dict[str, dict] = {}
+
+    for _, r in order_df.iterrows():
+        ordno = _clean_str(r.get("ORDNO"))
+        scode = _clean_str(r.get("SCODE"))
+        parnam = _clean_str(r.get("PARNAM")) or ordno
+        if not ordno:
+            continue
+
+        op = _dec(r.get("OPNING"))
+        marg_bal = _dec(r.get("BALANCE"))
+        mov_d, mov_c = gl_agg.get(ordno, (Decimal("0.00"), Decimal("0.00")))
+        calc_closing = (op + mov_d - mov_c).quantize(CENT, rounding=ROUND_HALF_UP)
+        diff = (calc_closing - marg_bal).quantize(CENT, rounding=ROUND_HALF_UP)
+        passed = abs(diff) <= LEDGER_TOLERANCE
+
+        if scode in debtor_groups:
+            grp_desc, ctrl_cat = debtor_groups[scode]
+            ctrl_row = {
+                "account_code": ordno,
+                "account_name": parnam,
+                "account_group": scode,
+                "account_group_desc": grp_desc,
+                "control_category": ctrl_cat,
+                "opening_balance": f"{op:.2f}",
+                "ledger_debits": f"{mov_d:.2f}",
+                "ledger_credits": f"{mov_c:.2f}",
+                "calculated_closing": f"{calc_closing:.2f}",
+                "marg_order_balance": f"{marg_bal:.2f}",
+                "ledger_difference": f"{diff:.2f}",
+                "ledger_control_passed": 1 if passed else 0,
+            }
+            account_controls.append(ctrl_row)
+            debtor_accounts[ordno] = {
+                "account_code": ordno,
+                "account_name": parnam,
+                "account_group": scode,
+                "control_category": ctrl_cat,
+                "opening": op,
+                "debits": mov_d,
+                "credits": mov_c,
+                "closing": calc_closing if passed else marg_bal,
+                "marg_balance": marg_bal,
+                "ledger_diff": diff,
+                "ledger_passed": passed,
+            }
+            if not passed:
+                exceptions.append(
+                    {
+                        "account_code": ordno,
+                        "account_name": parnam,
+                        "account_group": scode,
+                        "exception_scope": "Ledger Control",
+                        "exception_type": "Opening+Movements != order.BALANCE",
+                        "difference_amount": float(diff),
+                        "details": f"Calculated {calc_closing:.2f} vs Marg BALANCE {marg_bal:.2f} (diff {diff:.2f}).",
+                    }
+                )
+        elif not passed:
+            # Record non-debtor control discrepancy (e.g. OGN/OGL/OGM/AKYH) for audit visibility
+            exceptions.append(
+                {
+                    "account_code": ordno,
+                    "account_name": parnam,
+                    "account_group": scode,
+                    "exception_scope": "Non-Debtor Master Control",
+                    "exception_type": "Non-debtor opening+movements != order.BALANCE",
+                    "difference_amount": float(diff),
+                    "details": f"Account group '{scode}' calculated {calc_closing:.2f} vs BALANCE {marg_bal:.2f}.",
+                }
+            )
+
+    # Phase 2: Bill-wise outstanding validation & quarantining
+    ps = pendings_df.copy()
+    ps["ORD_N"] = ps["ORD"].map(_clean_str) if "ORD" in ps.columns else ""
+    ps["DDATE_N"] = ps["DDATE"].map(_clean_str) if "DDATE" in ps.columns else ""
+    ps["VCN_N"] = ps["VCN"].map(_clean_str) if "VCN" in ps.columns else ""
+    ps["INVTYPE_N"] = ps["INVTYPE"].map(_clean_str).str.upper() if "INVTYPE" in ps.columns else ""
+    ps["VOUCHER_N"] = ps["VOUCHER"].map(_clean_str) if "VOUCHER" in ps.columns else ""
+    ps["ACGROUP_N"] = ps["ACGROUP"].map(_clean_str) if "ACGROUP" in ps.columns else ""
+    ps["INV_DT"] = _parse_date_series(ps["DDATE"]) if "DDATE" in ps.columns else pd.NaT
+    ps["DUE_DT"] = _parse_date_series(ps["DUEDATE"]) if "DUEDATE" in ps.columns else pd.NaT
+    ps["FINAL_DEC"] = ps["FINAL"].map(_dec) if "FINAL" in ps.columns else Decimal("0.00")
+    ps["BAL_DEC"] = ps["BALANCE"].map(_dec) if "BALANCE" in ps.columns else Decimal("0.00")
+
+    ps["BILL_IDENTITY"] = (
+        ps["ORD_N"]
+        + "|"
+        + ps["DDATE_N"]
+        + "|"
+        + ps["VCN_N"]
+        + "|"
+        + ps["INVTYPE_N"]
+        + "|"
+        + ps["VOUCHER_N"]
+    )
+    dup_mask = ps.duplicated(subset=["BILL_IDENTITY"], keep=False)
+
+    open_items: list[dict] = []
+    quarantined_count = 0
+    account_bill_pos: dict[str, Decimal] = {}
+    account_bill_credits: dict[str, Decimal] = {}
+    account_quarantined_bal: dict[str, Decimal] = {}
+    account_has_quarantine: set[str] = set()
+    account_buckets: dict[str, dict[str, Decimal]] = {}
+
+    for idx, pr in ps.iterrows():
+        ord_n = pr["ORD_N"]
+        acg_n = pr["ACGROUP_N"]
+        invtype_n = pr["INVTYPE_N"]
+        vcn_n = pr["VCN_N"]
+        voucher_n = pr["VOUCHER_N"]
+        bal_dec: Decimal = pr["BAL_DEC"]
+        orig_dec: Decimal = pr["FINAL_DEC"]
+        bill_id = pr["BILL_IDENTITY"]
+
+        # Skip non-debtor creditor records (e.g. D31/D34) when neither debtor acgroup nor debtor account
+        is_debtor_row = (acg_n in debtor_groups) or (ord_n in debtor_accounts)
+        if not is_debtor_row and invtype_n in ("I", "O") and ord_n and not dup_mask.loc[idx]:
+            continue
+
+        # Identify quarantine conditions
+        q_reason = None
+        if invtype_n == "X":
+            q_reason = "Opening stock item (INVTYPE=X), not a customer receivable"
+        elif not ord_n or not invtype_n:
+            q_reason = "Missing customer ORD or INVTYPE"
+        elif acg_n not in debtor_groups and ord_n not in debtor_accounts:
+            q_reason = f"Non-debtor or unmapped ACGROUP '{acg_n}'"
+        elif invtype_n not in ("I", "O"):
+            q_reason = f"Unclassified INVTYPE '{invtype_n}'"
+        elif dup_mask.loc[idx]:
+            q_reason = "Duplicate bill identity (ORD|DDATE|VCN|INVTYPE|VOUCHER)"
+        elif not vcn_n:
+            q_reason = "Blank invoice reference VCN"
+        elif bal_dec > Decimal("0.00") and pd.isna(pr["DUE_DT"]):
+            q_reason = "Positive open bill missing DUEDATE"
+
+        # If neither debtor row nor non-zero pending anomaly, only keep audit summary when non-trivial
+        if q_reason is not None:
+            quarantined_count += 1
+            if ord_n in debtor_accounts:
+                account_has_quarantine.add(ord_n)
+                account_quarantined_bal[ord_n] = (
+                    account_quarantined_bal.get(ord_n, Decimal("0.00")) + bal_dec
+                )
+            open_items.append(
+                {
+                    "account_code": ord_n or "(BLANK)",
+                    "account_name": debtor_accounts.get(ord_n, {}).get("account_name", ""),
+                    "account_group": acg_n or debtor_accounts.get(ord_n, {}).get("account_group", ""),
+                    "bill_identity": bill_id,
+                    "vcn": vcn_n,
+                    "voucher": voucher_n,
+                    "invtype": invtype_n,
+                    "invoice_date": pr["INV_DT"].strftime("%Y-%m-%d") if pd.notna(pr["INV_DT"]) else None,
+                    "due_date": pr["DUE_DT"].strftime("%Y-%m-%d") if pd.notna(pr["DUE_DT"]) else None,
+                    "original_amount": float(orig_dec),
+                    "outstanding_balance": float(bal_dec),
+                    "overdue_days": 0,
+                    "ageing_bucket": "Quarantined",
+                    "item_classification": "Quarantined",
+                    "quarantine_reason": q_reason,
+                    "snapshot_key": snapshot_key,
+                }
+            )
+            if ord_n in debtor_accounts or (dup_mask.loc[idx] and acg_n in debtor_groups):
+                exceptions.append(
+                    {
+                        "account_code": ord_n or "(BLANK)",
+                        "account_name": debtor_accounts.get(ord_n, {}).get("account_name", ""),
+                        "account_group": acg_n,
+                        "exception_scope": "Pending Bill Quarantine",
+                        "exception_type": q_reason,
+                        "difference_amount": float(bal_dec),
+                        "details": f"Bill identity '{bill_id}' quarantined (balance {bal_dec:.2f}).",
+                    }
+                )
+            continue
+
+        # Valid debtor I/O row
+        acc_name = debtor_accounts.get(ord_n, {}).get("account_name", ord_n)
+        eff_group = acg_n or debtor_accounts.get(ord_n, {}).get("account_group", "")
+        inv_str = pr["INV_DT"].strftime("%Y-%m-%d") if pd.notna(pr["INV_DT"]) else None
+        due_str = pr["DUE_DT"].strftime("%Y-%m-%d") if pd.notna(pr["DUE_DT"]) else None
+
+        if bal_dec < Decimal("0.00"):
+            # Credit balance / unallocated receipt must NOT be aged as overdue invoice
+            account_bill_credits[ord_n] = (
+                account_bill_credits.get(ord_n, Decimal("0.00")) + abs(bal_dec)
+            )
+            open_items.append(
+                {
+                    "account_code": ord_n,
+                    "account_name": acc_name,
+                    "account_group": eff_group,
+                    "bill_identity": bill_id,
+                    "vcn": vcn_n,
+                    "voucher": voucher_n,
+                    "invtype": invtype_n,
+                    "invoice_date": inv_str,
+                    "due_date": due_str,
+                    "original_amount": float(orig_dec),
+                    "outstanding_balance": float(bal_dec),
+                    "overdue_days": 0,
+                    "ageing_bucket": "Credit / Unallocated",
+                    "item_classification": "Unallocated Credit",
+                    "quarantine_reason": None,
+                    "snapshot_key": snapshot_key,
+                }
+            )
+        else:
+            overdue_days, bucket = classify_ageing_bucket(pr["DUE_DT"], rep_ts)
+            if bal_dec > Decimal("0.00"):
+                account_bill_pos[ord_n] = (
+                    account_bill_pos.get(ord_n, Decimal("0.00")) + bal_dec
+                )
+                bmap = account_buckets.setdefault(
+                    ord_n, {b: Decimal("0.00") for b in AGEING_BUCKETS}
+                )
+                if bucket in bmap:
+                    bmap[bucket] += bal_dec
+            open_items.append(
+                {
+                    "account_code": ord_n,
+                    "account_name": acc_name,
+                    "account_group": eff_group,
+                    "bill_identity": bill_id,
+                    "vcn": vcn_n,
+                    "voucher": voucher_n,
+                    "invtype": invtype_n,
+                    "invoice_date": inv_str,
+                    "due_date": due_str,
+                    "original_amount": float(orig_dec),
+                    "outstanding_balance": float(bal_dec),
+                    "overdue_days": overdue_days,
+                    "ageing_bucket": bucket,
+                    "item_classification": "Open Bill",
+                    "quarantine_reason": None,
+                    "snapshot_key": snapshot_key,
+                }
+            )
+
+    # Phase 3: Receipt / Adjustment allocation model from pend.csv joined to gledger BOOK
+    voucher_book = {
+        k: v
+        for k, v in zip(gl["VOUCHER_N"], gl["BOOK_N"])
+        if k
+    }
+    pnd = pend_df.copy()
+    pnd["ORD_N"] = pnd["ORD"].map(_clean_str) if "ORD" in pnd.columns else ""
+    pnd["VOUCHER_N"] = pnd["VOUCHER"].map(_clean_str) if "VOUCHER" in pnd.columns else ""
+    pnd["ADJVOUCHER_N"] = pnd["ADJVOUCHER"].map(_clean_str) if "ADJVOUCHER" in pnd.columns else ""
+    pnd["VCN_N"] = pnd["VCN"].map(_clean_str) if "VCN" in pnd.columns else ""
+    pnd["TYPE_N"] = pnd["TYPE"].map(_clean_str).str.upper() if "TYPE" in pnd.columns else ""
+    pnd["DT"] = _parse_date_series(pnd["DDATE"]) if "DDATE" in pnd.columns else pd.NaT
+    pnd["FINAL_DEC"] = pnd["FINAL"].map(_dec) if "FINAL" in pnd.columns else Decimal("0.00")
+    pnd["ADV_DEC"] = pnd["ADVANCE"].map(_dec) if "ADVANCE" in pnd.columns else Decimal("0.00")
+
+    allocations: list[dict] = []
+    adjustments: list[dict] = []
+    unalloc_adv_by_acc: dict[str, Decimal] = {}
+
+    for _, rr in pnd.iterrows():
+        ord_n = rr["ORD_N"]
+        if ord_n not in debtor_accounts:
+            continue
+        tx_type = rr["TYPE_N"]
+        vouch = rr["VOUCHER_N"]
+        adj_vouch = rr["ADJVOUCHER_N"]
+        book = voucher_book.get(vouch, "")
+        tx_dt = rr["DT"].strftime("%Y-%m-%d") if pd.notna(rr["DT"]) else None
+        amt = rr["FINAL_DEC"]
+        adv = rr["ADV_DEC"]
+
+        if tx_type == "A" and adj_vouch and adj_vouch != vouch:
+            alloc_cls = (
+                "Receipt allocated to invoice"
+                if book == "R"
+                else ("Credit/Sales adjustment applied" if book == "S" else "Adjustment applied to invoice")
+            )
+            allocations.append(
+                {
+                    "account_code": ord_n,
+                    "voucher": vouch,
+                    "adj_voucher": adj_vouch,
+                    "vcn": rr["VCN_N"],
+                    "tx_date": tx_dt,
+                    "allocation_type": alloc_cls,
+                    "allocated_amount": float(abs(amt)),
+                    "source_file": "pend.csv",
+                    "is_reversed": 0,
+                }
+            )
+        elif tx_type == "N" and book == "R":
+            adjustments.append(
+                {
+                    "account_code": ord_n,
+                    "voucher": vouch,
+                    "vcn": rr["VCN_N"],
+                    "tx_date": tx_dt,
+                    "book_code": book,
+                    "tx_type": tx_type,
+                    "classification": "Receipt/Advance without invoice allocation",
+                    "signed_amount": float(amt),
+                    "allocated_amount": 0.0,
+                    "unallocated_amount": float(abs(adv if adv != Decimal("0.00") else amt)),
+                    "source_file": "pend.csv",
+                    "reconciliation_status": "Pending adjustment",
+                }
+            )
+        elif adv > Decimal("0.00"):
+            unalloc_adv_by_acc[ord_n] = unalloc_adv_by_acc.get(ord_n, Decimal("0.00")) + adv
+            adjustments.append(
+                {
+                    "account_code": ord_n,
+                    "voucher": vouch,
+                    "vcn": rr["VCN_N"],
+                    "tx_date": tx_dt,
+                    "book_code": book,
+                    "tx_type": tx_type,
+                    "classification": "Advance recorded",
+                    "signed_amount": float(-adv),
+                    "allocated_amount": 0.0,
+                    "unallocated_amount": float(adv),
+                    "source_file": "pend.csv",
+                    "reconciliation_status": "Pending adjustment",
+                }
+            )
+
+    # Phase 4: Customer-level central reconciliation equation Rc = Lc - Bc - Ac + Kc - Jc
+    customer_metrics: list[dict] = []
+    reconciled_accounts = 0
+    exception_accounts = 0
+    tot_debtor_ledger = Decimal("0.00")
+    tot_bill_outstanding = Decimal("0.00")
+    tot_unalloc_credits = Decimal("0.00")
+    tot_unalloc_advances = Decimal("0.00")
+
+    for code in sorted(debtor_accounts):
+        info = debtor_accounts[code]
+        lc: Decimal = info["marg_balance"]
+        bc: Decimal = account_bill_pos.get(code, Decimal("0.00"))
+        kc: Decimal = account_bill_credits.get(code, Decimal("0.00"))
+        ac: Decimal = unalloc_adv_by_acc.get(code, Decimal("0.00"))
+        jc: Decimal = Decimal("0.00")
+
+        # Note: in debtor convention, credits Kc reduce closing balance Lc (Lc = Bc - Kc - Ac => Rc = Lc - Bc + Kc + Ac)
+        rc = (lc - bc + kc + ac - jc).quantize(CENT, rounding=ROUND_HALF_UP)
+
+        bmap = account_buckets.get(code, {})
+        has_q = code in account_has_quarantine
+        if not info["ledger_passed"] or has_q:
+            r_status = "Incomplete source"
+            risk_eligible = 0
+        elif abs(rc) <= BILL_RECON_TOLERANCE:
+            r_status = "Reconciled"
+            risk_eligible = 1
+        else:
+            r_status = "Mismatch"
+            risk_eligible = 0
+            exceptions.append(
+                {
+                    "account_code": code,
+                    "account_name": info["account_name"],
+                    "account_group": info["account_group"],
+                    "exception_scope": "Customer Reconciliation",
+                    "exception_type": "Ledger Closing vs Bill-wise Balance Mismatch",
+                    "difference_amount": float(rc),
+                    "details": (
+                        f"Ledger {lc:.2f} vs Open Bills {bc:.2f} - Unallocated Credits {kc:.2f} "
+                        f"= Diff {rc:.2f} (exceeds ₹{BILL_RECON_TOLERANCE:.2f} tolerance)."
+                    ),
+                }
+            )
+
+        if r_status == "Reconciled":
+            reconciled_accounts += 1
+        else:
+            exception_accounts += 1
+
+        tot_debtor_ledger += lc
+        tot_bill_outstanding += bc
+        tot_unalloc_credits += kc
+        tot_unalloc_advances += ac
+
+        customer_metrics.append(
+            {
+                "account_code": code,
+                "account_name": info["account_name"],
+                "account_group": info["account_group"],
+                "control_category": info["control_category"],
+                "excluded_from_customer_ci": 1 if code in EXCLUDED else 0,
+                "ledger_opening": float(info["opening"]),
+                "ledger_debits": float(info["debits"]),
+                "ledger_credits": float(info["credits"]),
+                "ledger_closing": float(lc),
+                "open_bill_outstanding": float(bc),
+                "unallocated_advances": float(ac),
+                "unallocated_credits": float(kc),
+                "other_adjustments": float(jc),
+                "reconciliation_diff": float(rc),
+                "bucket_not_due": float(bmap.get("Not due", Decimal("0.00"))),
+                "bucket_current": float(bmap.get("Current", Decimal("0.00"))),
+                "bucket_1_30": float(bmap.get("1-30 days", Decimal("0.00"))),
+                "bucket_31_60": float(bmap.get("31-60 days", Decimal("0.00"))),
+                "bucket_61_90": float(bmap.get("61-90 days", Decimal("0.00"))),
+                "bucket_90_plus": float(bmap.get("90+ days", Decimal("0.00"))),
+                "reconciliation_status": r_status,
+                "financial_risk_eligible": risk_eligible,
+            }
+        )
+
+    run_status = (
+        "Reconciled"
+        if exception_accounts == 0
+        else ("Reconciled with exceptions" if reconciled_accounts > 0 else "Failed")
+    )
+
+    return {
+        "source_file": source_file,
+        "source_sha256": sha256,
+        "snapshot_key": snapshot_key,
+        "reporting_date": rep_date_str,
+        "method_version": RECON_METHOD_VERSION,
+        "tolerance_rs": float(BILL_RECON_TOLERANCE),
+        "debtor_account_count": len(debtor_accounts),
+        "reconciled_accounts": reconciled_accounts,
+        "exception_accounts": exception_accounts,
+        "total_debtor_ledger": float(tot_debtor_ledger.quantize(CENT, rounding=ROUND_HALF_UP)),
+        "total_bill_outstanding": float(tot_bill_outstanding.quantize(CENT, rounding=ROUND_HALF_UP)),
+        "total_unallocated_credits": float(tot_unalloc_credits.quantize(CENT, rounding=ROUND_HALF_UP)),
+        "total_unallocated_advances": float(tot_unalloc_advances.quantize(CENT, rounding=ROUND_HALF_UP)),
+        "quarantined_pending_rows": quarantined_count,
+        "status": run_status,
+        "account_controls": account_controls,
+        "open_items": open_items,
+        "adjustments": adjustments,
+        "allocations": allocations,
+        "exceptions": exceptions,
+        "customer_metrics": customer_metrics,
+    }
+
+
+def save_financial_reconciliation_run(
+    con: sqlite3.Connection,
+    recon: dict,
+    *,
+    actor: str | None = None,
+    acting_user_id: int | None = None,
+) -> int:
+    """Persist an immutable accounting reconciliation run (rejecting exact duplicate source+date)."""
+    acting_user = require_permission(con, acting_user_id, "upload_snapshot")
+    eff_actor = (actor or acting_user["username"]).strip()
+
+    dup = con.execute(
+        "SELECT run_id FROM financial_reconciliation_runs WHERE source_sha256=? AND reporting_date=?",
+        (recon["source_sha256"], recon["reporting_date"]),
+    ).fetchone()
+    if dup is not None:
+        raise ValueError(
+            f"Duplicate accounting reconciliation source already recorded for {recon['reporting_date']}."
+        )
+
+    now = datetime.now().isoformat(timespec="seconds")
+    cur = con.execute(
+        """INSERT INTO financial_reconciliation_runs
+           (run_at, run_by, snapshot_key, source_file, source_sha256, reporting_date,
+            method_version, tolerance_rs, debtor_account_count, reconciled_accounts,
+            exception_accounts, total_debtor_ledger, total_bill_outstanding,
+            total_unallocated_credits, total_unallocated_advances, quarantined_pending_rows,
+            status, notes)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            now,
+            eff_actor,
+            recon.get("snapshot_key"),
+            recon["source_file"],
+            recon["source_sha256"],
+            recon["reporting_date"],
+            recon["method_version"],
+            recon["tolerance_rs"],
+            recon["debtor_account_count"],
+            recon["reconciled_accounts"],
+            recon["exception_accounts"],
+            recon["total_debtor_ledger"],
+            recon["total_bill_outstanding"],
+            recon["total_unallocated_credits"],
+            recon["total_unallocated_advances"],
+            recon["quarantined_pending_rows"],
+            recon["status"],
+            None,
+        ),
+    )
+    run_id = int(cur.lastrowid)
+
+    if recon["account_controls"]:
+        con.executemany(
+            """INSERT INTO financial_account_controls
+               (run_id, account_code, account_name, account_group, account_group_desc,
+                control_category, opening_balance, ledger_debits, ledger_credits,
+                calculated_closing, marg_order_balance, ledger_difference, ledger_control_passed)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            [
+                (
+                    run_id,
+                    r["account_code"],
+                    r["account_name"],
+                    r["account_group"],
+                    r["account_group_desc"],
+                    r["control_category"],
+                    r["opening_balance"],
+                    r["ledger_debits"],
+                    r["ledger_credits"],
+                    r["calculated_closing"],
+                    r["marg_order_balance"],
+                    r["ledger_difference"],
+                    r["ledger_control_passed"],
+                )
+                for r in recon["account_controls"]
+            ],
+        )
+
+    if recon["open_items"]:
+        con.executemany(
+            """INSERT INTO financial_open_items
+               (run_id, account_code, account_name, account_group, bill_identity, vcn,
+                voucher, invtype, invoice_date, due_date, original_amount,
+                outstanding_balance, overdue_days, ageing_bucket, item_classification,
+                quarantine_reason, snapshot_key)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            [
+                (
+                    run_id,
+                    r["account_code"],
+                    r["account_name"],
+                    r["account_group"],
+                    r["bill_identity"],
+                    r["vcn"],
+                    r["voucher"],
+                    r["invtype"],
+                    r["invoice_date"],
+                    r["due_date"],
+                    r["original_amount"],
+                    r["outstanding_balance"],
+                    r["overdue_days"],
+                    r["ageing_bucket"],
+                    r["item_classification"],
+                    r["quarantine_reason"],
+                    r["snapshot_key"],
+                )
+                for r in recon["open_items"]
+            ],
+        )
+
+    if recon["adjustments"]:
+        con.executemany(
+            """INSERT INTO financial_adjustments
+               (run_id, account_code, voucher, vcn, tx_date, book_code, tx_type,
+                classification, signed_amount, allocated_amount, unallocated_amount,
+                source_file, reconciliation_status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            [
+                (
+                    run_id,
+                    r["account_code"],
+                    r["voucher"],
+                    r["vcn"],
+                    r["tx_date"],
+                    r["book_code"],
+                    r["tx_type"],
+                    r["classification"],
+                    r["signed_amount"],
+                    r["allocated_amount"],
+                    r["unallocated_amount"],
+                    r["source_file"],
+                    r["reconciliation_status"],
+                )
+                for r in recon["adjustments"]
+            ],
+        )
+
+    if recon["allocations"]:
+        con.executemany(
+            """INSERT INTO financial_allocations
+               (run_id, account_code, voucher, adj_voucher, vcn, tx_date,
+                allocation_type, allocated_amount, source_file, is_reversed)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            [
+                (
+                    run_id,
+                    r["account_code"],
+                    r["voucher"],
+                    r["adj_voucher"],
+                    r["vcn"],
+                    r["tx_date"],
+                    r["allocation_type"],
+                    r["allocated_amount"],
+                    r["source_file"],
+                    r["is_reversed"],
+                )
+                for r in recon["allocations"]
+            ],
+        )
+
+    if recon["exceptions"]:
+        con.executemany(
+            """INSERT INTO financial_reconciliation_exceptions
+               (run_id, account_code, account_name, account_group, exception_scope,
+                exception_type, difference_amount, details)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            [
+                (
+                    run_id,
+                    r["account_code"],
+                    r["account_name"],
+                    r["account_group"],
+                    r["exception_scope"],
+                    r["exception_type"],
+                    r["difference_amount"],
+                    r["details"],
+                )
+                for r in recon["exceptions"]
+            ],
+        )
+
+    if recon["customer_metrics"]:
+        con.executemany(
+            """INSERT INTO financial_customer_metrics
+               (run_id, account_code, account_name, account_group, control_category,
+                excluded_from_customer_ci, ledger_opening, ledger_debits, ledger_credits,
+                ledger_closing, open_bill_outstanding, unallocated_advances,
+                unallocated_credits, other_adjustments, reconciliation_diff,
+                bucket_not_due, bucket_current, bucket_1_30, bucket_31_60,
+                bucket_61_90, bucket_90_plus, reconciliation_status, financial_risk_eligible)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            [
+                (
+                    run_id,
+                    r["account_code"],
+                    r["account_name"],
+                    r["account_group"],
+                    r["control_category"],
+                    r["excluded_from_customer_ci"],
+                    r["ledger_opening"],
+                    r["ledger_debits"],
+                    r["ledger_credits"],
+                    r["ledger_closing"],
+                    r["open_bill_outstanding"],
+                    r["unallocated_advances"],
+                    r["unallocated_credits"],
+                    r["other_adjustments"],
+                    r["reconciliation_diff"],
+                    r["bucket_not_due"],
+                    r["bucket_current"],
+                    r["bucket_1_30"],
+                    r["bucket_31_60"],
+                    r["bucket_61_90"],
+                    r["bucket_90_plus"],
+                    r["reconciliation_status"],
+                    r["financial_risk_eligible"],
+                )
+                for r in recon["customer_metrics"]
+            ],
+        )
+
+    log_audit_event(
+        con,
+        actor=eff_actor,
+        action="financial_reconciliation_run",
+        entity_type="financial_reconciliation_runs",
+        entity_id=str(run_id),
+        details={
+            "source_file": recon["source_file"],
+            "reporting_date": recon["reporting_date"],
+            "debtor_account_count": recon["debtor_account_count"],
+            "reconciled_accounts": recon["reconciled_accounts"],
+            "exception_accounts": recon["exception_accounts"],
+            "status": recon["status"],
+        },
+    )
+    con.commit()
+    return run_id
+
+
+def _recompute_customer_row(con: sqlite3.Connection, run_id: int, account_code: str) -> None:
+    """Recompute customer reconciliation difference and status from open items and adjustments."""
+    row = con.execute(
+        """SELECT ledger_closing, other_adjustments
+           FROM financial_customer_metrics
+           WHERE run_id=? AND account_code=?""",
+        (int(run_id), account_code),
+    ).fetchone()
+    if row is None:
+        return
+    lc = _dec(row[0])
+    jc = _dec(row[1])
+
+    bills = con.execute(
+        """SELECT outstanding_balance, item_classification, ageing_bucket
+           FROM financial_open_items
+           WHERE run_id=? AND account_code=?""",
+        (int(run_id), account_code),
+    ).fetchall()
+    bc = Decimal("0.00")
+    kc = Decimal("0.00")
+    bmap = {b: Decimal("0.00") for b in AGEING_BUCKETS}
+    has_q = False
+    for bal_v, cls_v, buck_v in bills:
+        d_bal = _dec(bal_v)
+        if cls_v == "Quarantined":
+            has_q = True
+        elif cls_v == "Open Bill" and d_bal > Decimal("0.00"):
+            bc += d_bal
+            if buck_v in bmap:
+                bmap[buck_v] += d_bal
+        elif cls_v == "Unallocated Credit":
+            kc += abs(d_bal)
+
+    adjs = con.execute(
+        """SELECT unallocated_amount, classification
+           FROM financial_adjustments
+           WHERE run_id=? AND account_code=?""",
+        (int(run_id), account_code),
+    ).fetchall()
+    ac = sum(
+        (_dec(a[0]) for a in adjs if "Advance" in str(a[1])),
+        Decimal("0.00"),
+    )
+
+    rc = (lc - bc + kc + ac - jc).quantize(CENT, rounding=ROUND_HALF_UP)
+    if has_q:
+        status, elig = "Incomplete source", 0
+    elif abs(rc) <= BILL_RECON_TOLERANCE:
+        status, elig = "Reconciled", 1
+    else:
+        status, elig = "Mismatch", 0
+
+    con.execute(
+        """UPDATE financial_customer_metrics
+           SET open_bill_outstanding=?, unallocated_advances=?, unallocated_credits=?,
+               reconciliation_diff=?, bucket_not_due=?, bucket_current=?, bucket_1_30=?,
+               bucket_31_60=?, bucket_61_90=?, bucket_90_plus=?,
+               reconciliation_status=?, financial_risk_eligible=?
+           WHERE run_id=? AND account_code=?""",
+        (
+            float(bc),
+            float(ac),
+            float(kc),
+            float(rc),
+            float(bmap["Not due"]),
+            float(bmap["Current"]),
+            float(bmap["1-30 days"]),
+            float(bmap["31-60 days"]),
+            float(bmap["61-90 days"]),
+            float(bmap["90+ days"]),
+            status,
+            elig,
+            int(run_id),
+            account_code,
+        ),
+    )
+
+
+def allocate_receipt_to_invoice(
+    con: sqlite3.Connection,
+    *,
+    run_id: int,
+    item_id: int,
+    voucher: str,
+    amount: float,
+    tx_date: str,
+    allocation_type: str = "Receipt allocated to invoice",
+    actor: str | None = None,
+    acting_user_id: int | None = None,
+) -> int:
+    """Apply a verified receipt or credit note allocation to a specific open bill (FIN-07 / FIN-09)."""
+    acting_user = require_permission(con, acting_user_id, "manage_field_visits")
+    eff_actor = (actor or acting_user["username"]).strip()
+    row = con.execute(
+        "SELECT account_code, voucher, outstanding_balance FROM financial_open_items WHERE run_id=? AND item_id=?",
+        (int(run_id), int(item_id)),
+    ).fetchone()
+    if row is None:
+        raise ValueError("Target open bill not found in reconciliation run.")
+
+    account_code, target_voucher, cur_bal_v = row
+    cur_bal = _dec(cur_bal_v)
+    alloc_dec = _dec(amount)
+    if alloc_dec <= Decimal("0.00") or alloc_dec > cur_bal:
+        raise ValueError(f"Allocation amount ({alloc_dec:.2f}) must be positive and <= {cur_bal:.2f}.")
+
+    new_bal = (cur_bal - alloc_dec).quantize(CENT, rounding=ROUND_HALF_UP)
+    con.execute(
+        "UPDATE financial_open_items SET outstanding_balance=? WHERE item_id=?",
+        (float(new_bal), int(item_id)),
+    )
+    if allocation_type.lower().startswith("credit"):
+        # Credit note reduces both bill control and verified ledger control
+        con.execute(
+            """UPDATE financial_customer_metrics
+               SET ledger_closing = ROUND(ledger_closing - ?, 2),
+                   ledger_credits = ROUND(ledger_credits + ?, 2)
+               WHERE run_id=? AND account_code=?""",
+            (float(alloc_dec), float(alloc_dec), int(run_id), account_code),
+        )
+    else:
+        # Customer receipt reduces verified ledger closing balance
+        con.execute(
+            """UPDATE financial_customer_metrics
+               SET ledger_closing = ROUND(ledger_closing - ?, 2),
+                   ledger_credits = ROUND(ledger_credits + ?, 2)
+               WHERE run_id=? AND account_code=?""",
+            (float(alloc_dec), float(alloc_dec), int(run_id), account_code),
+        )
+
+    cur = con.execute(
+        """INSERT INTO financial_allocations
+           (run_id, account_code, voucher, adj_voucher, vcn, tx_date,
+            allocation_type, allocated_amount, source_file, is_reversed)
+           VALUES (?, ?, ?, ?, '', ?, ?, ?, 'manual_reconciled', 0)""",
+        (
+            int(run_id),
+            account_code,
+            voucher.strip(),
+            str(target_voucher or item_id),
+            tx_date,
+            allocation_type,
+            float(alloc_dec),
+        ),
+    )
+    alloc_id = int(cur.lastrowid)
+    _recompute_customer_row(con, int(run_id), account_code)
+    log_audit_event(
+        con,
+        actor=eff_actor,
+        action="financial_allocation_applied",
+        entity_type="financial_allocations",
+        entity_id=str(alloc_id),
+        details={"run_id": int(run_id), "account_code": account_code, "amount": float(alloc_dec), "type": allocation_type},
+    )
+    con.commit()
+    return alloc_id
+
+
+def record_unallocated_advance(
+    con: sqlite3.Connection,
+    *,
+    run_id: int,
+    account_code: str,
+    voucher: str,
+    amount: float,
+    tx_date: str,
+    actor: str | None = None,
+    acting_user_id: int | None = None,
+) -> int:
+    """Record an unallocated customer advance updating customer credit control (FIN-08)."""
+    acting_user = require_permission(con, acting_user_id, "manage_field_visits")
+    eff_actor = (actor or acting_user["username"]).strip()
+    adv_dec = _dec(amount)
+    if adv_dec <= Decimal("0.00"):
+        raise ValueError("Advance amount must be positive.")
+
+    con.execute(
+        """UPDATE financial_customer_metrics
+           SET ledger_closing = ROUND(ledger_closing - ?, 2),
+               ledger_credits = ROUND(ledger_credits + ?, 2)
+           WHERE run_id=? AND account_code=?""",
+        (float(adv_dec), float(adv_dec), int(run_id), account_code),
+    )
+    cur = con.execute(
+        """INSERT INTO financial_adjustments
+           (run_id, account_code, voucher, vcn, tx_date, book_code, tx_type,
+            classification, signed_amount, allocated_amount, unallocated_amount,
+            source_file, reconciliation_status)
+           VALUES (?, ?, ?, '', ?, 'R', 'N', 'Advance recorded', ?, 0.0, ?, 'manual_reconciled', 'Pending adjustment')""",
+        (int(run_id), account_code, voucher.strip(), tx_date, float(-adv_dec), float(adv_dec)),
+    )
+    adj_id = int(cur.lastrowid)
+    _recompute_customer_row(con, int(run_id), account_code)
+    log_audit_event(
+        con,
+        actor=eff_actor,
+        action="financial_advance_recorded",
+        entity_type="financial_adjustments",
+        entity_id=str(adj_id),
+        details={"run_id": int(run_id), "account_code": account_code, "advance": float(adv_dec)},
+    )
+    con.commit()
+    return adj_id
+
+
+def reverse_receipt_allocation(
+    con: sqlite3.Connection,
+    *,
+    run_id: int,
+    alloc_id: int,
+    reason: str = "Receipt reversed",
+    actor: str | None = None,
+    acting_user_id: int | None = None,
+) -> None:
+    """Reverse an earlier receipt allocation while preserving immutable audit history (FIN-10)."""
+    acting_user = require_permission(con, acting_user_id, "manage_field_visits")
+    eff_actor = (actor or acting_user["username"]).strip()
+    row = con.execute(
+        """SELECT account_code, voucher, adj_voucher, allocated_amount, is_reversed
+           FROM financial_allocations
+           WHERE run_id=? AND alloc_id=?""",
+        (int(run_id), int(alloc_id)),
+    ).fetchone()
+    if row is None:
+        raise ValueError("Allocation record not found.")
+    account_code, voucher, adj_voucher, amt_v, is_rev = row
+    if int(is_rev) == 1:
+        raise ValueError("Allocation is already reversed.")
+    amt_dec = _dec(amt_v)
+
+    con.execute("UPDATE financial_allocations SET is_reversed=1 WHERE alloc_id=?", (int(alloc_id),))
+    con.execute(
+        """UPDATE financial_open_items
+           SET outstanding_balance = ROUND(outstanding_balance + ?, 2)
+           WHERE run_id=? AND account_code=? AND voucher=?""",
+        (float(amt_dec), int(run_id), account_code, str(adj_voucher)),
+    )
+    con.execute(
+        """UPDATE financial_customer_metrics
+           SET ledger_closing = ROUND(ledger_closing + ?, 2),
+               ledger_debits = ROUND(ledger_debits + ?, 2)
+           WHERE run_id=? AND account_code=?""",
+        (float(amt_dec), float(amt_dec), int(run_id), account_code),
+    )
+    con.execute(
+        """INSERT INTO financial_allocations
+           (run_id, account_code, voucher, adj_voucher, vcn, tx_date,
+            allocation_type, allocated_amount, source_file, is_reversed)
+           VALUES (?, ?, ?, ?, '', ?, ?, ?, 'reversal_entry', 0)""",
+        (
+            int(run_id),
+            account_code,
+            f"REV-{voucher}",
+            str(adj_voucher),
+            datetime.now().strftime("%Y-%m-%d"),
+            f"Reversal: {reason}",
+            float(-amt_dec),
+        ),
+    )
+    _recompute_customer_row(con, int(run_id), account_code)
+    log_audit_event(
+        con,
+        actor=eff_actor,
+        action="financial_allocation_reversed",
+        entity_type="financial_allocations",
+        entity_id=str(alloc_id),
+        details={"run_id": int(run_id), "account_code": account_code, "amount": float(amt_dec), "reason": reason},
+    )
+    con.commit()
+
+
+def load_financial_reconciliation_runs(con: sqlite3.Connection) -> pd.DataFrame:
+    return pd.read_sql_query(
+        """SELECT run_id, run_at, run_by, reporting_date, source_file, snapshot_key,
+                  method_version, debtor_account_count, reconciled_accounts,
+                  exception_accounts, total_debtor_ledger, total_bill_outstanding,
+                  total_unallocated_credits, total_unallocated_advances,
+                  quarantined_pending_rows, status, source_sha256
+           FROM financial_reconciliation_runs
+           ORDER BY reporting_date DESC, run_id DESC""",
+        con,
+    )
+
+
+def load_financial_customer_metrics(
+    con: sqlite3.Connection, run_id: int | None = None
+) -> pd.DataFrame:
+    if run_id is None:
+        row = con.execute(
+            "SELECT run_id FROM financial_reconciliation_runs ORDER BY reporting_date DESC, run_id DESC LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return pd.DataFrame()
+        run_id = int(row[0])
+    return pd.read_sql_query(
+        """SELECT account_code, account_name, account_group, control_category,
+                  excluded_from_customer_ci, ledger_opening, ledger_debits, ledger_credits,
+                  ledger_closing, open_bill_outstanding, unallocated_advances,
+                  unallocated_credits, other_adjustments, reconciliation_diff,
+                  bucket_not_due, bucket_current, bucket_1_30, bucket_31_60,
+                  bucket_61_90, bucket_90_plus, reconciliation_status,
+                  financial_risk_eligible
+           FROM financial_customer_metrics
+           WHERE run_id = ?
+           ORDER BY ledger_closing DESC""",
+        con,
+        params=(int(run_id),),
+    )
+
+
+def load_financial_open_items(con: sqlite3.Connection, run_id: int) -> pd.DataFrame:
+    return pd.read_sql_query(
+        """SELECT item_id, account_code, account_name, account_group, bill_identity, vcn,
+                  voucher, invtype, invoice_date, due_date, original_amount,
+                  outstanding_balance, overdue_days, ageing_bucket, item_classification,
+                  quarantine_reason
+           FROM financial_open_items
+           WHERE run_id = ?
+           ORDER BY overdue_days DESC, outstanding_balance DESC""",
+        con,
+        params=(int(run_id),),
+    )
+
+
+def load_financial_exceptions(con: sqlite3.Connection, run_id: int) -> pd.DataFrame:
+    return pd.read_sql_query(
+        """SELECT exc_id, account_code, account_name, account_group,
+                  exception_scope, exception_type, difference_amount, details
+           FROM financial_reconciliation_exceptions
+           WHERE run_id = ?
+           ORDER BY ABS(difference_amount) DESC, exc_id""",
+        con,
+        params=(int(run_id),),
+    )
+
+
+def load_financial_allocations(con: sqlite3.Connection, run_id: int) -> pd.DataFrame:
+    return pd.read_sql_query(
+        """SELECT alloc_id, account_code, voucher, adj_voucher, vcn, tx_date,
+                  allocation_type, allocated_amount, source_file, is_reversed
+           FROM financial_allocations
+           WHERE run_id = ?
+           ORDER BY alloc_id DESC""",
+        con,
+        params=(int(run_id),),
+    )

@@ -474,6 +474,22 @@ def save_product_master_mapping(
     con.commit()
 
 
+def load_snapshot_zip_bytes(
+    archive_dir: Path, source_file: str, sha256: str
+) -> bytes | None:
+    """Locate archived Marg ZIP bytes matching sha256 cleanly."""
+    if not archive_dir.exists():
+        return None
+    for path in sorted(archive_dir.glob("*.zip")):
+        try:
+            raw = path.read_bytes()
+            if hashlib.sha256(raw).hexdigest() == sha256:
+                return raw
+        except Exception:
+            continue
+    return None
+
+
 def ensure_invoice_detail(
     con: sqlite3.Connection, archive_dir: Path, snapshot_row
 ) -> int:

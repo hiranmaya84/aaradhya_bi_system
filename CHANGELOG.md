@@ -2,6 +2,15 @@
 
 All notable changes to **Aaradhya Continuous BI System** are documented in this file.
 
+## [1.7.1] - 2026-11-28
+
+### Accounting Reconciliation & Verified Receivables Controls (v1.7 Spec)
+- **Migration v8 (`core/migrations.py`):** Added 7 additive immutable accounting tables (`financial_reconciliation_runs`, `financial_account_controls`, `financial_open_items`, `financial_adjustments`, `financial_allocations`, `financial_reconciliation_exceptions`, `financial_customer_metrics`).
+- **Decimal Ledger Control & Account Classification (`core/financial_reconciliation.py`):** Driven dynamically by `acgroup.csv` (`C6` Sundry Debtors, `C6z` E-commerce Debtors, `C6ý` Field Staff Debtors, excluding Sundry Creditors `D3*`), verifying $O_c + D_c - C_c$ from `order.csv` + `gledger.csv` against `order.BALANCE` to paise precision (`Decimal`).
+- **Bill-Wise Open Items, Classification & Quarantine:** Validates unique `ORD | DDATE | VCN | INVTYPE | VOUCHER` keys, distinguishes current-period `INVTYPE=I` vs opening `INVTYPE=O`, quarantines opening-stock `INVTYPE=X`, duplicate identities, blank `VCN`/`ORD`, and missing `DUEDATE` items, treats negative balances as unallocated credits rather than overdue bills, and computes `Not due / Current / 1–30 / 31–60 / 61–90 / 90+ days` ageing strictly from `DUEDATE`.
+- **Central Reconciliation & Receipt/Credit Allocations:** Evaluates $R_c = L_c - B_c - A_c + K_c - J_c$ with `₹0.01` rounding tolerance, maps `pend.csv` (`A`/`N`) + `gledger.BOOK` (`R`/`S`/`A`/`D`/`E`), supports audited receipt/credit-note allocation, advance recording, and reversible audit entries, keeps `AKYK` included in accounting control completeness (`FIN-14`), and enforces financial risk score disablement on mismatched/incomplete accounts (`FIN-15`).
+- **Verified Receivables Dashboard (`app_modules/financial_reconciliation_view.py`):** Added **Accounting & receivables reconciliation** tab under **Customer Intelligence** showing verified balances, 6-bucket ageing chart, overdue exposure, credit/advance accounts, territory/rep ageing, quarantine register, allocations, and exceptions.
+
 ## [1.7.0] - 2026-11-28
 
 ### Commercial, Ledger & Quota Features (v1.7)

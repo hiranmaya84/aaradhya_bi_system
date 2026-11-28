@@ -7,7 +7,7 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-CURRENT_SCHEMA_VERSION = 7
+CURRENT_SCHEMA_VERSION = 8
 
 
 def _ensure_migrations_table(con: sqlite3.Connection) -> None:
@@ -514,6 +514,162 @@ def _migration_7_v17_targets_and_ledger(con: sqlite3.Connection) -> None:
     )
 
 
+def _migration_8_v17_accounting_reconciliation(con: sqlite3.Connection) -> None:
+    """Add immutable accounting reconciliation control, open-bill, adjustment, allocation, and exception tables."""
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS financial_reconciliation_runs (
+            run_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_at TEXT NOT NULL,
+            run_by TEXT NOT NULL,
+            snapshot_key TEXT,
+            source_file TEXT NOT NULL,
+            source_sha256 TEXT NOT NULL,
+            reporting_date TEXT NOT NULL,
+            method_version TEXT NOT NULL,
+            tolerance_rs REAL NOT NULL DEFAULT 0.01,
+            debtor_account_count INTEGER NOT NULL,
+            reconciled_accounts INTEGER NOT NULL,
+            exception_accounts INTEGER NOT NULL,
+            total_debtor_ledger REAL NOT NULL,
+            total_bill_outstanding REAL NOT NULL,
+            total_unallocated_credits REAL NOT NULL,
+            total_unallocated_advances REAL NOT NULL,
+            quarantined_pending_rows INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            notes TEXT,
+            UNIQUE(source_sha256, reporting_date)
+        )"""
+    )
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS financial_account_controls (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id INTEGER NOT NULL,
+            account_code TEXT NOT NULL,
+            account_name TEXT NOT NULL,
+            account_group TEXT NOT NULL,
+            account_group_desc TEXT NOT NULL,
+            control_category TEXT NOT NULL,
+            opening_balance TEXT NOT NULL,
+            ledger_debits TEXT NOT NULL,
+            ledger_credits TEXT NOT NULL,
+            calculated_closing TEXT NOT NULL,
+            marg_order_balance TEXT NOT NULL,
+            ledger_difference TEXT NOT NULL,
+            ledger_control_passed INTEGER NOT NULL,
+            FOREIGN KEY(run_id) REFERENCES financial_reconciliation_runs(run_id) ON DELETE CASCADE,
+            UNIQUE(run_id, account_code)
+        )"""
+    )
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS financial_open_items (
+            item_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id INTEGER NOT NULL,
+            account_code TEXT NOT NULL,
+            account_name TEXT NOT NULL,
+            account_group TEXT NOT NULL,
+            bill_identity TEXT NOT NULL,
+            vcn TEXT,
+            voucher TEXT,
+            invtype TEXT,
+            invoice_date TEXT,
+            due_date TEXT,
+            original_amount REAL NOT NULL,
+            outstanding_balance REAL NOT NULL,
+            overdue_days INTEGER NOT NULL,
+            ageing_bucket TEXT NOT NULL,
+            item_classification TEXT NOT NULL,
+            quarantine_reason TEXT,
+            snapshot_key TEXT,
+            FOREIGN KEY(run_id) REFERENCES financial_reconciliation_runs(run_id) ON DELETE CASCADE
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_fin_open_items_run_acc ON financial_open_items(run_id, account_code, item_classification)"
+    )
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS financial_adjustments (
+            adj_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id INTEGER NOT NULL,
+            account_code TEXT NOT NULL,
+            voucher TEXT NOT NULL,
+            vcn TEXT,
+            tx_date TEXT,
+            book_code TEXT,
+            tx_type TEXT,
+            classification TEXT NOT NULL,
+            signed_amount REAL NOT NULL,
+            allocated_amount REAL NOT NULL,
+            unallocated_amount REAL NOT NULL,
+            source_file TEXT NOT NULL,
+            reconciliation_status TEXT NOT NULL,
+            FOREIGN KEY(run_id) REFERENCES financial_reconciliation_runs(run_id) ON DELETE CASCADE
+        )"""
+    )
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS financial_allocations (
+            alloc_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id INTEGER NOT NULL,
+            account_code TEXT NOT NULL,
+            voucher TEXT NOT NULL,
+            adj_voucher TEXT NOT NULL,
+            vcn TEXT,
+            tx_date TEXT,
+            allocation_type TEXT NOT NULL,
+            allocated_amount REAL NOT NULL,
+            source_file TEXT NOT NULL,
+            is_reversed INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY(run_id) REFERENCES financial_reconciliation_runs(run_id) ON DELETE CASCADE
+        )"""
+    )
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS financial_reconciliation_exceptions (
+            exc_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id INTEGER NOT NULL,
+            account_code TEXT,
+            account_name TEXT,
+            account_group TEXT,
+            exception_scope TEXT NOT NULL,
+            exception_type TEXT NOT NULL,
+            difference_amount REAL NOT NULL DEFAULT 0,
+            details TEXT NOT NULL,
+            FOREIGN KEY(run_id) REFERENCES financial_reconciliation_runs(run_id) ON DELETE CASCADE
+        )"""
+    )
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS financial_customer_metrics (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id INTEGER NOT NULL,
+            account_code TEXT NOT NULL,
+            account_name TEXT NOT NULL,
+            account_group TEXT NOT NULL,
+            control_category TEXT NOT NULL,
+            excluded_from_customer_ci INTEGER NOT NULL DEFAULT 0,
+            ledger_opening REAL NOT NULL,
+            ledger_debits REAL NOT NULL,
+            ledger_credits REAL NOT NULL,
+            ledger_closing REAL NOT NULL,
+            open_bill_outstanding REAL NOT NULL,
+            unallocated_advances REAL NOT NULL,
+            unallocated_credits REAL NOT NULL,
+            other_adjustments REAL NOT NULL,
+            reconciliation_diff REAL NOT NULL,
+            bucket_not_due REAL NOT NULL,
+            bucket_current REAL NOT NULL,
+            bucket_1_30 REAL NOT NULL,
+            bucket_31_60 REAL NOT NULL,
+            bucket_61_90 REAL NOT NULL,
+            bucket_90_plus REAL NOT NULL,
+            reconciliation_status TEXT NOT NULL,
+            financial_risk_eligible INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY(run_id) REFERENCES financial_reconciliation_runs(run_id) ON DELETE CASCADE,
+            UNIQUE(run_id, account_code)
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_fin_cust_metrics_run_status ON financial_customer_metrics(run_id, reconciliation_status)"
+    )
+
+
 MIGRATIONS: list[tuple[int, str, callable]] = [
     (1, "v1.5 baseline tables and query indexes", _migration_1_v15_baseline_indexes),
     (2, "v1.6 phase 2 normalized master/lines and audit tables", _migration_2_v16_phase2_tables),
@@ -522,6 +678,7 @@ MIGRATIONS: list[tuple[int, str, callable]] = [
     (5, "v1.6 phase 5 sales team assignments, follow-ups, and conversion cache", _migration_5_v16_sales_team_enhancements),
     (6, "v1.6 phase 6 alerts, report_history, and users", _migration_6_v16_alerts_reports_users),
     (7, "v1.7 sales targets and ledger receivables reconciliation", _migration_7_v17_targets_and_ledger),
+    (8, "v1.7.1 accounting reconciliation run, control, open-item, and allocation tables", _migration_8_v17_accounting_reconciliation),
 ]
 
 
