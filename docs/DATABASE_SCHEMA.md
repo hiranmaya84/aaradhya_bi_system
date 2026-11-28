@@ -1,4 +1,4 @@
-# Database Schema & Migration Reference (v1.6)
+# Database Schema & Migration Reference (v1.7)
 
 SQLite database path: `data/aaradhya_intelligence.sqlite` (`PRAGMA foreign_keys = ON`).
 
@@ -11,10 +11,11 @@ SQLite database path: `data/aaradhya_intelligence.sqlite` (`PRAGMA foreign_keys 
 | **3** | Product intelligence & manual overrides | `product_metrics`, `product_catalog_overrides` |
 | **4** | Action Centre & Opportunity Register | `actions` (partial unique index `idx_actions_active_dedup`), `action_history`, `opportunities` |
 | **5** | Sales team assignments & follow-ups | `field_visits` columns (`territory`, `priority`, `followup_status`, `followup_closed_at`), `customer_assignments`, `visit_followups`, `visit_sales_conversion` |
-| **6** | Alerts, report history & optional RBAC | `alerts` (partial unique index `idx_alerts_active_dedup`), `report_history`, `users` |
+| **6** | Alerts, report history & users | `alerts` (partial unique index `idx_alerts_active_dedup`), `report_history`, `users` |
+| **7** | v1.7 sales targets & ledger reconciliation | `sales_targets` (`idx_targets_scope_period`), `ledger_imports`, `customer_receivables` (`idx_receivables_ledger_band`) |
 
 ## Table Summary
 
 - **Snapshot & Core Analytics:** `snapshots`, `customers`, `products`, `invoice_sales` (`mdis.FINAL`), `invoice_lines` (unreconciled `dis.AMMMOUNT`), `customer_metrics`, `monthly_sales`, `product_preferences`, `product_metrics`, `product_catalog_overrides`.
-- **Operations & Field Sales:** `field_visits`, `customer_assignments`, `visit_followups`, `visit_sales_conversion`, `actions`, `action_history`, `opportunities`.
-- **Governance & Reporting:** `alerts`, `report_history`, `import_audit`, `app_settings`, `users`, `audit_log`, `schema_migrations`.
+- **Operations, Field Sales & Quotas:** `field_visits`, `customer_assignments`, `visit_followups`, `visit_sales_conversion`, `sales_targets`, `actions`, `action_history`, `opportunities`.
+- **Ledger, Governance & Security:** `ledger_imports`, `customer_receivables`, `alerts`, `report_history`, `import_audit`, `app_settings`, `users`, `audit_log`, `schema_migrations`.

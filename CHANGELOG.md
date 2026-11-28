@@ -2,6 +2,23 @@
 
 All notable changes to **Aaradhya Continuous BI System** are documented in this file.
 
+## [1.7.0] - 2026-11-28
+
+### Commercial, Ledger & Quota Features (v1.7)
+- **Migration v7 (`core/migrations.py`):** Added `sales_targets`, `ledger_imports`, and `customer_receivables` (preserving all v1–v6 tables and rows with automatic pre-migration backups).
+- **Reorder Cadence & Early Churn Risk (`core/sales_calculations.py`, `app_modules/customer_view.py`):** Added median inter-order purchase cycle tracking per repeat customer, configurable `reorder_overdue_factor` / `reorder_min_invoices` (`config.yaml` and Settings), `Due soon` / `Overdue reorder` / `Early churn risk` alerts (`core/alert_engine.py`), and CSV export.
+- **Product Basket Affinity, Repeat Stability & Cross-Sell Gaps (`core/product_calculations.py`, `app_modules/product_intelligence.py`):** Added SKU replenishment stability bands (`Core anchor SKU`, `Steady repeat`, `Occasional / seasonal`, `One-off`), multi-SKU invoice co-occurrence analysis (support, confidence, lift), and conservative cross-sell discussion candidates while preserving `dis.AMMMOUNT` unreconciled labels.
+- **Sales Rep & Territory Targets / Quota Attainment (`core/target_engine.py`, `app_modules/visit_territory_view.py`):** Added Monthly and Quarterly sales (`mdis.FINAL`) and visit targets attributed strictly via `customer_assignments` / `order.csv` locations, interactive Target vs Actual Plotly chart, permission-gated (`manage_targets`) CRUD, and audit logging.
+- **Marg Outstanding / Ledger Reconciliation (`core/ledger_reconciliation.py`, `app_modules/audit_view.py`, `app_modules/customer_view.py`):** Kept credit scoring disabled by default until an official Marg Outstanding/Ledger CSV or ZIP is imported; added `AKYK` exclusion, `0-30 / 31-60 / 61-90 / 90+` day ageing buckets, snapshot exposure reconciliation, verified `credit_risk_band` reporting, and `Receivables 90+ days overdue` critical alerts.
+
+## [1.6.1] - 2026-11-27
+
+### Mandatory Authentication, Operation RBAC & Backup Hardening
+- Replaced optional RBAC mode with **mandatory authentication** for all sessions (`core/auth.py`, `app_modules/navigation.py`, `app.py`); first-run setups require creating the initial Administrator (`BEGIN IMMEDIATE` atomic guard) and return cleanly to login (`AUTH-02`).
+- Strengthened password policy to `12–128` characters with required confirmation, live session revalidation against SQLite on every rerun, password reset/change workflow, last-active-Administrator lock & privilege-change confirmation, and local-machine recovery CLI (`scripts/recover_admin.py`).
+- Enforced server-side `require_permission(...)` across core mutating functions (`core/database.py`, `core/action_engine.py`, `core/audit_engine.py`, `core/backup_restore.py`, `core/auth.py`) and removed UI login-disable toggles (`app_modules/settings.py`).
+- Hardened backup & restore (`core/backup_restore.py`) with mandatory `manifest.json` SHA-256 verification for SQLite DB and every snapshot ZIP, missing/extra ZIP rejection, `snapshots` table reconciliation, stale archive ZIP cleanup, and rollback of both DB and snapshot archives on failure.
+
 ## [1.6.0] - 2026-11-27
 
 ### Phase 1 — Stabilisation & Modular Architecture

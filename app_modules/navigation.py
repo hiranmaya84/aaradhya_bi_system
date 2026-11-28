@@ -41,8 +41,10 @@ def render_first_admin_setup(con) -> None:
                     password=password,
                     password_confirmation=password_confirmation,
                 )
-                user = get_user_by_id(con, user_id)
-                st.session_state["current_user"] = user
+                st.session_state.pop("current_user", None)
+                st.session_state["first_admin_created_msg"] = (
+                    f"Administrator '{username.strip().lower()}' (#{user_id}) created. Sign in below to continue."
+                )
                 st.rerun()
             except Exception as exc:
                 st.error(str(exc))
@@ -53,6 +55,8 @@ def render_login_screen(con) -> None:
     """Render mandatory login form (and local-machine admin recovery guidance if locked out)."""
     st.subheader("Sign in required")
     st.caption("Authentication is required for every Aaradhya BI session.")
+    if "first_admin_created_msg" in st.session_state:
+        st.success(st.session_state.pop("first_admin_created_msg"))
     if count_active_admins(con) == 0:
         st.warning(
             "No active Administrator account is currently enabled. "

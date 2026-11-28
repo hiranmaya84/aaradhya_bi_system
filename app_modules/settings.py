@@ -65,7 +65,7 @@ def render_settings_admin_section(
                 t4.number_input("Narrow breadth threshold", min_value=1, max_value=50, value=int(thresholds.get("narrow_breadth_threshold", 8)))
             )
 
-            t5, t6, t7 = st.columns(3)
+            t5, t6, t7, t8, t9 = st.columns(5)
             dec_pct = float(
                 t5.number_input("Decline threshold (%)", min_value=5.0, max_value=90.0, value=float(thresholds.get("decline_threshold_pct", 20.0)))
             )
@@ -74,6 +74,12 @@ def render_settings_admin_section(
             )
             cooldown = int(
                 t7.number_input("Action dedup cooldown (days)", min_value=1, max_value=90, value=int(thresholds.get("dedup_cooldown_days", 14)))
+            )
+            reorder_factor = float(
+                t8.number_input("Reorder overdue factor", min_value=1.1, max_value=5.0, step=0.1, value=float(thresholds.get("reorder_overdue_factor", 1.5)))
+            )
+            reorder_min = int(
+                t9.number_input("Reorder min invoices", min_value=2, max_value=20, value=int(thresholds.get("reorder_min_invoices", 3)))
             )
 
             if st.form_submit_button("Save threshold settings", type="primary"):
@@ -89,6 +95,8 @@ def render_settings_admin_section(
                             "decline_threshold_pct": dec_pct,
                             "growth_threshold_pct": growth_pct,
                             "dedup_cooldown_days": cooldown,
+                            "reorder_overdue_factor": reorder_factor,
+                            "reorder_min_invoices": reorder_min,
                         }
                     )
                     save_app_setting(

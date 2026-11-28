@@ -309,6 +309,10 @@ def test_apptest_navigate_all_nine_sections(tmp_path: Path, monkeypatch: pytest.
         at.text_input[2].set_value("AdminPass#2026")
         at.text_input[3].set_value("AdminPass#2026")
         at.form_submit_button[0].click().run()
+        assert any("Sign in required" in s.value for s in at.subheader)
+        at.text_input[0].set_value("admin1")
+        at.text_input[1].set_value("AdminPass#2026")
+        at.form_submit_button[0].click().run()
         assert not at.exception
         for section in NAV_SECTIONS:
             at.radio(key="main_nav_section").set_value(section).run()

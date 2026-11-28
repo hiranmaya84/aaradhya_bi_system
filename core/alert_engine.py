@@ -8,8 +8,12 @@ from datetime import date, datetime
 
 import pandas as pd
 
+from core.ledger_reconciliation import load_customer_receivables
 from core.marg_parser import complete_month_cutoff
-from core.sales_calculations import classify_customer_lifecycle
+from core.sales_calculations import (
+    classify_customer_lifecycle,
+    compute_customer_reorder_cadence,
+)
 
 SEVERITY_ORDER = {"Critical": 0, "High": 1, "Medium": 2, "Info": 3}
 
@@ -24,6 +28,7 @@ def generate_candidate_alerts(
     followups: pd.DataFrame,
     import_audit_df: pd.DataFrame,
     cfg: dict,
+    receivables_df: pd.DataFrame | None = None,
     today: date | None = None,
 ) -> list[dict]:
     """Build candidate management alerts across all 8 Module 7 alert categories."""
@@ -197,6 +202,52 @@ def generate_candidate_alerts(
             }
         )
 
+    # 9. Reorder cycle overdue prompts (established repeat customers beyond usual interval)
+    if cust is not None and not cust.empty and invdf is not None and not invdf.empty:
+        cadence_res = compute_customer_reorder_cadence(
+            cust,
+            invdf,
+            cutoff_date,
+            overdue_factor=float(thresholds.get("reorder_overdue_factor", 1.5)),
+            min_invoices=int(thresholds.get("reorder_min_invoices", 3)),
+        )["detail"]
+        overdue_cad = cadence_res[
+            cadence_res["cadence_status"].isin(["Early churn risk", "Overdue reorder"])
+        ]
+        for _, cr in overdue_cad.head(25).iterrows():
+            sev = "High" if cr["cadence_status"] == "Early churn risk" else "Medium"
+            candidates.append(
+                {
+                    "dedup_key": f"Reorder overdue::{snap_key}::{cr['code']}",
+                    "alert_type": "Reorder cycle overdue",
+                    "severity": sev,
+                    "customer_code": str(cr["code"]),
+                    "customer_name": str(cr["customer_name"]),
+                    "message": (
+                        f"{cr['customer_name']} ({cr['code']}) usual reorder cycle ~{cr['median_cycle_days']}d; "
+                        f"{int(cr['days_since_last'])}d since last order ({cr['overdue_ratio']}x cycle)."
+                    ),
+                }
+            )
+
+    # 10. Verified receivables 90+ days overdue (only when Marg Outstanding/Ledger CSV imported)
+    if receivables_df is not None and not receivables_df.empty:
+        r90 = receivables_df[receivables_df["bucket_90_plus"] > 0]
+        for _, rr in r90.head(25).iterrows():
+            candidates.append(
+                {
+                    "dedup_key": f"Receivables 90+d::{rr['customer_code']}",
+                    "alert_type": "Receivables 90+ days overdue",
+                    "severity": "Critical",
+                    "customer_code": str(rr["customer_code"]),
+                    "customer_name": str(rr["customer_name"]),
+                    "message": (
+                        f"{rr['customer_name']} ({rr['customer_code']}) has 90+ day ledger overdue "
+                        f"(₹{float(rr['bucket_90_plus']):,.0f} of ₹{float(rr['outstanding_amount']):,.0f})."
+                    ),
+                }
+            )
+
     return candidates
 
 
@@ -211,9 +262,13 @@ def sync_alerts(
     followups: pd.DataFrame,
     import_audit_df: pd.DataFrame,
     cfg: dict,
+    receivables_df: pd.DataFrame | None = None,
     today: date | None = None,
 ) -> dict[str, int]:
     """Persist deduplicated active alerts into the alerts table."""
+    eff_receivables = (
+        receivables_df if receivables_df is not None else load_customer_receivables(con)
+    )
     candidates = generate_candidate_alerts(
         snapshot_row=snapshot_row,
         cust=cust,
@@ -223,6 +278,7 @@ def sync_alerts(
         followups=followups,
         import_audit_df=import_audit_df,
         cfg=cfg,
+        receivables_df=eff_receivables,
         today=today,
     )
     existing_keys = {

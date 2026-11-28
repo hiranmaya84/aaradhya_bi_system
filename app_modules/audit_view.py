@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 import hashlib
 import json
 from pathlib import Path
@@ -31,6 +32,12 @@ from core.database import (
     save_snapshot,
 )
 from core.formatting import format_inr
+from core.ledger_reconciliation import (
+    delete_ledger_import,
+    load_ledger_imports,
+    parse_and_reconcile_ledger,
+    save_ledger_reconciliation,
+)
 from core.migrations import get_schema_version
 from core.sales_calculations import compare_snapshots_detailed
 
@@ -390,3 +397,55 @@ def render_audit_history_tab(
                 st.info("No audit events recorded yet.")
             else:
                 st.dataframe(alog, width="stretch", alt="Application audit log")
+
+    st.divider()
+    st.subheader("Marg Outstanding / Ledger Reconciliation")
+    st.caption(
+        "Import an official Marg ERP9 Outstanding/Ledger CSV or ZIP to unlock verified receivables ageing under Customer Intelligence."
+    )
+    if has_permission(current_user.get("role"), "upload_snapshot"):
+        l_col1, l_col2 = st.columns([2, 1])
+        ledger_file = l_col1.file_uploader(
+            "Upload Marg Outstanding/Ledger CSV or ZIP",
+            type=["csv", "zip"],
+            key="ledger_csv_uploader",
+        )
+        as_of_dt = l_col2.date_input(
+            "Ageing as-of date", value=date.today(), key="ledger_as_of_date"
+        )
+        if ledger_file is not None and st.button("Validate & reconcile ledger", key="import_ledger_btn"):
+            try:
+                snap_cust = load_customers(con, selected.snapshot_key)
+                rec_res = parse_and_reconcile_ledger(
+                    ledger_file.getvalue(),
+                    ledger_file.name,
+                    as_of_date=as_of_dt.isoformat(),
+                    snapshot_key=selected.snapshot_key,
+                    cust_df=snap_cust,
+                )
+                lid = save_ledger_reconciliation(
+                    con, rec_res, actor=actor, acting_user_id=user_id
+                )
+                st.success(
+                    f"Reconciled ledger #{lid}: {rec_res['customer_count']} customers, "
+                    f"{rec_res['reconciled_pct']}% matched to snapshot ({rec_res['ageing_mode']})."
+                )
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Ledger reconciliation failed: {exc}")
+
+    ledgers = load_ledger_imports(con)
+    if ledgers.empty:
+        st.info("No ledger/outstanding reconciliation imports recorded yet.")
+    else:
+        st.dataframe(ledgers, width="stretch", alt="Ledger reconciliation history")
+        if can_delete_snapshot:
+            del_lid = st.selectbox(
+                "Delete ledger import",
+                ledgers["ledger_id"].tolist(),
+                key="del_ledger_id_sel",
+            )
+            if st.button("Delete selected ledger batch", key="del_ledger_btn"):
+                delete_ledger_import(con, int(del_lid), actor=actor, acting_user_id=user_id)
+                st.success(f"Deleted ledger batch #{del_lid}.")
+                st.rerun()

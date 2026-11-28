@@ -15,7 +15,12 @@ from core.database import (
     load_product_master,
 )
 from core.formatting import format_inr
-from core.sales_calculations import build_customer_comparison, classify_customer_lifecycle
+from core.ledger_reconciliation import load_customer_receivables, load_ledger_imports
+from core.sales_calculations import (
+    build_customer_comparison,
+    classify_customer_lifecycle,
+    compute_customer_reorder_cadence,
+)
 
 
 def render_customer_intelligence_tab(
@@ -273,3 +278,139 @@ def render_action_plans_tab(cust: pd.DataFrame) -> None:
     ].sort_values(["days_since", "growth_score"], ascending=[False, False])
     st.dataframe(actions, width="stretch", height=520, alt="Customer field action plan")
     csv_download(actions, "aaradhya_customer_action_plan.csv", "Download customer action-plan CSV")
+
+
+def render_reorder_cadence_tab(
+    con,
+    key: str,
+    cust: pd.DataFrame,
+    *,
+    cutoff_date: str,
+    cfg: dict,
+) -> None:
+    """Render per-customer reorder cadence and early-churn overdue intelligence."""
+    st.subheader("Reorder cadence & overdue reorder intelligence")
+    st.caption(
+        "Computes median inter-order intervals from distinct validated mdis.FINAL invoice dates "
+        "to surface accounts overdue relative to their own buying rhythm."
+    )
+    invdf = load_invoices(con, key)
+    thresholds = cfg.get("thresholds", {})
+    overdue_factor = float(thresholds.get("reorder_overdue_factor", 1.5))
+    min_invoices = int(thresholds.get("reorder_min_invoices", 3))
+
+    res = compute_customer_reorder_cadence(
+        cust,
+        invdf,
+        cutoff_date,
+        overdue_factor=overdue_factor,
+        min_invoices=min_invoices,
+    )
+    detail = res["detail"]
+    summary = res["summary"]
+
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric("Eligible repeat buyers", f"{summary['eligible_repeat_customers']:,}")
+    k2.metric("Early churn risk", f"{summary['early_churn_risk']:,}")
+    k3.metric("Overdue reorder", f"{summary['overdue_reorder']:,}")
+    k4.metric("Due soon", f"{summary['due_soon']:,}")
+    k5.metric(
+        "Median cycle (days)",
+        f"{summary['median_portfolio_cycle_days']:.1f} d"
+        if summary["median_portfolio_cycle_days"] is not None
+        else "N/A",
+    )
+
+    if detail.empty:
+        st.info("No customer cadence records available.")
+        return
+
+    all_statuses = [
+        "Early churn risk",
+        "Overdue reorder",
+        "Due soon",
+        "On schedule",
+        "Insufficient history",
+    ]
+    present_statuses = [s for s in all_statuses if s in set(detail["cadence_status"])]
+    default_sel = [
+        s for s in ("Early churn risk", "Overdue reorder", "Due soon") if s in present_statuses
+    ] or present_statuses
+    chosen = st.multiselect(
+        "Cadence status filter", present_statuses, default=default_sel, key="cadence_status_filter"
+    )
+    view = detail[detail["cadence_status"].isin(chosen)] if chosen else detail
+    st.dataframe(view, width="stretch", height=440, alt="Customer reorder cadence table")
+    csv_download(view, "aaradhya_reorder_cadence.csv", "Download reorder cadence CSV")
+    st.caption(
+        f"Requires at least {min_invoices} distinct invoice dates per customer. "
+        f"Overdue ratio >= {overdue_factor:.1f}x median cycle indicates a check-in prompt, "
+        "never evidence of customer dissatisfaction or competitor switching."
+    )
+
+
+def render_receivables_ageing_tab(con) -> None:
+    """Render verified receivables & credit ageing from imported Marg Outstanding/Ledger exports."""
+    st.subheader("Credit & receivables ageing (Marg ledger reconciliation)")
+    imports = load_ledger_imports(con)
+    if imports.empty:
+        st.info(
+            "Credit and receivables risk indicators remain disabled until an official Marg Outstanding / Ledger "
+            "CSV or ZIP is imported and reconciled under Data & Audit Centre."
+        )
+        return
+
+    imp_map = imports.set_index("ledger_id").to_dict("index")
+    sel_lid = st.selectbox(
+        "Select reconciled ledger import",
+        imports["ledger_id"].tolist(),
+        format_func=lambda lid: (
+            f"#{lid} · As-of {imp_map[lid]['as_of_date']} · {imp_map[lid]['source_file']} "
+            f"({imp_map[lid]['reconciled_pct']}% matched)"
+        ),
+        key="ledger_select_id",
+    )
+    meta = imp_map[sel_lid]
+    rec = load_customer_receivables(con, int(sel_lid))
+
+    r1, r2, r3, r4 = st.columns(4)
+    r1.metric("As-of date", str(meta["as_of_date"]))
+    r2.metric("Total outstanding", format_inr(float(meta["total_outstanding"])))
+    r3.metric("Overdue (>30 days)", format_inr(float(meta["overdue_amount"])))
+    r4.metric("Snapshot match rate", f"{float(meta['reconciled_pct']):.1f}%")
+
+    if rec.empty:
+        st.info("No customer receivables rows stored for this import.")
+        return
+
+    bucket_totals = pd.DataFrame(
+        [
+            {"Bucket": "0-30 days", "Amount": float(rec["bucket_0_30"].sum())},
+            {"Bucket": "31-60 days", "Amount": float(rec["bucket_31_60"].sum())},
+            {"Bucket": "61-90 days", "Amount": float(rec["bucket_61_90"].sum())},
+            {"Bucket": "90+ days", "Amount": float(rec["bucket_90_plus"].sum())},
+        ]
+    )
+    fig = px.bar(
+        bucket_totals,
+        x="Bucket",
+        y="Amount",
+        title=f"Reconciled receivables ageing breakdown (as of {meta['as_of_date']})",
+        labels={"Amount": "Outstanding (₹)"},
+    )
+    fig.update_layout(height=280, margin=dict(l=20, r=20, t=40, b=20))
+    st.plotly_chart(fig, width="stretch")
+
+    f1, f2 = st.columns(2)
+    bands = sorted(rec["credit_risk_band"].unique().tolist())
+    sel_bands = f1.multiselect("Credit risk band", bands, default=bands, key="rec_band_f")
+    r_stats = sorted(rec["reconciliation_status"].unique().tolist())
+    sel_rstat = f2.multiselect("Reconciliation status", r_stats, default=r_stats, key="rec_stat_f")
+    rview = rec[
+        rec["credit_risk_band"].isin(sel_bands) & rec["reconciliation_status"].isin(sel_rstat)
+    ]
+    st.dataframe(rview, width="stretch", height=420, alt="Reconciled customer receivables")
+    csv_download(
+        rview, "aaradhya_reconciled_receivables.csv", "Download reconciled receivables CSV"
+    )
+

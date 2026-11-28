@@ -216,6 +216,10 @@ def test_apptest_phase3_all_tabs_render_cleanly(tmp_path: Path, monkeypatch: pyt
         at.text_input[2].set_value("AdminPass#2026")
         at.text_input[3].set_value("AdminPass#2026")
         at.form_submit_button[0].click().run()
+        assert any("Sign in required" in s.value for s in at.subheader)
+        at.text_input[0].set_value("admin1")
+        at.text_input[1].set_value("AdminPass#2026")
+        at.form_submit_button[0].click().run()
         assert not at.exception, f"Phase 3 load raised: {[e.value for e in at.exception]}"
         assert not at.error, f"Phase 3 load error: {[e.value for e in at.error]}"
 

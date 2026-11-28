@@ -65,6 +65,7 @@ ROLE_OPERATION_PERMISSIONS: dict[str, frozenset[str]] = {
             "manage_users",
             "change_thresholds",
             "manage_field_visits",
+            "manage_targets",
             "view_audit_history",
         }
     ),
@@ -74,6 +75,7 @@ ROLE_OPERATION_PERMISSIONS: dict[str, frozenset[str]] = {
             "upload_snapshot",
             "change_thresholds",
             "manage_field_visits",
+            "manage_targets",
             "view_audit_history",
         }
     ),
@@ -81,6 +83,7 @@ ROLE_OPERATION_PERMISSIONS: dict[str, frozenset[str]] = {
         {
             "view_dashboards",
             "manage_field_visits",
+            "manage_targets",
         }
     ),
     "Sales Representative": frozenset(

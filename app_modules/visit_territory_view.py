@@ -6,6 +6,7 @@ from datetime import date
 from pathlib import Path
 
 import pandas as pd
+import plotly.express as px
 import streamlit as st
 
 from app_modules.common import csv_download
@@ -28,6 +29,14 @@ from core.sales_calculations import (
     compute_rep_activity_dashboard,
     compute_territory_coverage,
     compute_visit_conversion,
+)
+from core.target_engine import (
+    TARGET_PERIOD_TYPES,
+    TARGET_SCOPES,
+    compute_target_attainment,
+    delete_sales_target,
+    load_sales_targets,
+    upsert_sales_target,
 )
 
 
@@ -542,3 +551,128 @@ def render_customer_coverage_tab(con, cust: pd.DataFrame) -> None:
     st.caption(
         "Coverage is based only on visit records entered in this application. A missing visit record means “not recorded here”, not proof that the customer was never visited. Location summaries depend on CITY and AREA fields in order.csv and optional territory assignments."
     )
+
+
+def render_targets_attainment_tab(
+    con,
+    archive_dir: Path,
+    selected,
+    key: str,
+    cust: pd.DataFrame,
+    *,
+    current_user: dict,
+) -> None:
+    """Render monthly/quarterly target management and mdis.FINAL quota attainment."""
+    user_id = int(current_user["user_id"])
+    actor = str(current_user["username"])
+    can_manage_targets = has_permission(current_user.get("role"), "manage_targets")
+
+    st.subheader("Sales representative & territory target attainment")
+    st.caption(
+        "Evaluates sales targets strictly against validated mdis.FINAL invoices attributed via customer assignments "
+        "(or customer CITY/AREA location for territories)."
+    )
+    if "target_msg" in st.session_state:
+        st.success(st.session_state.pop("target_msg"))
+
+    ensure_invoice_detail(con, archive_dir, selected)
+    invdf = load_invoices(con, key)
+    assignments = load_customer_assignments(con)
+    visits = load_field_visits(con)
+    targets = load_sales_targets(con)
+    att = compute_target_attainment(targets, invdf, assignments, visits, cust)
+
+    if att.empty:
+        st.info("No sales targets defined yet.")
+    else:
+        t1, t2, t3, t4 = st.columns(4)
+        tot_target = float(att["target_sales"].sum())
+        tot_actual = float(att["actual_sales_final"].sum())
+        t1.metric("Active targets", f"{len(att):,}")
+        t2.metric("Total target (₹)", format_inr(tot_target))
+        t3.metric("Attributed actual (mdis.FINAL)", format_inr(tot_actual))
+        t4.metric("Targets achieved", f"{int((att['status_band'] == 'Achieved').sum()):,} / {len(att):,}")
+
+        chart_df = att.copy()
+        chart_df["label"] = (
+            chart_df["target_scope"] + ": " + chart_df["scope_value"] + " (" + chart_df["period_label"] + ")"
+        )
+        melted = chart_df.melt(
+            id_vars=["label"],
+            value_vars=["target_sales", "actual_sales_final"],
+            var_name="Metric",
+            value_name="Amount",
+        )
+        fig = px.bar(
+            melted,
+            x="label",
+            y="Amount",
+            color="Metric",
+            barmode="group",
+            title="Target vs attributed actual sales (mdis.FINAL)",
+            labels={"label": "Target", "Amount": "Sales (₹)"},
+        )
+        fig.update_layout(height=300, margin=dict(l=20, r=20, t=40, b=20))
+        st.plotly_chart(fig, width="stretch")
+
+        st.dataframe(att, width="stretch", height=320, alt="Target quota attainment")
+        csv_download(att, "aaradhya_target_attainment.csv", "Download target attainment CSV")
+
+    if not can_manage_targets:
+        st.info(
+            f"Role **{current_user.get('role')}** has read-only access to quota targets."
+        )
+        return
+
+    st.divider()
+    with st.form("upsert_target_form"):
+        st.markdown("**Create or update representative / territory target**")
+        c1, c2, c3, c4 = st.columns(4)
+        t_scope = c1.selectbox("Scope", list(TARGET_SCOPES), key="tgt_scope")
+        s_val = c2.text_input(
+            "Rep or territory name", placeholder="e.g. Ramesh or Padampur · Main Road"
+        )
+        p_type = c3.selectbox("Period type", list(TARGET_PERIOD_TYPES), key="tgt_ptype")
+        p_label = c4.text_input("Period label", placeholder="YYYY-MM (e.g. 2026-10) or YYYY-Q3")
+
+        c5, c6, c7 = st.columns(3)
+        t_sales = float(c5.number_input("Target sales (₹)", min_value=1000.0, value=100000.0, step=5000.0))
+        t_visits = int(c6.number_input("Target completed visits", min_value=0, value=10, step=1))
+        t_notes = c7.text_input("Notes (optional)")
+
+        if st.form_submit_button("Save target", type="primary"):
+            try:
+                tid = upsert_sales_target(
+                    con,
+                    target_scope=t_scope,
+                    scope_value=s_val,
+                    period_type=p_type,
+                    period_label=p_label,
+                    target_sales=t_sales,
+                    target_visits=t_visits,
+                    notes=t_notes,
+                    actor=actor,
+                    acting_user_id=user_id,
+                )
+                st.session_state["target_msg"] = f"Saved target #{tid} ({t_scope}: {s_val.strip()})."
+                st.rerun()
+            except Exception as exc:
+                st.error(str(exc))
+
+    if not targets.empty:
+        with st.expander("Remove a target"):
+            t_map = targets.set_index("target_id").to_dict("index")
+            del_tid = st.selectbox(
+                "Select target to delete",
+                targets["target_id"].tolist(),
+                format_func=lambda tid: f"#{tid} · {t_map[tid]['target_scope']} {t_map[tid]['scope_value']} ({t_map[tid]['period_label']})",
+                key="del_target_sel",
+            )
+            if st.button("Delete selected target"):
+                try:
+                    delete_sales_target(con, int(del_tid), actor=actor, acting_user_id=user_id)
+                    st.session_state["target_msg"] = f"Deleted target #{del_tid}."
+                    st.rerun()
+                except Exception as exc:
+                    st.error(str(exc))
+

@@ -331,6 +331,10 @@ def test_apptest_phase2_audit_backup_and_comparison(tmp_path: Path, monkeypatch:
         at.text_input[2].set_value("AdminPass#2026")
         at.text_input[3].set_value("AdminPass#2026")
         at.form_submit_button[0].click().run()
+        assert any("Sign in required" in s.value for s in at.subheader)
+        at.text_input[0].set_value("admin1")
+        at.text_input[1].set_value("AdminPass#2026")
+        at.form_submit_button[0].click().run()
         assert not at.exception, f"Load raised: {[e.value for e in at.exception]}"
 
         at.radio(key="main_nav_section").set_value("Data & Audit Centre").run()

@@ -7,7 +7,7 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-CURRENT_SCHEMA_VERSION = 6
+CURRENT_SCHEMA_VERSION = 7
 
 
 def _ensure_migrations_table(con: sqlite3.Connection) -> None:
@@ -447,6 +447,73 @@ def _migration_6_v16_alerts_reports_users(con: sqlite3.Connection) -> None:
     )
 
 
+def _migration_7_v17_targets_and_ledger(con: sqlite3.Connection) -> None:
+    """Add v1.7 sales_targets, ledger_imports, and customer_receivables tables."""
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS sales_targets (
+            target_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            target_scope TEXT NOT NULL,
+            scope_value TEXT NOT NULL,
+            period_type TEXT NOT NULL,
+            period_label TEXT NOT NULL,
+            target_sales REAL NOT NULL,
+            target_visits INTEGER NOT NULL DEFAULT 0,
+            notes TEXT,
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(target_scope, scope_value, period_type, period_label)
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_targets_scope_period ON sales_targets(target_scope, period_type, period_label)"
+    )
+
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS ledger_imports (
+            ledger_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            imported_at TEXT NOT NULL,
+            imported_by TEXT NOT NULL,
+            source_file TEXT NOT NULL,
+            sha256 TEXT NOT NULL,
+            as_of_date TEXT NOT NULL,
+            snapshot_key TEXT,
+            customer_count INTEGER NOT NULL DEFAULT 0,
+            total_outstanding REAL NOT NULL DEFAULT 0,
+            overdue_amount REAL NOT NULL DEFAULT 0,
+            reconciled_pct REAL NOT NULL DEFAULT 0,
+            status TEXT NOT NULL,
+            audit_json TEXT,
+            UNIQUE(sha256, as_of_date)
+        )"""
+    )
+
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS customer_receivables (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ledger_id INTEGER NOT NULL,
+            customer_code TEXT NOT NULL,
+            customer_name TEXT NOT NULL,
+            outstanding_amount REAL NOT NULL,
+            bucket_0_30 REAL NOT NULL DEFAULT 0,
+            bucket_31_60 REAL NOT NULL DEFAULT 0,
+            bucket_61_90 REAL NOT NULL DEFAULT 0,
+            bucket_90_plus REAL NOT NULL DEFAULT 0,
+            oldest_bill_date TEXT,
+            max_overdue_days INTEGER NOT NULL DEFAULT 0,
+            snapshot_sales REAL NOT NULL DEFAULT 0,
+            exposure_to_sales_pct REAL,
+            reconciliation_status TEXT NOT NULL,
+            credit_risk_band TEXT NOT NULL,
+            UNIQUE(ledger_id, customer_code),
+            FOREIGN KEY(ledger_id) REFERENCES ledger_imports(ledger_id) ON DELETE CASCADE
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_receivables_ledger_band ON customer_receivables(ledger_id, credit_risk_band)"
+    )
+
+
 MIGRATIONS: list[tuple[int, str, callable]] = [
     (1, "v1.5 baseline tables and query indexes", _migration_1_v15_baseline_indexes),
     (2, "v1.6 phase 2 normalized master/lines and audit tables", _migration_2_v16_phase2_tables),
@@ -454,6 +521,7 @@ MIGRATIONS: list[tuple[int, str, callable]] = [
     (4, "v1.6 phase 4 actions, action_history, and opportunities", _migration_4_v16_action_centre_and_opportunities),
     (5, "v1.6 phase 5 sales team assignments, follow-ups, and conversion cache", _migration_5_v16_sales_team_enhancements),
     (6, "v1.6 phase 6 alerts, report_history, and users", _migration_6_v16_alerts_reports_users),
+    (7, "v1.7 sales targets and ledger receivables reconciliation", _migration_7_v17_targets_and_ledger),
 ]
 
 

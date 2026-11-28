@@ -18,7 +18,10 @@ from core.database import (
 from core.formatting import format_inr
 from core.product_calculations import (
     build_customer_product_matrix,
+    compute_cross_sell_gaps,
     compute_product_analysis,
+    compute_product_basket_affinity,
+    compute_product_repeat_stability,
     identify_product_insights,
 )
 
@@ -201,3 +204,72 @@ def render_product_intelligence_tab(
                         st.rerun()
                     except Exception as exc:
                         st.error(str(exc))
+
+
+def render_basket_cross_sell_tab(
+    con,
+    archive_dir: Path,
+    selected,
+    key: str,
+    cust: pd.DataFrame,
+) -> None:
+    """Render product repeat-order stability, basket co-occurrence affinity, and cross-sell prompts."""
+    st.subheader("Product basket affinity, repeat stability & cross-sell gaps")
+    st.warning(
+        "Accounting & interpretation safeguard: Line amounts use unreconciled `dis.AMMMOUNT`. "
+        "Basket pairs reflect invoice co-occurrence only; unrecorded products are prompts for field discussion, not proof of demand."
+    )
+    ensure_invoice_detail(con, archive_dir, selected)
+    lines_df = load_invoice_lines(con, key)
+    if lines_df.empty:
+        st.info("No matched invoice-line records are available for this snapshot.")
+        return
+
+    stab_df = compute_product_repeat_stability(lines_df, min_customers=2)
+    min_co = int(
+        st.slider(
+            "Minimum co-occurring invoices for basket affinity",
+            min_value=2,
+            max_value=15,
+            value=3,
+            key="basket_min_co_slider",
+        )
+    )
+    aff_df = compute_product_basket_affinity(lines_df, min_co_invoices=min_co, top_n=40)
+    gaps_df = compute_cross_sell_gaps(lines_df, cust, aff_df)
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric(
+        "Core anchor SKUs",
+        f"{int((stab_df['stability_band'] == 'Core anchor SKU').sum()) if not stab_df.empty else 0:,}",
+    )
+    m2.metric("Steady repeat SKUs", f"{int((stab_df['stability_band'] == 'Steady repeat').sum()) if not stab_df.empty else 0:,}")
+    m3.metric("High-lift SKU pairs", f"{len(aff_df):,}")
+    m4.metric("Cross-sell discussion leads", f"{len(gaps_df):,}")
+
+    st.markdown("**SKU repeat-order stability**")
+    if stab_df.empty:
+        st.info("Insufficient repeat purchase lines to compute SKU stability.")
+    else:
+        bands = sorted(stab_df["stability_band"].unique().tolist())
+        sel_bands = st.multiselect("Stability band", bands, default=bands, key="sku_stab_band")
+        sview = stab_df[stab_df["stability_band"].isin(sel_bands)]
+        st.dataframe(sview, width="stretch", height=320, alt="Product repeat stability")
+        csv_download(sview, "aaradhya_sku_repeat_stability.csv", "Download SKU stability CSV")
+
+    c1, c2 = st.columns(2)
+    with c1:
+        st.markdown("**Top co-purchased product basket pairs (Lift > 1.0)**")
+        if aff_df.empty:
+            st.info("No product pairs meet the minimum co-occurrence threshold.")
+        else:
+            st.dataframe(aff_df, width="stretch", height=320, alt="Product basket affinity pairs")
+            csv_download(aff_df, "aaradhya_basket_affinity.csv", "Download basket affinity CSV")
+    with c2:
+        st.markdown("**Cross-sell discussion candidates (repeated anchor SKU, companion not recorded)**")
+        if gaps_df.empty:
+            st.info("No cross-sell gap prompts identified at current thresholds.")
+        else:
+            st.dataframe(gaps_df, width="stretch", height=320, alt="Cross-sell discussion leads")
+            csv_download(gaps_df, "aaradhya_cross_sell_leads.csv", "Download cross-sell leads CSV")
+

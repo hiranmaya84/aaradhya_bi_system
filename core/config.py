@@ -21,6 +21,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "narrow_breadth_threshold": 8,
         "dedup_cooldown_days": 14,
         "default_action_due_days": 7,
+        "reorder_overdue_factor": 1.5,
+        "reorder_min_invoices": 3,
     },
     "reporting": {
         "default_period": "Daily operations",

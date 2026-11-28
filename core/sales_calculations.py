@@ -1038,3 +1038,166 @@ def build_customer_comparison(cust_df: pd.DataFrame, selected_codes: list[str]) 
         if c in sub.columns
     ]
     return sub[cols].sort_values("total_sales", ascending=False)
+
+
+def compute_customer_reorder_cadence(
+    cust_df: pd.DataFrame,
+    invdf: pd.DataFrame,
+    cutoff_date: str,
+    *,
+    overdue_factor: float = 1.5,
+    min_invoices: int = 3,
+) -> dict[str, object]:
+    """
+    Compute per-customer inter-order purchase intervals from validated mdis.FINAL invoice dates
+    and detect customers overdue relative to their own historical cadence.
+    """
+    cols = [
+        "code",
+        "customer_name",
+        "segment",
+        "total_sales",
+        "distinct_order_days",
+        "last_purchase",
+        "days_since_last",
+        "median_cycle_days",
+        "mean_cycle_days",
+        "cadence_cv",
+        "cadence_regularity",
+        "expected_next_date",
+        "days_overdue",
+        "overdue_ratio",
+        "cadence_status",
+    ]
+    empty_summary = {
+        "eligible_repeat_customers": 0,
+        "early_churn_risk": 0,
+        "overdue_reorder": 0,
+        "due_soon": 0,
+        "on_schedule": 0,
+        "insufficient_history": int(len(cust_df)) if cust_df is not None else 0,
+        "median_portfolio_cycle_days": None,
+    }
+    if cust_df is None or cust_df.empty:
+        return {"detail": pd.DataFrame(columns=cols), "summary": empty_summary}
+
+    cutoff_ts = pd.Timestamp(cutoff_date).normalize()
+    date_map: dict[str, list[pd.Timestamp]] = {}
+    if invdf is not None and not invdf.empty:
+        iv = invdf.copy()
+        iv["invoice_dt"] = pd.to_datetime(iv["invoice_date"], errors="coerce")
+        iv = iv[iv["invoice_dt"].notna()].copy()
+        iv["customer_code"] = iv["customer_code"].fillna("").astype(str)
+        for code, grp in iv.groupby("customer_code"):
+            dates = grp["invoice_dt"].dt.normalize().drop_duplicates().sort_values().tolist()
+            date_map[code] = dates
+
+    rows: list[dict] = []
+    min_req = max(int(min_invoices), 2)
+    eff_factor = max(float(overdue_factor), 1.05)
+
+    for _, crow in cust_df.iterrows():
+        code = str(crow["code"])
+        dates = date_map.get(code, [])
+        n_days = len(dates)
+        last_dt = dates[-1] if n_days > 0 else pd.to_datetime(crow.get("last_purchase"), errors="coerce")
+        days_since = int((cutoff_ts - last_dt).days) if pd.notna(last_dt) else int(crow.get("days_since", 0))
+        last_str = last_dt.strftime("%Y-%m-%d") if pd.notna(last_dt) else str(crow.get("last_purchase", ""))
+
+        if n_days < min_req:
+            rows.append(
+                {
+                    "code": code,
+                    "customer_name": str(crow["customer_name"]),
+                    "segment": str(crow.get("segment", "")),
+                    "total_sales": float(crow.get("total_sales", 0.0) or 0.0),
+                    "distinct_order_days": n_days,
+                    "last_purchase": last_str,
+                    "days_since_last": days_since,
+                    "median_cycle_days": None,
+                    "mean_cycle_days": None,
+                    "cadence_cv": None,
+                    "cadence_regularity": "Insufficient history",
+                    "expected_next_date": "",
+                    "days_overdue": None,
+                    "overdue_ratio": None,
+                    "cadence_status": "Insufficient history",
+                }
+            )
+            continue
+
+        diffs = [max(1, int((dates[i] - dates[i - 1]).days)) for i in range(1, len(dates))]
+        s_diffs = pd.Series(diffs, dtype=float)
+        med_cycle = float(s_diffs.median())
+        mean_cycle = float(s_diffs.mean())
+        std_cycle = float(s_diffs.std(ddof=0)) if len(s_diffs) > 1 else 0.0
+        cv = round(std_cycle / mean_cycle, 2) if mean_cycle > 0 else 0.0
+        if cv <= 0.35:
+            regularity = "Highly regular"
+        elif cv <= 0.70:
+            regularity = "Moderate"
+        else:
+            regularity = "Irregular"
+
+        expected_dt = last_dt + timedelta(days=int(round(med_cycle)))
+        ratio = round(days_since / med_cycle, 2) if med_cycle > 0 else 0.0
+        overdue_days = max(0, int(round(days_since - med_cycle)))
+
+        churn_ratio = max(eff_factor * 1.33, 2.0)
+        if ratio >= churn_ratio:
+            status = "Early churn risk"
+        elif ratio >= eff_factor:
+            status = "Overdue reorder"
+        elif ratio >= 0.85:
+            status = "Due soon"
+        else:
+            status = "On schedule"
+
+        rows.append(
+            {
+                "code": code,
+                "customer_name": str(crow["customer_name"]),
+                "segment": str(crow.get("segment", "")),
+                "total_sales": float(crow.get("total_sales", 0.0) or 0.0),
+                "distinct_order_days": n_days,
+                "last_purchase": last_str,
+                "days_since_last": days_since,
+                "median_cycle_days": round(med_cycle, 1),
+                "mean_cycle_days": round(mean_cycle, 1),
+                "cadence_cv": cv,
+                "cadence_regularity": regularity,
+                "expected_next_date": expected_dt.strftime("%Y-%m-%d"),
+                "days_overdue": overdue_days,
+                "overdue_ratio": ratio,
+                "cadence_status": status,
+            }
+        )
+
+    out = pd.DataFrame(rows, columns=cols)
+    eligible = out[out["cadence_status"] != "Insufficient history"]
+    status_order = {
+        "Early churn risk": 0,
+        "Overdue reorder": 1,
+        "Due soon": 2,
+        "On schedule": 3,
+        "Insufficient history": 4,
+    }
+    out["_sort_band"] = out["cadence_status"].map(status_order).fillna(5)
+    out = (
+        out.sort_values(["_sort_band", "total_sales"], ascending=[True, False])
+        .drop(columns=["_sort_band"])
+        .reset_index(drop=True)
+    )
+
+    summary = {
+        "eligible_repeat_customers": int(len(eligible)),
+        "early_churn_risk": int((out["cadence_status"] == "Early churn risk").sum()),
+        "overdue_reorder": int((out["cadence_status"] == "Overdue reorder").sum()),
+        "due_soon": int((out["cadence_status"] == "Due soon").sum()),
+        "on_schedule": int((out["cadence_status"] == "On schedule").sum()),
+        "insufficient_history": int((out["cadence_status"] == "Insufficient history").sum()),
+        "median_portfolio_cycle_days": (
+            round(float(eligible["median_cycle_days"].median()), 1) if not eligible.empty else None
+        ),
+    }
+    return {"detail": out, "summary": summary}

@@ -11,16 +11,22 @@ from app_modules.customer_view import (
     render_customer_intelligence_tab,
     render_growth_ranking_tab,
     render_product_preferences_tab,
+    render_receivables_ageing_tab,
+    render_reorder_cadence_tab,
 )
 from app_modules.dashboard import render_management_dashboard
 from app_modules.navigation import resolve_user_and_navigation
-from app_modules.product_intelligence import render_product_intelligence_tab
+from app_modules.product_intelligence import (
+    render_basket_cross_sell_tab,
+    render_product_intelligence_tab,
+)
 from app_modules.reports import render_reports_and_alerts_section
 from app_modules.sales_intelligence import render_sales_intelligence_tab
 from app_modules.settings import render_settings_admin_section
 from app_modules.visit_territory_view import (
     render_customer_coverage_tab,
     render_field_visits_tab,
+    render_targets_attainment_tab,
     render_visit_conversion_tab,
 )
 from core.audit_engine import configure_file_logger
@@ -47,7 +53,7 @@ CON = get_db_connection(str(DB_PATH), str(DATA_DIR), str(ARCHIVE_DIR), str(BACKU
 
 st.title("Aaradhya Retail Chemist Intelligence")
 st.caption(
-    "Standalone Marg ERP9 export intelligence + field visit management · Snapshot-preserving · SQLite-backed · App v1.6.1 · Scoring methodology "
+    "Standalone Marg ERP9 export intelligence + field visit management · Snapshot-preserving · SQLite-backed · App v1.7.0 · Scoring methodology "
     + METHOD_VERSION
 )
 
@@ -109,30 +115,62 @@ elif selected_section == "Sales Intelligence":
     render_sales_intelligence_tab(CON, ARCHIVE_DIR, selected, key, cust, monthly, CFG)
 
 elif selected_section == "Customer Intelligence":
-    sub = st.tabs(["Customer intelligence & lifecycle", "Growth ranking"])
+    sub = st.tabs(
+        [
+            "Customer intelligence & lifecycle",
+            "Reorder cadence & churn risk",
+            "Growth ranking",
+            "Credit & receivables ageing (ledger)",
+        ]
+    )
     with sub[0]:
         render_customer_intelligence_tab(
             cust, con=CON, key=key, cutoff_date=selected.cutoff_date, cfg=CFG
         )
     with sub[1]:
+        render_reorder_cadence_tab(
+            CON, key, cust, cutoff_date=selected.cutoff_date, cfg=CFG
+        )
+    with sub[2]:
         render_growth_ranking_tab(cust)
+    with sub[3]:
+        render_receivables_ageing_tab(CON)
 
 elif selected_section == "Product Intelligence":
-    sub = st.tabs(["Product analysis & matrix", "Historical customer preferences"])
+    sub = st.tabs(
+        [
+            "Product analysis & matrix",
+            "Basket affinity, stability & cross-sell",
+            "Historical customer preferences",
+        ]
+    )
     with sub[0]:
         render_product_intelligence_tab(
             CON, ARCHIVE_DIR, selected, key, cust, CFG, current_user=current_user
         )
     with sub[1]:
+        render_basket_cross_sell_tab(CON, ARCHIVE_DIR, selected, key, cust)
+    with sub[2]:
         render_product_preferences_tab(CON, key, cust)
 
 elif selected_section == "Sales Team & Territory":
-    sub = st.tabs(["Visit planner & activity", "Visit-to-sales conversion", "Customer & territory coverage"])
+    sub = st.tabs(
+        [
+            "Visit planner & activity",
+            "Targets & quota attainment",
+            "Visit-to-sales conversion",
+            "Customer & territory coverage",
+        ]
+    )
     with sub[0]:
         render_field_visits_tab(CON, key, cust, selected=selected, current_user=current_user)
     with sub[1]:
-        render_visit_conversion_tab(CON, ARCHIVE_DIR, selected, key, cust=cust)
+        render_targets_attainment_tab(
+            CON, ARCHIVE_DIR, selected, key, cust, current_user=current_user
+        )
     with sub[2]:
+        render_visit_conversion_tab(CON, ARCHIVE_DIR, selected, key, cust=cust)
+    with sub[3]:
         render_customer_coverage_tab(CON, cust)
 
 elif selected_section == "Action Centre":
