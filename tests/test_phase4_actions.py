@@ -22,6 +22,7 @@ from core.action_engine import (
     update_action,
     update_opportunity,
 )
+from core.auth import create_first_admin
 from core.config import load_config
 from core.data_import import analyze_zip
 from core.database import init_db, insert_field_visit, load_field_visits, save_snapshot
@@ -38,9 +39,16 @@ def test_action_generation_deduplication_and_partial_unique_index(tmp_path: Path
     con = init_db(data_dir / "test.sqlite", data_dir, archive_dir, backup_dir)
     cfg = load_config()
     try:
+        uid = create_first_admin(
+            con,
+            username="admin1",
+            display_name="Admin One",
+            password="AdminPass#2026",
+            password_confirmation="AdminPass#2026",
+        )
         raw = SEED_ZIP.read_bytes()
         res = analyze_zip(raw, SEED_ZIP.name)
-        ok, key = save_snapshot(con, archive_dir, res, SEED_ZIP.name, raw)
+        ok, key = save_snapshot(con, archive_dir, res, SEED_ZIP.name, raw, acting_user_id=uid)
         assert ok
 
         # Add an overdue follow-up visit to trigger 'Important follow-up overdue'
@@ -57,15 +65,16 @@ def test_action_generation_deduplication_and_partial_unique_index(tmp_path: Path
             next_followup=(date.today() - timedelta(days=2)).isoformat(),
             notes="Overdue check",
             snapshot_key=key,
+            acting_user_id=uid,
         )
         visits = load_field_visits(con)
 
-        first = sync_actions_for_snapshot(con, key, res["customers"], visits, cfg)
+        first = sync_actions_for_snapshot(con, key, res["customers"], visits, cfg, acting_user_id=uid)
         assert first["created"] > 0
         assert first["skipped_duplicates"] == 0
 
         # Second sync must create zero duplicates
-        second = sync_actions_for_snapshot(con, key, res["customers"], visits, cfg)
+        second = sync_actions_for_snapshot(con, key, res["customers"], visits, cfg, acting_user_id=uid)
         assert second["created"] == 0
         assert second["skipped_duplicates"] == first["created"]
 
@@ -96,6 +105,13 @@ def test_action_lifecycle_validation_history_cooldown_and_metrics(tmp_path: Path
     con = init_db(data_dir / "test.sqlite", data_dir, archive_dir, backup_dir)
     cfg = load_config()
     try:
+        uid = create_first_admin(
+            con,
+            username="admin1",
+            display_name="Admin One",
+            password="AdminPass#2026",
+            password_confirmation="AdminPass#2026",
+        )
         cust = pd.DataFrame(
             [
                 {
@@ -118,7 +134,7 @@ def test_action_lifecycle_validation_history_cooldown_and_metrics(tmp_path: Path
                 },
             ]
         )
-        sync_actions_for_snapshot(con, "snap1", cust, pd.DataFrame(), cfg)
+        sync_actions_for_snapshot(con, "snap1", cust, pd.DataFrame(), cfg, acting_user_id=uid)
         actions = load_actions(con)
         assert len(actions) >= 2
 
@@ -126,10 +142,10 @@ def test_action_lifecycle_validation_history_cooldown_and_metrics(tmp_path: Path
         aid2 = int(actions.iloc[1]["action_id"])
 
         with pytest.raises(ValueError, match="representative name"):
-            update_action(con, action_id=aid1, new_status="Assigned", assigned_to="")
+            update_action(con, action_id=aid1, new_status="Assigned", assigned_to="", acting_user_id=uid)
 
         with pytest.raises(ValueError, match="mandatory reason"):
-            update_action(con, action_id=aid2, new_status="Dismissed", dismiss_reason="")
+            update_action(con, action_id=aid2, new_status="Dismissed", dismiss_reason="", acting_user_id=uid)
 
         update_action(
             con,
@@ -137,6 +153,7 @@ def test_action_lifecycle_validation_history_cooldown_and_metrics(tmp_path: Path
             new_status="Assigned",
             assigned_to="Ramesh",
             due_date=(date.today() - timedelta(days=1)).isoformat(),
+            acting_user_id=uid,
         )
         update_action(
             con,
@@ -144,19 +161,21 @@ def test_action_lifecycle_validation_history_cooldown_and_metrics(tmp_path: Path
             new_status="Completed",
             assigned_to="Ramesh",
             outcome="Order received",
+            acting_user_id=uid,
         )
         update_action(
             con,
             action_id=aid2,
             new_status="Dismissed",
             dismiss_reason="Shop closed temporarily",
+            acting_user_id=uid,
         )
 
         hist = load_action_history(con, aid1)
         assert len(hist) == 3  # Open -> Assigned -> Completed
 
         # Cooldown window prevents immediately re-opening recently closed actions on sync
-        resync = sync_actions_for_snapshot(con, "snap1", cust, pd.DataFrame(), cfg)
+        resync = sync_actions_for_snapshot(con, "snap1", cust, pd.DataFrame(), cfg, acting_user_id=uid)
         assert resync["created"] == 0
 
         metrics = compute_action_metrics(load_actions(con))
@@ -175,6 +194,13 @@ def test_opportunity_register_crud(tmp_path: Path):
     backup_dir = tmp_path / "backups"
     con = init_db(data_dir / "test.sqlite", data_dir, archive_dir, backup_dir)
     try:
+        uid = create_first_admin(
+            con,
+            username="admin1",
+            display_name="Admin One",
+            password="AdminPass#2026",
+            password_confirmation="AdminPass#2026",
+        )
         with pytest.raises(ValueError, match="Proposed action"):
             create_opportunity(
                 con,
@@ -186,6 +212,7 @@ def test_opportunity_register_crud(tmp_path: Path):
                 assigned_rep="Amit",
                 proposed_action="",
                 followup_date=None,
+                acting_user_id=uid,
             )
 
         oid = create_opportunity(
@@ -199,6 +226,7 @@ def test_opportunity_register_crud(tmp_path: Path):
             proposed_action="Pitch cardiac range",
             followup_date="2026-12-05",
             status="Identified",
+            acting_user_id=uid,
         )
         update_opportunity(
             con,
@@ -208,6 +236,7 @@ def test_opportunity_register_crud(tmp_path: Path):
             followup_date="2026-12-05",
             outcome="Sample order booked",
             notes="Discussed with proprietor",
+            acting_user_id=uid,
         )
         opps = load_opportunities(con)
         assert len(opps) == 1
@@ -234,6 +263,11 @@ def test_apptest_phase4_action_centre_and_opportunity_ui(
 
     try:
         at = AppTest.from_file(str(APP_PATH), default_timeout=45).run()
+        at.text_input[0].set_value("admin1")
+        at.text_input[1].set_value("Admin One")
+        at.text_input[2].set_value("AdminPass#2026")
+        at.text_input[3].set_value("AdminPass#2026")
+        at.form_submit_button[0].click().run()
         assert not at.exception, f"Phase 4 load raised: {[e.value for e in at.exception]}"
         assert not at.error, f"Phase 4 load error: {[e.value for e in at.error]}"
 

@@ -14,6 +14,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from core.auth import create_first_admin
 from core.data_import import analyze_zip
 from core.database import (
     ensure_invoice_detail,
@@ -105,13 +106,22 @@ def test_duplicate_zip_rejection_and_snapshot_immutability(tmp_path: Path):
     archive_dir = tmp_path / "snapshots"
     con = init_db(tmp_path / "data" / "test.sqlite", tmp_path / "data", archive_dir)
     try:
+        uid = create_first_admin(
+            con,
+            username="admin1",
+            display_name="Admin One",
+            password="AdminPass#2026",
+            password_confirmation="AdminPass#2026",
+        )
         raw = SEED_ZIP.read_bytes()
         res = analyze_zip(raw, SEED_ZIP.name)
-        ok1, key1 = save_snapshot(con, archive_dir, res, SEED_ZIP.name, raw)
+        ok1, key1 = save_snapshot(con, archive_dir, res, SEED_ZIP.name, raw, acting_user_id=uid)
         assert ok1 is True
         assert len(key1) == 16
 
-        ok2, msg2 = save_snapshot(con, archive_dir, res, "COPY_OF_SEED.zip", raw)
+        ok2, msg2 = save_snapshot(
+            con, archive_dir, res, "COPY_OF_SEED.zip", raw, acting_user_id=uid
+        )
         assert ok2 is False
         assert "duplicate snapshot" in msg2.lower()
 
@@ -163,9 +173,16 @@ def test_ensure_invoice_detail_and_weekly_report_calc(tmp_path: Path):
     archive_dir = tmp_path / "snapshots"
     con = init_db(tmp_path / "data" / "test.sqlite", tmp_path / "data", archive_dir)
     try:
+        uid = create_first_admin(
+            con,
+            username="admin1",
+            display_name="Admin One",
+            password="AdminPass#2026",
+            password_confirmation="AdminPass#2026",
+        )
         raw = SEED_ZIP.read_bytes()
         res = analyze_zip(raw, SEED_ZIP.name)
-        ok, key = save_snapshot(con, archive_dir, res, SEED_ZIP.name, raw)
+        ok, key = save_snapshot(con, archive_dir, res, SEED_ZIP.name, raw, acting_user_id=uid)
         assert ok
 
         con.execute("DELETE FROM invoice_sales WHERE snapshot_key=?", (key,))
@@ -264,6 +281,12 @@ def test_apptest_known_bugs_and_end_to_end_tabs(tmp_path: Path, monkeypatch: pyt
 
     try:
         at = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+        assert not at.exception, f"First-run gate raised: {[e.value for e in at.exception]}"
+        at.text_input[0].set_value("admin1")
+        at.text_input[1].set_value("Admin One")
+        at.text_input[2].set_value("AdminPass#2026")
+        at.text_input[3].set_value("AdminPass#2026")
+        at.form_submit_button[0].click().run()
         assert not at.exception, f"Fresh install raised: {[e.value for e in at.exception]}"
         assert not at.error, f"Fresh install error: {[e.value for e in at.error]}"
 
@@ -307,6 +330,9 @@ def test_apptest_known_bugs_and_end_to_end_tabs(tmp_path: Path, monkeypatch: pyt
             con.close()
 
         at = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+        at.text_input[0].set_value("admin1")
+        at.text_input[1].set_value("AdminPass#2026")
+        at.form_submit_button[0].click().run()
         assert not at.exception, f"Visit conversion raised: {[e.value for e in at.exception]}"
 
         at.radio(key="main_nav_section").set_value("Sales Team & Territory").run()
@@ -326,6 +352,7 @@ def test_apptest_known_bugs_and_end_to_end_tabs(tmp_path: Path, monkeypatch: pyt
         # Import a second synthetic snapshot to exercise Snapshot comparison
         con = init_db(db_path, data_dir, archive_dir)
         try:
+            uid = int(con.execute("SELECT user_id FROM users WHERE username='admin1'").fetchone()[0])
             snap2_bytes = _make_zip_bytes(
                 {
                     "mdis.csv": (
@@ -339,12 +366,17 @@ def test_apptest_known_bugs_and_end_to_end_tabs(tmp_path: Path, monkeypatch: pyt
                 }
             )
             res2 = analyze_zip(snap2_bytes, "SYNTH_SNAP2.zip")
-            ok2, _ = save_snapshot(con, archive_dir, res2, "SYNTH_SNAP2.zip", snap2_bytes)
+            ok2, _ = save_snapshot(
+                con, archive_dir, res2, "SYNTH_SNAP2.zip", snap2_bytes, acting_user_id=uid
+            )
             assert ok2
         finally:
             con.close()
 
         at = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+        at.text_input[0].set_value("admin1")
+        at.text_input[1].set_value("AdminPass#2026")
+        at.form_submit_button[0].click().run()
         at.radio(key="main_nav_section").set_value("Data & Audit Centre").run()
         assert not at.exception, f"Snapshot comparison raised: {[e.value for e in at.exception]}"
     finally:

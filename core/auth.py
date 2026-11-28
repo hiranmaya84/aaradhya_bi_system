@@ -1,4 +1,4 @@
-"""Optional role-based access control (RBAC) with salted PBKDF2 password hashing."""
+"""Mandatory role-based authentication, session validation, and operation permissions."""
 
 from __future__ import annotations
 
@@ -55,13 +55,63 @@ ROLE_PERMISSIONS: dict[str, tuple[str, ...]] = {
     ),
 }
 
+ROLE_OPERATION_PERMISSIONS: dict[str, frozenset[str]] = {
+    "Administrator": frozenset(
+        {
+            "view_dashboards",
+            "upload_snapshot",
+            "delete_snapshot",
+            "backup_restore",
+            "manage_users",
+            "change_thresholds",
+            "manage_field_visits",
+            "view_audit_history",
+        }
+    ),
+    "Management": frozenset(
+        {
+            "view_dashboards",
+            "upload_snapshot",
+            "change_thresholds",
+            "manage_field_visits",
+            "view_audit_history",
+        }
+    ),
+    "Sales Manager": frozenset(
+        {
+            "view_dashboards",
+            "manage_field_visits",
+        }
+    ),
+    "Sales Representative": frozenset(
+        {
+            "view_dashboards",
+            "manage_field_visits",
+        }
+    ),
+    "Read-only": frozenset(
+        {
+            "view_dashboards",
+        }
+    ),
+}
+
+MIN_PASSWORD_LENGTH = 12
+MAX_PASSWORD_LENGTH = 128
 _PBKDF2_ITERS = 200_000
+
+
+def validate_password_policy(password: str) -> None:
+    """Enforce v1.6.1 password length policy (12–128 characters)."""
+    if not isinstance(password, str) or len(password) < MIN_PASSWORD_LENGTH:
+        raise ValueError(f"Password must be at least {MIN_PASSWORD_LENGTH} characters long.")
+    if len(password) > MAX_PASSWORD_LENGTH:
+        raise ValueError(f"Password must be at most {MAX_PASSWORD_LENGTH} characters long.")
 
 
 def hash_password(password: str) -> str:
     """Return a salted PBKDF2-HMAC-SHA256 password hash string."""
-    if not password or len(password) < 6:
-        raise ValueError("Password must be at least 6 characters long.")
+    validate_password_policy(password)
     salt = os.urandom(16).hex()
     dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt), _PBKDF2_ITERS)
     return f"pbkdf2_sha256${_PBKDF2_ITERS}${salt}${dk.hex()}"
@@ -82,46 +132,87 @@ def verify_password(password: str, stored_hash: str) -> bool:
 
 
 def is_rbac_enabled(con: sqlite3.Connection) -> bool:
-    """Return True if optional RBAC sign-in is enabled in app_settings."""
-    row = con.execute(
-        "SELECT setting_value FROM app_settings WHERE setting_key='rbac_enabled'"
-    ).fetchone()
-    return bool(row and str(row[0]).lower() in ("1", "true", "yes"))
+    """Deprecated compatibility stub: authentication is always mandatory in v1.6.1."""
+    return True
 
 
 def set_rbac_enabled(con: sqlite3.Connection, enabled: bool, actor: str = "admin") -> None:
-    """Enable or disable optional RBAC login (requires at least one active Administrator to enable)."""
-    if enabled:
-        admins = con.execute(
-            "SELECT COUNT(*) FROM users WHERE role='Administrator' AND is_active=1"
-        ).fetchone()[0]
-        if admins == 0:
-            raise ValueError("Create at least one active Administrator account before enabling login.")
-    now = datetime.now().isoformat(timespec="seconds")
-    con.execute(
-        """INSERT INTO app_settings(setting_key, setting_value, updated_at)
-           VALUES ('rbac_enabled', ?, ?)
-           ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value, updated_at=excluded.updated_at""",
-        ("true" if enabled else "false", now),
-    )
-    con.execute(
-        """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
-           VALUES (?, ?, 'rbac_toggled', 'setting', 'rbac_enabled', ?)""",
-        (now, actor, json.dumps({"enabled": enabled})),
-    )
-    con.commit()
+    """Deprecated compatibility stub: mandatory authentication cannot be disabled."""
+    if not enabled:
+        raise ValueError("Mandatory authentication cannot be disabled in v1.6.1.")
 
 
-def create_user(
+def get_user_by_id(con: sqlite3.Connection, user_id: int) -> dict | None:
+    """Return current active user metadata from the database."""
+    if user_id is None:
+        return None
+    row = con.execute(
+        """
+        SELECT user_id, username, display_name, role, is_active
+        FROM users
+        WHERE user_id = ?
+        """,
+        (int(user_id),),
+    ).fetchone()
+    if not row or int(row[4]) != 1:
+        return None
+    return {
+        "user_id": int(row[0]),
+        "username": str(row[1]),
+        "display_name": str(row[2]),
+        "role": str(row[3]),
+    }
+
+
+def count_users(con: sqlite3.Connection) -> int:
+    """Return total number of user accounts in SQLite."""
+    return int(con.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+
+
+def count_active_admins(con: sqlite3.Connection) -> int:
+    """Return number of active Administrator accounts."""
+    return int(
+        con.execute("SELECT COUNT(*) FROM users WHERE role='Administrator' AND is_active=1").fetchone()[0]
+    )
+
+
+def validate_session_user(con: sqlite3.Connection, session_user: dict | None) -> dict | None:
+    """Refresh and validate session user from SQLite; return None if missing or inactive."""
+    if not session_user or "user_id" not in session_user:
+        return None
+    return get_user_by_id(con, int(session_user["user_id"]))
+
+
+def has_permission(role: str | None, permission: str) -> bool:
+    """Return True if the given role holds the requested operation permission."""
+    if not role:
+        return False
+    return permission in ROLE_OPERATION_PERMISSIONS.get(role, frozenset())
+
+
+def require_permission(con: sqlite3.Connection, user_id: int | None, permission: str) -> dict:
+    """Verify user is authenticated, active in DB, and authorized for permission."""
+    if user_id is None:
+        raise PermissionError("Authentication required.")
+    user = get_user_by_id(con, int(user_id))
+    if user is None:
+        raise PermissionError("Authentication required.")
+    allowed = ROLE_OPERATION_PERMISSIONS.get(user["role"], frozenset())
+    if permission not in allowed:
+        raise PermissionError("You are not authorised to perform this operation.")
+    return user
+
+
+def _insert_user_record(
     con: sqlite3.Connection,
     *,
     username: str,
     display_name: str,
     role: str,
     password: str,
-    actor: str = "admin",
+    actor: str,
+    audit_action: str = "user_created",
 ) -> int:
-    """Create a user account with a salted PBKDF2 password hash."""
     uname = username.strip().lower()
     if not uname:
         raise ValueError("Username is required.")
@@ -137,8 +228,74 @@ def create_user(
     uid = int(cur.lastrowid)
     con.execute(
         """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
-           VALUES (?, ?, 'user_created', 'user', ?, ?)""",
-        (now, actor, uname, json.dumps({"role": role})),
+           VALUES (?, ?, ?, 'user', ?, ?)""",
+        (now, actor, audit_action, uname, json.dumps({"role": role})),
+    )
+    return uid
+
+
+def create_first_admin(
+    con: sqlite3.Connection,
+    *,
+    username: str,
+    display_name: str,
+    password: str,
+    password_confirmation: str,
+) -> int:
+    """Atomically create the first Administrator only when the users table is empty."""
+    if password != password_confirmation:
+        raise ValueError("Passwords do not match.")
+    validate_password_policy(password)
+    uname = username.strip().lower()
+    if not uname:
+        raise ValueError("Username is required.")
+
+    if con.in_transaction:
+        con.commit()
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        existing = int(con.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+        if existing != 0:
+            raise ValueError("Initial Administrator setup is already complete.")
+        uid = _insert_user_record(
+            con,
+            username=uname,
+            display_name=display_name,
+            role="Administrator",
+            password=password,
+            actor="initial_setup",
+            audit_action="initial_admin_created",
+        )
+        con.commit()
+        return uid
+    except Exception:
+        if con.in_transaction:
+            con.rollback()
+        raise
+
+
+def create_user(
+    con: sqlite3.Connection,
+    *,
+    username: str,
+    display_name: str,
+    role: str,
+    password: str,
+    password_confirmation: str | None = None,
+    acting_user_id: int | None = None,
+    actor: str | None = None,
+) -> int:
+    """Create a user account (requires manage_users permission from an active Administrator)."""
+    acting_user = require_permission(con, acting_user_id, "manage_users")
+    if password_confirmation is not None and password != password_confirmation:
+        raise ValueError("Passwords do not match.")
+    uid = _insert_user_record(
+        con,
+        username=username,
+        display_name=display_name,
+        role=role,
+        password=password,
+        actor=actor or acting_user["username"],
     )
     con.commit()
     return uid
@@ -172,26 +329,136 @@ def list_users(con: sqlite3.Connection) -> pd.DataFrame:
 
 
 def update_user_role(
-    con: sqlite3.Connection, *, username: str, role: str, is_active: bool, actor: str = "admin"
+    con: sqlite3.Connection,
+    *,
+    username: str,
+    role: str,
+    is_active: bool,
+    acting_user_id: int | None = None,
+    confirm_admin_change: bool = True,
+    actor: str | None = None,
 ) -> None:
-    """Update a user's role or active flag and log the administrative change."""
+    """Update a user's role/status with Administrator permission and last-admin protection."""
+    acting_user = require_permission(con, acting_user_id, "manage_users")
     if role not in ROLES:
         raise ValueError(f"Unsupported role: {role}")
+    uname = username.strip().lower()
+    target = con.execute(
+        "SELECT role, is_active FROM users WHERE username=?", (uname,)
+    ).fetchone()
+    if not target:
+        raise ValueError(f"User '{uname}' not found.")
+
+    cur_role, cur_active = str(target[0]), int(target[1]) == 1
+    reducing_admin = cur_role == "Administrator" and cur_active and (role != "Administrator" or not is_active)
+    if reducing_admin:
+        if count_active_admins(con) <= 1:
+            raise ValueError("Cannot disable or demote the last active Administrator.")
+        if not confirm_admin_change:
+            raise ValueError("Confirmation is required before modifying an Administrator account.")
+
     now = datetime.now().isoformat(timespec="seconds")
     con.execute(
         "UPDATE users SET role=?, is_active=?, updated_at=? WHERE username=?",
-        (role, 1 if is_active else 0, now, username.strip().lower()),
+        (role, 1 if is_active else 0, now, uname),
     )
     con.execute(
         """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
            VALUES (?, ?, 'user_updated', 'user', ?, ?)""",
-        (now, actor, username.strip().lower(), json.dumps({"role": role, "is_active": is_active})),
+        (
+            now,
+            actor or acting_user["username"],
+            uname,
+            json.dumps({"role": role, "is_active": is_active}),
+        ),
     )
     con.commit()
 
 
+def change_user_password(
+    con: sqlite3.Connection,
+    *,
+    username: str,
+    new_password: str,
+    password_confirmation: str,
+    acting_user_id: int | None = None,
+) -> None:
+    """Update a user's password (requires manage_users or self-service for own account)."""
+    if acting_user_id is None:
+        raise PermissionError("Authentication required.")
+    acting_user = get_user_by_id(con, int(acting_user_id))
+    if acting_user is None:
+        raise PermissionError("Authentication required.")
+    uname = username.strip().lower()
+    if acting_user["username"] != uname and not has_permission(acting_user["role"], "manage_users"):
+        raise PermissionError("You are not authorised to perform this operation.")
+    if new_password != password_confirmation:
+        raise ValueError("Passwords do not match.")
+    pw_hash = hash_password(new_password)
+    now = datetime.now().isoformat(timespec="seconds")
+    res = con.execute(
+        "UPDATE users SET password_hash=?, updated_at=? WHERE username=?",
+        (pw_hash, now, uname),
+    )
+    if res.rowcount == 0:
+        raise ValueError(f"User '{uname}' not found.")
+    con.execute(
+        """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
+           VALUES (?, ?, 'password_changed', 'user', ?, ?)""",
+        (now, acting_user["username"], uname, json.dumps({})),
+    )
+    con.commit()
+
+
+def recover_administrator_local(
+    con: sqlite3.Connection,
+    *,
+    username: str,
+    display_name: str,
+    password: str,
+    password_confirmation: str,
+    local_machine_confirmed: bool = False,
+) -> int:
+    """
+    Authorised local-machine Administrator recovery procedure.
+    Never exposed to unauthenticated web requests; requires local_machine_confirmed=True.
+    """
+    if not local_machine_confirmed:
+        raise PermissionError("Local machine recovery confirmation is required.")
+    if password != password_confirmation:
+        raise ValueError("Passwords do not match.")
+    pw_hash = hash_password(password)
+    uname = username.strip().lower()
+    if not uname:
+        raise ValueError("Username is required.")
+    now = datetime.now().isoformat(timespec="seconds")
+
+    row = con.execute("SELECT user_id FROM users WHERE username=?", (uname,)).fetchone()
+    if row:
+        uid = int(row[0])
+        con.execute(
+            "UPDATE users SET display_name=?, role='Administrator', is_active=1, password_hash=?, updated_at=? WHERE user_id=?",
+            (display_name.strip() or uname, pw_hash, now, uid),
+        )
+    else:
+        cur = con.execute(
+            """INSERT INTO users(username, display_name, role, password_hash, is_active, created_at, updated_at)
+               VALUES (?, ?, 'Administrator', ?, 1, ?, ?)""",
+            (uname, display_name.strip() or uname, pw_hash, now, now),
+        )
+        uid = int(cur.lastrowid)
+
+    con.execute(
+        """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
+           VALUES (?, 'local_recovery_cli', 'admin_local_recovery', 'user', ?, ?)""",
+        (now, uname, json.dumps({"user_id": uid})),
+    )
+    con.commit()
+    return uid
+
+
 def get_allowed_sections(role: str | None) -> tuple[str, ...]:
-    """Return allowed navigation sections for a role (all sections when RBAC is off)."""
+    """Return allowed navigation sections for a role (empty tuple if unauthenticated)."""
     if not role:
-        return NAV_SECTIONS
+        return ()
     return ROLE_PERMISSIONS.get(role, ROLE_PERMISSIONS["Read-only"])

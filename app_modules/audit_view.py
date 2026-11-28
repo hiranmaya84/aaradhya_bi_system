@@ -10,6 +10,7 @@ import pandas as pd
 import streamlit as st
 
 from app_modules.common import csv_download
+from core.auth import has_permission
 from core.backup_restore import (
     create_database_backup,
     create_full_backup_bundle,
@@ -34,36 +35,51 @@ from core.migrations import get_schema_version
 from core.sales_calculations import compare_snapshots_detailed
 
 
-def render_sidebar_snapshot_upload(con, archive_dir: Path) -> None:
+def render_sidebar_snapshot_upload(con, archive_dir: Path, current_user: dict) -> None:
     """Render sidebar Marg ERP9 ZIP upload, validation, and audit logging."""
+    user_id = int(current_user["user_id"])
+    actor = str(current_user["username"])
+    can_upload = has_permission(current_user.get("role"), "upload_snapshot")
     with st.sidebar:
         st.header("Snapshot management")
-        upload = st.file_uploader("Upload a new Marg ERP9 export ZIP", type=["zip"])
-        if upload is not None and st.button("Validate and import snapshot", type="primary"):
-            raw = upload.getvalue()
-            digest = hashlib.sha256(raw).hexdigest()
-            try:
-                with st.spinner(
-                    "Extracting to temp workspace, validating tables, and recalculating customer intelligence…"
-                ):
-                    result = analyze_zip(raw, upload.name)
-                    ok, msg = save_snapshot(con, archive_dir, result, upload.name, raw)
-                st.session_state["last_validation_report"] = result.get("validation_report", [])
-                st.session_state["last_validation_file"] = upload.name
-                if ok:
-                    st.success(f"Snapshot imported: {msg}")
-                else:
-                    st.warning(msg)
-            except Exception as e:
-                log_import_attempt(
-                    con,
-                    source_file=upload.name,
-                    sha256=digest,
-                    snapshot_key=None,
-                    status="Failed",
-                    error_message=str(e),
-                )
-                st.error(f"Import failed; no snapshot was saved. {e}")
+        if not can_upload:
+            st.info(
+                f"Role **{current_user.get('role')}** has read-only access to snapshots."
+            )
+        else:
+            upload = st.file_uploader("Upload a new Marg ERP9 export ZIP", type=["zip"])
+            if upload is not None and st.button("Validate and import snapshot", type="primary"):
+                raw = upload.getvalue()
+                digest = hashlib.sha256(raw).hexdigest()
+                try:
+                    with st.spinner(
+                        "Extracting to temp workspace, validating tables, and recalculating customer intelligence…"
+                    ):
+                        result = analyze_zip(raw, upload.name)
+                        ok, msg = save_snapshot(
+                            con,
+                            archive_dir,
+                            result,
+                            upload.name,
+                            raw,
+                            acting_user_id=user_id,
+                        )
+                    st.session_state["last_validation_report"] = result.get("validation_report", [])
+                    st.session_state["last_validation_file"] = upload.name
+                    if ok:
+                        st.success(f"Snapshot imported: {msg}")
+                    else:
+                        st.warning(msg)
+                except Exception as e:
+                    log_import_attempt(
+                        con,
+                        source_file=upload.name,
+                        sha256=digest,
+                        snapshot_key=None,
+                        status="Failed",
+                        error_message=str(e),
+                    )
+                    st.error(f"Import failed; no snapshot was saved. {e}")
         st.divider()
         st.caption(
             "Snapshots are append-only. Exact duplicate ZIP hashes are rejected. Existing snapshots are never overwritten."
@@ -78,8 +94,13 @@ def render_audit_history_tab(
     db_path: Path,
     archive_dir: Path,
     backup_dir: Path,
+    current_user: dict,
 ) -> None:
     """Render validation report, enhanced snapshot comparison, backup/restore, and audit history."""
+    user_id = int(current_user["user_id"])
+    actor = str(current_user["username"])
+    can_backup_restore = has_permission(current_user.get("role"), "backup_restore")
+    can_delete_snapshot = has_permission(current_user.get("role"), "delete_snapshot")
     if "last_validation_report" in st.session_state and st.session_state["last_validation_report"]:
         st.subheader(
             f"Latest import validation report ({st.session_state.get('last_validation_file', '')})"
@@ -241,108 +262,119 @@ def render_audit_history_tab(
 
     st.divider()
     st.subheader("Backup, restore & snapshot recovery")
-    b1, b2 = st.columns(2)
-    with b1:
-        st.markdown("**Create verified backup**")
-        if st.button("Generate full backup ZIP (DB + snapshots)", type="primary"):
-            try:
-                bundle_path, bundle_bytes = create_full_backup_bundle(
-                    db_path, archive_dir, backup_dir
-                )
-                log_audit_event(
-                    con,
-                    actor="operator",
-                    action="backup_created",
-                    entity_type="backup",
-                    entity_id=bundle_path.name,
-                )
-                st.session_state["latest_backup_bytes"] = bundle_bytes
-                st.session_state["latest_backup_name"] = bundle_path.name
-                st.success(f"Backup verified and saved to {bundle_path.name}")
-            except Exception as e:
-                st.error(f"Backup failed: {e}")
-
-        if "latest_backup_bytes" in st.session_state:
-            st.download_button(
-                "Download full backup ZIP",
-                st.session_state["latest_backup_bytes"],
-                file_name=st.session_state["latest_backup_name"],
-                mime="application/zip",
-            )
-
-        if st.button("Create SQLite DB-only backup"):
-            try:
-                db_bkp = create_database_backup(db_path, backup_dir, label="manual")
-                log_audit_event(
-                    con,
-                    actor="operator",
-                    action="db_backup_created",
-                    entity_type="backup",
-                    entity_id=db_bkp.name,
-                )
-                st.success(f"Database backup saved: {db_bkp.name}")
-            except Exception as e:
-                st.error(f"Database backup failed: {e}")
-
-    with b2:
-        st.markdown("**Restore from backup**")
-        restore_file = st.file_uploader(
-            "Upload backup ZIP or .sqlite file", type=["zip", "sqlite"], key="restore_uploader"
+    if not can_backup_restore:
+        st.info(
+            f"Role **{current_user.get('role')}** cannot create backups or restore databases. Contact an Administrator."
         )
-        confirm_restore = st.checkbox(
-            "Confirm restore (automatically takes a pre-restore safety backup first)",
-            key="confirm_restore_chk",
-        )
-        if restore_file is not None and st.button("Restore selected backup"):
-            if not confirm_restore:
-                st.error("Check the restore confirmation box before proceeding.")
-            else:
+    else:
+        b1, b2 = st.columns(2)
+        with b1:
+            st.markdown("**Create verified backup**")
+            if st.button("Generate full backup ZIP (DB + snapshots)", type="primary"):
                 try:
-                    info = restore_from_backup_bytes(
-                        restore_file.getvalue(),
-                        db_path=db_path,
-                        archive_dir=archive_dir,
-                        backup_dir=backup_dir,
-                        active_con=con,
+                    bundle_path, bundle_bytes = create_full_backup_bundle(
+                        db_path, archive_dir, backup_dir, con=con, acting_user_id=user_id
                     )
-                    st.cache_resource.clear()
-                    st.success(
-                        f"Restored {info['snapshots']} snapshots and {info['field_visits']} field visits."
+                    log_audit_event(
+                        con,
+                        actor=actor,
+                        action="backup_created",
+                        entity_type="backup",
+                        entity_id=bundle_path.name,
                     )
-                    st.rerun()
+                    st.session_state["latest_backup_bytes"] = bundle_bytes
+                    st.session_state["latest_backup_name"] = bundle_path.name
+                    st.success(f"Backup verified and saved to {bundle_path.name}")
                 except Exception as e:
-                    st.error(f"Restore failed; live database unchanged. {e}")
+                    st.error(f"Backup failed: {e}")
 
-    with st.expander("Snapshot deletion (with confirmation)"):
-        st.caption(
-            "Deletes a snapshot and its derived metrics/invoices while preserving manual field-visit records."
-        )
-        del_idx = st.selectbox(
-            "Select snapshot to delete",
-            snaps.index.tolist(),
-            key="delete_snap_select",
-            format_func=lambda i: f"{snaps.loc[i, 'snapshot_key']} · {snaps.loc[i, 'source_file']} · cutoff {snaps.loc[i, 'cutoff_date']}",
-        )
-        del_row = snaps.loc[del_idx]
-        del_phrase = st.text_input(
-            f"Type `DELETE {del_row.snapshot_key}` to confirm", key="delete_phrase_input"
-        )
-        del_zip_chk = st.checkbox("Also remove archived source ZIP file from snapshots/", value=False)
-        if st.button("Delete selected snapshot"):
-            if del_phrase.strip() != f"DELETE {del_row.snapshot_key}":
-                st.error(f"Confirmation text must match: DELETE {del_row.snapshot_key}")
-            else:
-                ok_del, msg_del = delete_snapshot(
-                    con,
-                    archive_dir,
-                    del_row.snapshot_key,
-                    delete_archive_zip=del_zip_chk,
+            if "latest_backup_bytes" in st.session_state:
+                st.download_button(
+                    "Download full backup ZIP",
+                    st.session_state["latest_backup_bytes"],
+                    file_name=st.session_state["latest_backup_name"],
+                    mime="application/zip",
                 )
-                if ok_del:
-                    st.success(msg_del)
-                    st.rerun()
+
+            if st.button("Create SQLite DB-only backup"):
+                try:
+                    db_bkp = create_database_backup(
+                        db_path, backup_dir, label="manual", con=con, acting_user_id=user_id
+                    )
+                    log_audit_event(
+                        con,
+                        actor=actor,
+                        action="db_backup_created",
+                        entity_type="backup",
+                        entity_id=db_bkp.name,
+                    )
+                    st.success(f"Database backup saved: {db_bkp.name}")
+                except Exception as e:
+                    st.error(f"Database backup failed: {e}")
+
+        with b2:
+            st.markdown("**Restore from backup**")
+            restore_file = st.file_uploader(
+                "Upload backup ZIP or .sqlite file", type=["zip", "sqlite"], key="restore_uploader"
+            )
+            confirm_restore = st.checkbox(
+                "Confirm restore (automatically takes a pre-restore safety backup first)",
+                key="confirm_restore_chk",
+            )
+            if restore_file is not None and st.button("Restore selected backup"):
+                if not confirm_restore:
+                    st.error("Check the restore confirmation box before proceeding.")
                 else:
-                    st.error(msg_del)
+                    try:
+                        info = restore_from_backup_bytes(
+                            restore_file.getvalue(),
+                            db_path=db_path,
+                            archive_dir=archive_dir,
+                            backup_dir=backup_dir,
+                            con=con,
+                            acting_user_id=user_id,
+                            active_con=con,
+                        )
+                        st.cache_resource.clear()
+                        st.success(
+                            f"Restored {info['snapshots']} snapshots and {info['field_visits']} field visits."
+                        )
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Restore failed; live database unchanged. {e}")
+
+    if can_delete_snapshot:
+        with st.expander("Snapshot deletion (with confirmation)"):
+            st.caption(
+                "Deletes a snapshot and its derived metrics/invoices while preserving manual field-visit records."
+            )
+            del_idx = st.selectbox(
+                "Select snapshot to delete",
+                snaps.index.tolist(),
+                key="delete_snap_select",
+                format_func=lambda i: f"{snaps.loc[i, 'snapshot_key']} · {snaps.loc[i, 'source_file']} · cutoff {snaps.loc[i, 'cutoff_date']}",
+            )
+            del_row = snaps.loc[del_idx]
+            del_phrase = st.text_input(
+                f"Type `DELETE {del_row.snapshot_key}` to confirm", key="delete_phrase_input"
+            )
+            del_zip_chk = st.checkbox("Also remove archived source ZIP file from snapshots/", value=False)
+            if st.button("Delete selected snapshot"):
+                if del_phrase.strip() != f"DELETE {del_row.snapshot_key}":
+                    st.error(f"Confirmation text must match: DELETE {del_row.snapshot_key}")
+                else:
+                    ok_del, msg_del = delete_snapshot(
+                        con,
+                        archive_dir,
+                        del_row.snapshot_key,
+                        delete_archive_zip=del_zip_chk,
+                        acting_user_id=user_id,
+                    )
+                    if ok_del:
+                        st.success(msg_del)
+                        st.rerun()
+                    else:
+                        st.error(msg_del)
 
     st.subheader("Import history & error log")
     imp_df = load_import_audit(con)
@@ -351,9 +383,10 @@ def render_audit_history_tab(
     else:
         st.dataframe(imp_df, width="stretch", alt="Import history and error log")
 
-    with st.expander("Application audit log"):
-        alog = load_audit_log(con)
-        if alog.empty:
-            st.info("No audit events recorded yet.")
-        else:
-            st.dataframe(alog, width="stretch", alt="Application audit log")
+    if has_permission(current_user.get("role"), "view_audit_history"):
+        with st.expander("Application audit log"):
+            alog = load_audit_log(con)
+            if alog.empty:
+                st.info("No audit events recorded yet.")
+            else:
+                st.dataframe(alog, width="stretch", alt="Application audit log")

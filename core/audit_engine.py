@@ -8,6 +8,8 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
+from core.auth import require_permission
+
 
 def configure_file_logger(log_dir: Path) -> logging.Logger:
     """Configure a rotating-safe file logger inside logs/aaradhya_bi.log."""
@@ -21,8 +23,17 @@ def configure_file_logger(log_dir: Path) -> logging.Logger:
     return logger
 
 
-def save_app_setting(con: sqlite3.Connection, key: str, value: str, actor: str = "operator") -> None:
-    """Persist an application setting in SQLite and record it in audit_log."""
+def save_app_setting(
+    con: sqlite3.Connection,
+    key: str,
+    value: str,
+    actor: str | None = None,
+    *,
+    acting_user_id: int | None = None,
+) -> None:
+    """Persist an application setting in SQLite (requires change_thresholds permission)."""
+    acting_user = require_permission(con, acting_user_id, "change_thresholds")
+    eff_actor = actor or acting_user["username"]
     now = datetime.now().isoformat(timespec="seconds")
     con.execute(
         """INSERT INTO app_settings(setting_key, setting_value, updated_at)
@@ -33,7 +44,7 @@ def save_app_setting(con: sqlite3.Connection, key: str, value: str, actor: str =
     con.execute(
         """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
            VALUES (?, ?, 'setting_updated', 'setting', ?, ?)""",
-        (now, actor, key, json.dumps({"value": str(value)})),
+        (now, eff_actor, key, json.dumps({"value": str(value)})),
     )
     con.commit()
 

@@ -172,6 +172,13 @@ def test_release_zip_contents_and_fresh_install_apptest(
 
     try:
         at = AppTest.from_file(str(fresh_dir / "app.py"), default_timeout=45).run()
+        assert not at.exception, f"Fresh extracted install first-run raised: {[e.value for e in at.exception]}"
+        assert any("Initial Administrator Setup Required" in s.value for s in at.subheader)
+        at.text_input[0].set_value("admin1")
+        at.text_input[1].set_value("Admin One")
+        at.text_input[2].set_value("AdminPass#2026")
+        at.text_input[3].set_value("AdminPass#2026")
+        at.form_submit_button[0].click().run()
         assert not at.exception, f"Fresh extracted install raised: {[e.value for e in at.exception]}"
         assert not at.error
         metric_map = {m.label: m.value for m in at.metric}

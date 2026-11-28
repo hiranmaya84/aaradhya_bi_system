@@ -14,6 +14,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from core.auth import create_first_admin
 from core.backup_restore import (
     create_database_backup,
     create_full_backup_bundle,
@@ -236,9 +237,16 @@ def test_backup_restore_and_snapshot_deletion(tmp_path: Path):
 
     con = init_db(db_path, data_dir, archive_dir, backup_dir)
     try:
+        uid = create_first_admin(
+            con,
+            username="admin1",
+            display_name="Admin One",
+            password="AdminPass#2026",
+            password_confirmation="AdminPass#2026",
+        )
         raw = SEED_ZIP.read_bytes()
         res = analyze_zip(raw, SEED_ZIP.name)
-        ok, snap_key = save_snapshot(con, archive_dir, res, SEED_ZIP.name, raw)
+        ok, snap_key = save_snapshot(con, archive_dir, res, SEED_ZIP.name, raw, acting_user_id=uid)
         assert ok
 
         con.execute(
@@ -248,19 +256,25 @@ def test_backup_restore_and_snapshot_deletion(tmp_path: Path):
         con.commit()
 
         # Backup DB only & full bundle
-        db_bkp = create_database_backup(db_path, backup_dir)
+        db_bkp = create_database_backup(db_path, backup_dir, con=con, acting_user_id=uid)
         valid_bkp, _ = verify_sqlite_file(db_bkp)
         assert valid_bkp
 
-        bundle_path, bundle_bytes = create_full_backup_bundle(db_path, archive_dir, backup_dir)
+        bundle_path, bundle_bytes = create_full_backup_bundle(
+            db_path, archive_dir, backup_dir, con=con, acting_user_id=uid
+        )
         assert bundle_path.exists()
 
         # Corrupt backup must be rejected cleanly
         with pytest.raises(ValueError):
-            restore_from_backup_bytes(b"corrupt data", db_path, archive_dir, backup_dir)
+            restore_from_backup_bytes(
+                b"corrupt data", db_path, archive_dir, backup_dir, con=con, acting_user_id=uid
+            )
 
         # Delete snapshot and verify operational field_visits survives
-        ok_del, _ = delete_snapshot(con, archive_dir, snap_key, delete_archive_zip=True)
+        ok_del, _ = delete_snapshot(
+            con, archive_dir, snap_key, delete_archive_zip=True, acting_user_id=uid
+        )
         assert ok_del
         assert con.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0] == 0
         assert con.execute("SELECT COUNT(*) FROM invoice_lines").fetchone()[0] == 0
@@ -271,7 +285,16 @@ def test_backup_restore_and_snapshot_deletion(tmp_path: Path):
         con.close()
 
     # Restore from full backup bundle and verify snapshot + archive ZIP + field_visit return
-    info = restore_from_backup_bytes(bundle_bytes, db_path, archive_dir, backup_dir)
+    con_auth = init_db(db_path, data_dir, archive_dir, backup_dir)
+    info = restore_from_backup_bytes(
+        bundle_bytes,
+        db_path,
+        archive_dir,
+        backup_dir,
+        con=con_auth,
+        acting_user_id=uid,
+        active_con=con_auth,
+    )
     assert info["snapshots"] == 1
     assert info["field_visits"] == 1
     assert info["restored_archive_zips"] == 1
@@ -302,6 +325,12 @@ def test_apptest_phase2_audit_backup_and_comparison(tmp_path: Path, monkeypatch:
 
     try:
         at = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+        assert not at.exception, f"First-run setup raised: {[e.value for e in at.exception]}"
+        at.text_input[0].set_value("admin1")
+        at.text_input[1].set_value("Admin One")
+        at.text_input[2].set_value("AdminPass#2026")
+        at.text_input[3].set_value("AdminPass#2026")
+        at.form_submit_button[0].click().run()
         assert not at.exception, f"Load raised: {[e.value for e in at.exception]}"
 
         at.radio(key="main_nav_section").set_value("Data & Audit Centre").run()

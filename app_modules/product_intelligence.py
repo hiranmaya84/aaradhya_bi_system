@@ -8,6 +8,7 @@ import pandas as pd
 import streamlit as st
 
 from app_modules.common import csv_download
+from core.auth import has_permission
 from core.database import (
     ensure_invoice_detail,
     load_invoice_lines,
@@ -23,9 +24,11 @@ from core.product_calculations import (
 
 
 def render_product_intelligence_tab(
-    con, archive_dir: Path, selected, key: str, cust: pd.DataFrame, cfg: dict
+    con, archive_dir: Path, selected, key: str, cust: pd.DataFrame, cfg: dict, *, current_user: dict
 ) -> None:
     """Render product analysis, customer-product matrix, insights, and manual master mapping."""
+    user_id = int(current_user["user_id"])
+    can_manage = has_permission(current_user.get("role"), "manage_field_visits")
     st.subheader("Product & category intelligence")
     st.warning(
         "Accounting safeguard: Product-line totals come from `dis.AMMMOUNT`, whose relationship to discounts, "
@@ -153,6 +156,10 @@ def render_product_intelligence_tab(
         )
         if products_df.empty:
             st.info("No product master records stored for this snapshot.")
+        elif not can_manage:
+            st.info(
+                f"Role **{current_user.get('role')}** cannot edit product master attributes."
+            )
         else:
             p_codes = products_df["code"].tolist()
             p_lookup = products_df.set_index("code").to_dict("index")
@@ -176,17 +183,21 @@ def render_product_intelligence_tab(
                 strength = c6.text_input("Strength", value=str(cur.get("strength", "") or ""))
                 pack = c7.text_input("Pack size", value=str(cur.get("pack_size", "") or ""))
                 if st.form_submit_button("Save approved product attributes", type="primary"):
-                    save_product_master_mapping(
-                        con,
-                        snapshot_key=key,
-                        product_code=sel_p,
-                        category=cat,
-                        therapeutic_category=tcat,
-                        brand=brand,
-                        manufacturer=mfr,
-                        product_form=pform,
-                        strength=strength,
-                        pack_size=pack,
-                    )
-                    st.success(f"Saved approved attributes for {sel_p}.")
-                    st.rerun()
+                    try:
+                        save_product_master_mapping(
+                            con,
+                            snapshot_key=key,
+                            product_code=sel_p,
+                            category=cat,
+                            therapeutic_category=tcat,
+                            brand=brand,
+                            manufacturer=mfr,
+                            product_form=pform,
+                            strength=strength,
+                            pack_size=pack,
+                            acting_user_id=user_id,
+                        )
+                        st.success(f"Saved approved attributes for {sel_p}.")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc))

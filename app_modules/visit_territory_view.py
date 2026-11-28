@@ -9,6 +9,7 @@ import pandas as pd
 import streamlit as st
 
 from app_modules.common import csv_download
+from core.auth import has_permission
 from core.database import (
     ensure_invoice_detail,
     insert_field_visit,
@@ -30,8 +31,13 @@ from core.sales_calculations import (
 )
 
 
-def render_field_visits_tab(con, key: str, cust: pd.DataFrame, selected=None) -> None:
+def render_field_visits_tab(
+    con, key: str, cust: pd.DataFrame, selected=None, *, current_user: dict
+) -> None:
     """Render route/territory assignment, visit planner, follow-up closure, and rep activity."""
+    user_id = int(current_user["user_id"])
+    can_manage = has_permission(current_user.get("role"), "manage_field_visits")
+
     st.subheader("Sales team visit planner, follow-ups & activity")
     st.caption(
         "Plan territory visits, record standardised outcomes, manage follow-up closures, and view representative activity. "
@@ -48,107 +54,121 @@ def render_field_visits_tab(con, key: str, cust: pd.DataFrame, selected=None) ->
     )
     loc_map = cust.set_index("code")["location"].to_dict()
 
-    with st.expander("Assign customers to sales representatives & territories"):
-        with st.form("customer_assignment_form"):
-            a1, a2, a3 = st.columns(3)
-            acust = a1.selectbox(
+    if not can_manage:
+        st.info(f"Role **{current_user.get('role')}** has read-only access to field visits and assignments.")
+    else:
+        with st.expander("Assign customers to sales representatives & territories"):
+            with st.form("customer_assignment_form"):
+                a1, a2, a3 = st.columns(3)
+                acust = a1.selectbox(
+                    "Customer",
+                    cust.sort_values("customer_name").code.tolist(),
+                    format_func=lambda x: f"{x} · {cust.loc[cust.code.eq(x), 'customer_name'].iloc[0]}",
+                    key="asgn_cust_code",
+                )
+                cur_a = asgn_map.get(acust, {})
+                arep = a2.text_input(
+                    "Assigned sales representative",
+                    value=str(cur_a.get("assigned_rep", "") or ""),
+                )
+                aterr = a3.text_input(
+                    "Territory / route",
+                    value=str(cur_a.get("territory", "") or loc_map.get(acust, "")),
+                )
+                if st.form_submit_button("Save customer assignment"):
+                    try:
+                        save_customer_assignment(
+                            con,
+                            customer_code=acust,
+                            assigned_rep=arep,
+                            territory=aterr,
+                            acting_user_id=user_id,
+                        )
+                        st.session_state["visit_saved_msg"] = f"Saved territory/rep assignment for {acust}."
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc))
+
+        with st.form("field_visit_form", clear_on_submit=True):
+            st.markdown("**Schedule a visit or record a completed visit**")
+            a, b, c, d = st.columns(4)
+            visit_date = a.date_input("Visit date", value=date.today())
+            representative = b.text_input("Sales representative", placeholder="Enter team member name")
+            status = c.selectbox("Visit status", ["Planned", "Completed", "Cancelled", "No-show"])
+            priority = d.selectbox("Visit priority", list(VISIT_PRIORITIES), index=2)
+
+            d1, d2, d3 = st.columns(3)
+            customer_code = d1.selectbox(
                 "Customer",
                 cust.sort_values("customer_name").code.tolist(),
                 format_func=lambda x: f"{x} · {cust.loc[cust.code.eq(x), 'customer_name'].iloc[0]}",
-                key="asgn_cust_code",
             )
-            cur_a = asgn_map.get(acust, {})
-            arep = a2.text_input(
-                "Assigned sales representative",
-                value=str(cur_a.get("assigned_rep", "") or ""),
+            territory = d2.text_input(
+                "Territory / route (optional)",
+                placeholder="Defaults to customer/assigned territory",
             )
-            aterr = a3.text_input(
-                "Territory / route",
-                value=str(cur_a.get("territory", "") or loc_map.get(acust, "")),
+            purpose = d3.selectbox(
+                "Visit purpose",
+                [
+                    "Routine relationship visit",
+                    "Reactivation / dormant customer",
+                    "Replenishment discussion",
+                    "New product/category discussion",
+                    "Order follow-up",
+                    "Service issue follow-up",
+                    "Payment/document follow-up",
+                    "Other",
+                ],
             )
-            if st.form_submit_button("Save customer assignment"):
-                save_customer_assignment(
-                    con, customer_code=acust, assigned_rep=arep, territory=aterr
-                )
-                st.session_state["visit_saved_msg"] = f"Saved territory/rep assignment for {acust}."
-                st.rerun()
 
-    with st.form("field_visit_form", clear_on_submit=True):
-        st.markdown("**Schedule a visit or record a completed visit**")
-        a, b, c, d = st.columns(4)
-        visit_date = a.date_input("Visit date", value=date.today())
-        representative = b.text_input("Sales representative", placeholder="Enter team member name")
-        status = c.selectbox("Visit status", ["Planned", "Completed", "Cancelled", "No-show"])
-        priority = d.selectbox("Visit priority", list(VISIT_PRIORITIES), index=2)
-
-        d1, d2, d3 = st.columns(3)
-        customer_code = d1.selectbox(
-            "Customer",
-            cust.sort_values("customer_name").code.tolist(),
-            format_func=lambda x: f"{x} · {cust.loc[cust.code.eq(x), 'customer_name'].iloc[0]}",
-        )
-        territory = d2.text_input(
-            "Territory / route (optional)",
-            placeholder="Defaults to customer/assigned territory",
-        )
-        purpose = d3.selectbox(
-            "Visit purpose",
-            [
-                "Routine relationship visit",
-                "Reactivation / dormant customer",
-                "Replenishment discussion",
-                "New product/category discussion",
-                "Order follow-up",
-                "Service issue follow-up",
-                "Payment/document follow-up",
-                "Other",
-            ],
-        )
-
-        o1, o2, o3 = st.columns(3)
-        outcome = o1.selectbox("Visit outcome", list(STANDARD_VISIT_OUTCOMES))
-        order_value = o2.number_input(
-            "Manual reported order value (₹)", min_value=0.0, value=0.0, step=500.0
-        )
-        next_followup = o3.date_input("Next follow-up date (optional)", value=None)
-        notes = st.text_area(
-            "Visit notes / requirements / commitments",
-            placeholder="Record only what was actually discussed or observed.",
-        )
-        submitted = st.form_submit_button("Save visit record", type="primary")
-        if submitted:
-            rep = representative.strip()
-            if not rep:
-                st.error("Enter the sales representative name before saving.")
-            elif status == "Completed" and outcome == "Pending":
-                st.error("Select an actual outcome for a completed visit.")
-            elif next_followup and next_followup < visit_date:
-                st.error("Next follow-up date cannot be earlier than the visit date.")
-            else:
-                customer_name = cust.loc[cust.code.eq(customer_code), "customer_name"].iloc[0]
-                eff_terr = (
-                    territory.strip()
-                    or str(asgn_map.get(customer_code, {}).get("territory", "") or "")
-                    or str(loc_map.get(customer_code, "") or "")
-                )
-                insert_field_visit(
-                    con,
-                    visit_date=visit_date.isoformat(),
-                    representative=rep,
-                    customer_code=customer_code,
-                    customer_name=customer_name,
-                    purpose=purpose,
-                    status=status,
-                    outcome=outcome,
-                    order_value=float(order_value),
-                    next_followup=next_followup.isoformat() if next_followup else None,
-                    notes=notes.strip(),
-                    snapshot_key=key,
-                    territory=eff_terr,
-                    priority=priority,
-                )
-                st.session_state["visit_saved_msg"] = "Visit record saved."
-                st.rerun()
+            o1, o2, o3 = st.columns(3)
+            outcome = o1.selectbox("Visit outcome", list(STANDARD_VISIT_OUTCOMES))
+            order_value = o2.number_input(
+                "Manual reported order value (₹)", min_value=0.0, value=0.0, step=500.0
+            )
+            next_followup = o3.date_input("Next follow-up date (optional)", value=None)
+            notes = st.text_area(
+                "Visit notes / requirements / commitments",
+                placeholder="Record only what was actually discussed or observed.",
+            )
+            submitted = st.form_submit_button("Save visit record", type="primary")
+            if submitted:
+                rep = representative.strip()
+                if not rep:
+                    st.error("Enter the sales representative name before saving.")
+                elif status == "Completed" and outcome == "Pending":
+                    st.error("Select an actual outcome for a completed visit.")
+                elif next_followup and next_followup < visit_date:
+                    st.error("Next follow-up date cannot be earlier than the visit date.")
+                else:
+                    try:
+                        customer_name = cust.loc[cust.code.eq(customer_code), "customer_name"].iloc[0]
+                        eff_terr = (
+                            territory.strip()
+                            or str(asgn_map.get(customer_code, {}).get("territory", "") or "")
+                            or str(loc_map.get(customer_code, "") or "")
+                        )
+                        insert_field_visit(
+                            con,
+                            visit_date=visit_date.isoformat(),
+                            representative=rep,
+                            customer_code=customer_code,
+                            customer_name=customer_name,
+                            purpose=purpose,
+                            status=status,
+                            outcome=outcome,
+                            order_value=float(order_value),
+                            next_followup=next_followup.isoformat() if next_followup else None,
+                            notes=notes.strip(),
+                            snapshot_key=key,
+                            territory=eff_terr,
+                            priority=priority,
+                            acting_user_id=user_id,
+                        )
+                        st.session_state["visit_saved_msg"] = "Visit record saved."
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc))
 
     visits = load_field_visits(con)
     followups = load_visit_followups(con)
@@ -188,47 +208,52 @@ def render_field_visits_tab(con, key: str, cust: pd.DataFrame, selected=None) ->
         st.info("No follow-ups scheduled yet.")
     else:
         st.dataframe(followups, width="stretch", alt="Visit follow-ups register")
-        fup_map = followups.set_index("followup_id").to_dict("index")
-        sel_fid = st.selectbox(
-            "Select follow-up to update / close",
-            followups["followup_id"].tolist(),
-            format_func=lambda fid: f"#{fid} · {fup_map[fid]['customer_name']} · due {fup_map[fid]['followup_date']} ({fup_map[fid]['status']})",
-            key="edit_followup_id",
-        )
-        cur_f = fup_map[sel_fid]
-        with st.form("update_followup_form"):
-            fu1, fu2, fu3, fu4 = st.columns(4)
-            f_opts = ["Pending", "In Progress", "Completed", "Cancelled"]
-            f_status = fu1.selectbox(
-                "Follow-up status",
-                f_opts,
-                index=f_opts.index(cur_f["status"]) if cur_f["status"] in f_opts else 0,
+        if can_manage:
+            fup_map = followups.set_index("followup_id").to_dict("index")
+            sel_fid = st.selectbox(
+                "Select follow-up to update / close",
+                followups["followup_id"].tolist(),
+                format_func=lambda fid: f"#{fid} · {fup_map[fid]['customer_name']} · due {fup_map[fid]['followup_date']} ({fup_map[fid]['status']})",
+                key="edit_followup_id",
             )
-            f_prio = fu2.selectbox(
-                "Priority",
-                list(VISIT_PRIORITIES),
-                index=list(VISIT_PRIORITIES).index(cur_f["priority"])
-                if cur_f["priority"] in VISIT_PRIORITIES
-                else 2,
-            )
-            f_rep = fu3.text_input("Assigned person", value=str(cur_f.get("assigned_to", "") or ""))
-            f_dt = fu4.date_input(
-                "Follow-up date",
-                value=pd.to_datetime(cur_f["followup_date"], errors="coerce").date(),
-            )
-            f_notes = st.text_area("Follow-up notes", value=str(cur_f.get("notes", "") or ""))
-            if st.form_submit_button("Update follow-up"):
-                update_visit_followup(
-                    con,
-                    followup_id=int(sel_fid),
-                    status=f_status,
-                    assigned_to=f_rep,
-                    followup_date=f_dt.isoformat(),
-                    priority=f_prio,
-                    notes=f_notes,
+            cur_f = fup_map[sel_fid]
+            with st.form("update_followup_form"):
+                fu1, fu2, fu3, fu4 = st.columns(4)
+                f_opts = ["Pending", "In Progress", "Completed", "Cancelled"]
+                f_status = fu1.selectbox(
+                    "Follow-up status",
+                    f_opts,
+                    index=f_opts.index(cur_f["status"]) if cur_f["status"] in f_opts else 0,
                 )
-                st.session_state["visit_saved_msg"] = f"Follow-up #{sel_fid} updated to {f_status}."
-                st.rerun()
+                f_prio = fu2.selectbox(
+                    "Priority",
+                    list(VISIT_PRIORITIES),
+                    index=list(VISIT_PRIORITIES).index(cur_f["priority"])
+                    if cur_f["priority"] in VISIT_PRIORITIES
+                    else 2,
+                )
+                f_rep = fu3.text_input("Assigned person", value=str(cur_f.get("assigned_to", "") or ""))
+                f_dt = fu4.date_input(
+                    "Follow-up date",
+                    value=pd.to_datetime(cur_f["followup_date"], errors="coerce").date(),
+                )
+                f_notes = st.text_area("Follow-up notes", value=str(cur_f.get("notes", "") or ""))
+                if st.form_submit_button("Update follow-up"):
+                    try:
+                        update_visit_followup(
+                            con,
+                            followup_id=int(sel_fid),
+                            status=f_status,
+                            assigned_to=f_rep,
+                            followup_date=f_dt.isoformat(),
+                            priority=f_prio,
+                            notes=f_notes,
+                            acting_user_id=user_id,
+                        )
+                        st.session_state["visit_saved_msg"] = f"Follow-up #{sel_fid} updated to {f_status}."
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc))
 
     st.markdown("**Visit register**")
     f1, f2, f3 = st.columns(3)
@@ -285,50 +310,55 @@ def render_field_visits_tab(con, key: str, cust: pd.DataFrame, selected=None) ->
         "Download all field visits",
     )
 
-    with st.expander("Update an existing visit's completion status / outcome"):
-        v_map = visits.set_index("visit_id").to_dict("index")
-        sel_vid = st.selectbox(
-            "Select visit ID",
-            visits["visit_id"].tolist(),
-            format_func=lambda vid: f"#{vid} · {v_map[vid]['customer_name']} ({v_map[vid]['status']})",
-            key="edit_visit_id",
-        )
-        cur_v = v_map[sel_vid]
-        with st.form("update_visit_form"):
-            uv1, uv2, uv3 = st.columns(3)
-            st_opts = ["Planned", "Completed", "Cancelled", "No-show"]
-            uv_status = uv1.selectbox(
-                "Visit status",
-                st_opts,
-                index=st_opts.index(cur_v["status"]) if cur_v["status"] in st_opts else 0,
+    if can_manage:
+        with st.expander("Update an existing visit's completion status / outcome"):
+            v_map = visits.set_index("visit_id").to_dict("index")
+            sel_vid = st.selectbox(
+                "Select visit ID",
+                visits["visit_id"].tolist(),
+                format_func=lambda vid: f"#{vid} · {v_map[vid]['customer_name']} ({v_map[vid]['status']})",
+                key="edit_visit_id",
             )
-            out_opts = list(STANDARD_VISIT_OUTCOMES)
-            if cur_v["outcome"] not in out_opts:
-                out_opts.append(cur_v["outcome"])
-            uv_outcome = uv2.selectbox(
-                "Visit outcome", out_opts, index=out_opts.index(cur_v["outcome"])
-            )
-            uv_val = uv3.number_input(
-                "Manual reported order value (₹)",
-                min_value=0.0,
-                value=float(cur_v.get("order_value") or 0.0),
-                step=500.0,
-            )
-            uv_notes = st.text_area("Notes", value=str(cur_v.get("notes", "") or ""))
-            if st.form_submit_button("Update visit"):
-                if uv_status == "Completed" and uv_outcome == "Pending":
-                    st.error("Select an actual outcome for a completed visit.")
-                else:
-                    update_field_visit(
-                        con,
-                        visit_id=int(sel_vid),
-                        status=uv_status,
-                        outcome=uv_outcome,
-                        order_value=float(uv_val),
-                        notes=uv_notes,
-                    )
-                    st.session_state["visit_saved_msg"] = f"Visit #{sel_vid} updated."
-                    st.rerun()
+            cur_v = v_map[sel_vid]
+            with st.form("update_visit_form"):
+                uv1, uv2, uv3 = st.columns(3)
+                st_opts = ["Planned", "Completed", "Cancelled", "No-show"]
+                uv_status = uv1.selectbox(
+                    "Visit status",
+                    st_opts,
+                    index=st_opts.index(cur_v["status"]) if cur_v["status"] in st_opts else 0,
+                )
+                out_opts = list(STANDARD_VISIT_OUTCOMES)
+                if cur_v["outcome"] not in out_opts:
+                    out_opts.append(cur_v["outcome"])
+                uv_outcome = uv2.selectbox(
+                    "Visit outcome", out_opts, index=out_opts.index(cur_v["outcome"])
+                )
+                uv_val = uv3.number_input(
+                    "Manual reported order value (₹)",
+                    min_value=0.0,
+                    value=float(cur_v.get("order_value") or 0.0),
+                    step=500.0,
+                )
+                uv_notes = st.text_area("Notes", value=str(cur_v.get("notes", "") or ""))
+                if st.form_submit_button("Update visit"):
+                    if uv_status == "Completed" and uv_outcome == "Pending":
+                        st.error("Select an actual outcome for a completed visit.")
+                    else:
+                        try:
+                            update_field_visit(
+                                con,
+                                visit_id=int(sel_vid),
+                                status=uv_status,
+                                outcome=uv_outcome,
+                                order_value=float(uv_val),
+                                notes=uv_notes,
+                                acting_user_id=user_id,
+                            )
+                            st.session_state["visit_saved_msg"] = f"Visit #{sel_vid} updated."
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(str(exc))
 
     st.markdown("**Sales representative activity dashboard**")
     conv_res = None

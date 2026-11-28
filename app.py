@@ -24,6 +24,7 @@ from app_modules.visit_territory_view import (
     render_visit_conversion_tab,
 )
 from core.audit_engine import configure_file_logger
+from core.auth import has_permission
 from core.config import load_config
 from core.data_import import analyze_zip
 from core.database import get_app_paths, load_customers, load_monthly, load_snapshots, save_snapshot
@@ -46,27 +47,33 @@ CON = get_db_connection(str(DB_PATH), str(DATA_DIR), str(ARCHIVE_DIR), str(BACKU
 
 st.title("Aaradhya Retail Chemist Intelligence")
 st.caption(
-    "Standalone Marg ERP9 export intelligence + field visit management · Snapshot-preserving · SQLite-backed · App v1.6 · Scoring methodology "
+    "Standalone Marg ERP9 export intelligence + field visit management · Snapshot-preserving · SQLite-backed · App v1.6.1 · Scoring methodology "
     + METHOD_VERSION
 )
 
 current_user, selected_section = resolve_user_and_navigation(CON)
-actor = current_user["username"] if current_user else "operator"
+user_id = int(current_user["user_id"])
+actor = str(current_user["username"])
 
-render_sidebar_snapshot_upload(CON, ARCHIVE_DIR)
+render_sidebar_snapshot_upload(CON, ARCHIVE_DIR, current_user)
 
 snaps = load_snapshots(CON)
 if snaps.empty and SEED_ZIP.exists():
-    with st.spinner("First-run setup: importing the supplied initial Marg export…"):
-        try:
-            raw = SEED_ZIP.read_bytes()
-            res = analyze_zip(raw, SEED_ZIP.name)
-            save_snapshot(CON, ARCHIVE_DIR, res, SEED_ZIP.name, raw)
-            snaps = load_snapshots(CON)
-            LOGGER.info("Imported initial seed snapshot %s", SEED_ZIP.name)
-        except Exception as e:
-            LOGGER.exception("Initial seed import failed: %s", e)
-            st.error(f"Initial seed import failed: {e}")
+    if has_permission(current_user.get("role"), "upload_snapshot"):
+        with st.spinner("First-run setup: importing the supplied initial Marg export…"):
+            try:
+                raw = SEED_ZIP.read_bytes()
+                res = analyze_zip(raw, SEED_ZIP.name)
+                save_snapshot(CON, ARCHIVE_DIR, res, SEED_ZIP.name, raw, acting_user_id=user_id)
+                snaps = load_snapshots(CON)
+                LOGGER.info("Imported initial seed snapshot %s", SEED_ZIP.name)
+            except Exception as e:
+                LOGGER.exception("Initial seed import failed: %s", e)
+                st.error(f"Initial seed import failed: {e}")
+    else:
+        st.info(
+            "Initial Marg snapshot has not been imported yet. Sign in with snapshot import permissions to seed Snapshot 01."
+        )
 
 if selected_section == "Settings & Administration":
     render_settings_admin_section(
@@ -74,7 +81,7 @@ if selected_section == "Settings & Administration":
         CFG,
         config_path=APP_DIR / "config.yaml",
         log_dir=LOG_DIR,
-        actor=actor,
+        current_user=current_user,
     )
     st.stop()
 
@@ -113,21 +120,23 @@ elif selected_section == "Customer Intelligence":
 elif selected_section == "Product Intelligence":
     sub = st.tabs(["Product analysis & matrix", "Historical customer preferences"])
     with sub[0]:
-        render_product_intelligence_tab(CON, ARCHIVE_DIR, selected, key, cust, CFG)
+        render_product_intelligence_tab(
+            CON, ARCHIVE_DIR, selected, key, cust, CFG, current_user=current_user
+        )
     with sub[1]:
         render_product_preferences_tab(CON, key, cust)
 
 elif selected_section == "Sales Team & Territory":
     sub = st.tabs(["Visit planner & activity", "Visit-to-sales conversion", "Customer & territory coverage"])
     with sub[0]:
-        render_field_visits_tab(CON, key, cust, selected=selected)
+        render_field_visits_tab(CON, key, cust, selected=selected, current_user=current_user)
     with sub[1]:
         render_visit_conversion_tab(CON, ARCHIVE_DIR, selected, key, cust=cust)
     with sub[2]:
         render_customer_coverage_tab(CON, cust)
 
 elif selected_section == "Action Centre":
-    render_action_centre_tab(CON, key, cust, CFG)
+    render_action_centre_tab(CON, key, cust, CFG, current_user=current_user)
 
 elif selected_section == "Reports & Alerts":
     render_reports_and_alerts_section(
@@ -142,6 +151,7 @@ elif selected_section == "Data & Audit Centre":
         db_path=DB_PATH,
         archive_dir=ARCHIVE_DIR,
         backup_dir=BACKUP_DIR,
+        current_user=current_user,
     )
 
 st.divider()

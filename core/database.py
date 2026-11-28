@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from core.auth import require_permission
 from core.data_import import analyze_zip
 from core.marg_parser import METHOD_VERSION
 from core.migrations import run_migrations
@@ -115,8 +116,11 @@ def save_snapshot(
     result: dict,
     filename: str,
     raw_bytes: bytes,
+    *,
+    acting_user_id: int | None = None,
 ) -> tuple[bool, str]:
-    """Persist an analysed snapshot transactionally and archive the immutable source ZIP."""
+    """Persist an analysed snapshot transactionally (requires upload_snapshot permission)."""
+    acting_user = require_permission(con, acting_user_id, "upload_snapshot")
     key = result["sha256"][:16]
     if con.execute("SELECT 1 FROM snapshots WHERE sha256=?", (result["sha256"],)).fetchone():
         log_import_attempt(
@@ -231,7 +235,7 @@ def save_snapshot(
                VALUES (?, ?, ?, ?, ?, ?)""",
             (
                 uploaded,
-                "system",
+                acting_user["username"],
                 "snapshot_imported",
                 "snapshot",
                 key,
@@ -248,12 +252,18 @@ def save_snapshot(
 
 
 def delete_snapshot(
-    con: sqlite3.Connection, archive_dir: Path, snapshot_key: str, *, delete_archive_zip: bool = False
+    con: sqlite3.Connection,
+    archive_dir: Path,
+    snapshot_key: str,
+    *,
+    delete_archive_zip: bool = False,
+    acting_user_id: int | None = None,
 ) -> tuple[bool, str]:
     """
     Delete a snapshot and its snapshot-scoped derived records inside one transaction.
-    Preserves field_visits (clearing snapshot_key reference) and logs deletion to audit_log.
+    Requires delete_snapshot permission. Preserves field_visits and logs deletion to audit_log.
     """
+    acting_user = require_permission(con, acting_user_id, "delete_snapshot")
     row = con.execute(
         "SELECT source_file, sha256 FROM snapshots WHERE snapshot_key=?", (snapshot_key,)
     ).fetchone()
@@ -282,7 +292,7 @@ def delete_snapshot(
                VALUES (?, ?, ?, ?, ?, ?)""",
             (
                 datetime.now().isoformat(timespec="seconds"),
-                "operator",
+                acting_user["username"],
                 "snapshot_deleted",
                 "snapshot",
                 snapshot_key,
@@ -403,8 +413,10 @@ def save_product_master_mapping(
     product_form: str = "",
     strength: str = "",
     pack_size: str = "",
+    acting_user_id: int | None = None,
 ) -> None:
-    """Persist approved manual product master metadata and log the update."""
+    """Persist approved manual product master metadata (requires manage_field_visits permission)."""
+    acting_user = require_permission(con, acting_user_id, "manage_field_visits")
     now = datetime.now().isoformat(timespec="seconds")
     con.execute(
         """INSERT INTO product_catalog_overrides
@@ -452,7 +464,7 @@ def save_product_master_mapping(
            VALUES (?, ?, ?, ?, ?, ?)""",
         (
             now,
-            "operator",
+            acting_user["username"],
             "product_master_updated",
             "product",
             product_code,
@@ -550,8 +562,10 @@ def insert_field_visit(
     snapshot_key: str,
     territory: str = "",
     priority: str = "Medium",
+    acting_user_id: int | None = None,
 ) -> int:
-    """Insert a manual field visit record and create a linked visit_followups row if needed."""
+    """Insert a manual field visit record (requires manage_field_visits permission)."""
+    require_permission(con, acting_user_id, "manage_field_visits")
     now = datetime.now().isoformat(timespec="seconds")
     cur = con.execute(
         """INSERT INTO field_visits
@@ -608,8 +622,10 @@ def update_field_visit(
     outcome: str,
     order_value: float,
     notes: str,
+    acting_user_id: int | None = None,
 ) -> None:
     """Update status, outcome, order value, and notes on an existing field visit."""
+    require_permission(con, acting_user_id, "manage_field_visits")
     con.execute(
         """UPDATE field_visits
            SET status=?, outcome=?, order_value=?, notes=?
@@ -636,8 +652,10 @@ def update_visit_followup(
     priority: str,
     notes: str,
     closure_date: str | None = None,
+    acting_user_id: int | None = None,
 ) -> None:
-    """Update a visit follow-up record and sync closure metadata back to field_visits."""
+    """Update a visit follow-up record (requires manage_field_visits permission)."""
+    require_permission(con, acting_user_id, "manage_field_visits")
     now = datetime.now().isoformat(timespec="seconds")
     closed_val = (
         closure_date or now[:10] if status in ("Completed", "Cancelled") else None
@@ -674,9 +692,15 @@ def update_visit_followup(
 
 
 def save_customer_assignment(
-    con: sqlite3.Connection, *, customer_code: str, assigned_rep: str, territory: str
+    con: sqlite3.Connection,
+    *,
+    customer_code: str,
+    assigned_rep: str,
+    territory: str,
+    acting_user_id: int | None = None,
 ) -> None:
     """Assign a customer to a sales representative and territory."""
+    require_permission(con, acting_user_id, "manage_field_visits")
     now = datetime.now().isoformat(timespec="seconds")
     con.execute(
         """INSERT INTO customer_assignments(customer_code, assigned_rep, territory, updated_at)

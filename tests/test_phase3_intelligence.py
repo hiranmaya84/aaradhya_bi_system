@@ -10,6 +10,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from core.auth import create_first_admin
 from core.config import load_config
 from core.data_import import analyze_zip
 from core.database import init_db, load_product_master, save_product_master_mapping, save_snapshot
@@ -142,9 +143,16 @@ def test_product_intelligence_matrix_and_approved_master_mapping(tmp_path: Path)
     backup_dir = tmp_path / "backups"
     con = init_db(data_dir / "test.sqlite", data_dir, archive_dir, backup_dir)
     try:
+        uid = create_first_admin(
+            con,
+            username="admin1",
+            display_name="Admin One",
+            password="AdminPass#2026",
+            password_confirmation="AdminPass#2026",
+        )
         raw = SEED_ZIP.read_bytes()
         res = analyze_zip(raw, SEED_ZIP.name)
-        ok, key = save_snapshot(con, archive_dir, res, SEED_ZIP.name, raw)
+        ok, key = save_snapshot(con, archive_dir, res, SEED_ZIP.name, raw, acting_user_id=uid)
         assert ok
 
         prods = load_product_master(con, key)
@@ -161,6 +169,7 @@ def test_product_intelligence_matrix_and_approved_master_mapping(tmp_path: Path)
             product_form="Tablet",
             strength="500mg",
             pack_size="10x10",
+            acting_user_id=uid,
         )
         prods_after = load_product_master(con, key)
         updated = prods_after[prods_after["code"] == sample_code].iloc[0]
@@ -202,6 +211,11 @@ def test_apptest_phase3_all_tabs_render_cleanly(tmp_path: Path, monkeypatch: pyt
 
     try:
         at = AppTest.from_file(str(APP_PATH), default_timeout=45).run()
+        at.text_input[0].set_value("admin1")
+        at.text_input[1].set_value("Admin One")
+        at.text_input[2].set_value("AdminPass#2026")
+        at.text_input[3].set_value("AdminPass#2026")
+        at.form_submit_button[0].click().run()
         assert not at.exception, f"Phase 3 load raised: {[e.value for e in at.exception]}"
         assert not at.error, f"Phase 3 load error: {[e.value for e in at.error]}"
 

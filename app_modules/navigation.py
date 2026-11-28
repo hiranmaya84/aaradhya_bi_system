@@ -1,49 +1,104 @@
-"""9-section main navigation and optional role-based authentication gate."""
+"""9-section main navigation and mandatory authentication gate."""
 
 from __future__ import annotations
 
 import streamlit as st
 
 from core.auth import (
-    NAV_SECTIONS,
+    MAX_PASSWORD_LENGTH,
+    MIN_PASSWORD_LENGTH,
     authenticate_user,
+    count_active_admins,
+    count_users,
+    create_first_admin,
     get_allowed_sections,
-    is_rbac_enabled,
+    get_user_by_id,
+    validate_session_user,
 )
 
 
-def resolve_user_and_navigation(con) -> tuple[dict | None, str]:
-    """
-    Enforce optional RBAC login when enabled and render sidebar 9-section navigation.
-    Returns (current_user_dict_or_None, selected_section_name).
-    """
-    rbac_on = is_rbac_enabled(con)
-    current_user = st.session_state.get("current_user")
+def render_first_admin_setup(con) -> None:
+    """Render first-run initial Administrator account creation screen and halt."""
+    st.subheader("Initial Administrator Setup Required")
+    st.caption(
+        "Authentication is mandatory for every Aaradhya BI session. "
+        "Create the initial Administrator account to unlock setup and data import."
+    )
+    with st.form("first_admin_setup_form"):
+        username = st.text_input("Administrator username")
+        display_name = st.text_input("Display name")
+        password = st.text_input(
+            f"Password ({MIN_PASSWORD_LENGTH}-{MAX_PASSWORD_LENGTH} characters)",
+            type="password",
+        )
+        password_confirmation = st.text_input("Confirm password", type="password")
+        if st.form_submit_button("Create Administrator account", type="primary"):
+            try:
+                user_id = create_first_admin(
+                    con,
+                    username=username,
+                    display_name=display_name,
+                    password=password,
+                    password_confirmation=password_confirmation,
+                )
+                user = get_user_by_id(con, user_id)
+                st.session_state["current_user"] = user
+                st.rerun()
+            except Exception as exc:
+                st.error(str(exc))
+    st.stop()
 
-    if rbac_on and current_user is None:
-        st.subheader("Sign in required")
-        st.caption("Role-based access is enabled for this Aaradhya BI installation.")
-        with st.form("rbac_login_form"):
-            uname = st.text_input("Username")
-            pw = st.text_input("Password", type="password")
-            if st.form_submit_button("Sign in", type="primary"):
-                user = authenticate_user(con, uname, pw)
-                if user is None:
-                    st.error("Invalid username or password, or account inactive.")
-                else:
-                    st.session_state["current_user"] = user
-                    st.rerun()
-        st.stop()
 
-    role = current_user["role"] if current_user else None
-    allowed = list(get_allowed_sections(role))
+def render_login_screen(con) -> None:
+    """Render mandatory login form (and local-machine admin recovery guidance if locked out)."""
+    st.subheader("Sign in required")
+    st.caption("Authentication is required for every Aaradhya BI session.")
+    if count_active_admins(con) == 0:
+        st.warning(
+            "No active Administrator account is currently enabled. "
+            "Run `python scripts/recover_admin.py` on the local host machine to recover Administrator access."
+        )
+    with st.form("rbac_login_form"):
+        uname = st.text_input("Username")
+        pw = st.text_input("Password", type="password")
+        if st.form_submit_button("Sign in", type="primary"):
+            user = authenticate_user(con, uname, pw)
+            if user is None:
+                st.error("Invalid username or password, or account inactive.")
+            else:
+                st.session_state["current_user"] = user
+                st.rerun()
+    st.stop()
+
+
+def render_first_admin_setup_or_login(con) -> None:
+    """Render initial Administrator setup when zero users exist, otherwise login screen."""
+    if count_users(con) == 0:
+        render_first_admin_setup(con)
+    else:
+        render_login_screen(con)
+
+
+def resolve_user_and_navigation(con) -> tuple[dict, str]:
+    """
+    Revalidate current session user against SQLite, enforce mandatory login/setup,
+    and render sidebar 9-section navigation filtered by role.
+    Returns (authenticated_user_dict, selected_section_name).
+    """
+    valid_user = validate_session_user(con, st.session_state.get("current_user"))
+    if valid_user is None:
+        st.session_state.pop("current_user", None)
+        render_first_admin_setup_or_login(con)
+        raise RuntimeError("Authentication gate halted unexpectedly.")
+
+    st.session_state["current_user"] = valid_user
+    allowed = list(get_allowed_sections(valid_user["role"]))
 
     with st.sidebar:
-        if rbac_on and current_user is not None:
-            st.info(f"Signed in: **{current_user['display_name']}** ({current_user['role']})")
-            if st.button("Sign out"):
-                st.session_state.pop("current_user", None)
-                st.rerun()
+        st.info(f"Signed in: **{valid_user['display_name']}** ({valid_user['role']})")
+        if st.button("Sign out"):
+            st.session_state.pop("current_user", None)
+            st.rerun()
         st.header("Navigation")
         selected_section = st.radio(
             "Go to module",
@@ -51,4 +106,4 @@ def resolve_user_and_navigation(con) -> tuple[dict | None, str]:
             index=0,
             key="main_nav_section",
         )
-    return current_user, selected_section
+    return valid_user, selected_section

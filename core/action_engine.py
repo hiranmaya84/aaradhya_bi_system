@@ -8,6 +8,8 @@ from datetime import date, datetime, timedelta
 
 import pandas as pd
 
+from core.auth import require_permission
+
 ACTION_STATUSES = ("Open", "Assigned", "In Progress", "Completed", "Dismissed")
 ACTIVE_ACTION_STATUSES = ("Open", "Assigned", "In Progress")
 ACTION_PRIORITIES = ("Critical", "High", "Medium", "Normal")
@@ -206,12 +208,15 @@ def sync_actions_for_snapshot(
     *,
     include_normal: bool = False,
     today: date | None = None,
+    acting_user_id: int | None = None,
 ) -> dict[str, int]:
     """
     Insert deduplicated business actions for snapshot_key.
+    Requires manage_field_visits permission.
     Skips any dedup_key that currently has an Open/Assigned/In Progress row OR was
     Completed/Dismissed within the configured dedup_cooldown_days window.
     """
+    acting_user = require_permission(con, acting_user_id, "manage_field_visits")
     candidates = generate_candidate_actions(
         cust, visits, cfg, include_normal=include_normal, today=today
     )
@@ -275,8 +280,8 @@ def sync_actions_for_snapshot(
     if created:
         con.execute(
             """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
-               VALUES (?, 'system', 'actions_synced', 'snapshot', ?, ?)""",
-            (now, snapshot_key, json.dumps({"created": created, "skipped": skipped})),
+               VALUES (?, ?, 'actions_synced', 'snapshot', ?, ?)""",
+            (now, acting_user["username"], snapshot_key, json.dumps({"created": created, "skipped": skipped})),
         )
     con.commit()
     return {"created": created, "skipped_duplicates": skipped}
@@ -317,9 +322,12 @@ def update_action(
     outcome: str = "",
     dismiss_reason: str = "",
     notes: str = "",
-    actor: str = "operator",
+    actor: str | None = None,
+    acting_user_id: int | None = None,
 ) -> None:
-    """Update an action's status, assignment, due date, and outcome with validation & history."""
+    """Update an action's status, assignment, due date, and outcome (requires manage_field_visits)."""
+    acting_user = require_permission(con, acting_user_id, "manage_field_visits")
+    eff_actor = actor or acting_user["username"]
     if new_status not in ACTION_STATUSES:
         raise ValueError(f"Unsupported action status: {new_status}")
 
@@ -367,7 +375,7 @@ def update_action(
         (
             int(action_id),
             now,
-            actor,
+            eff_actor,
             old_status,
             new_status,
             assignee,
@@ -379,7 +387,7 @@ def update_action(
            VALUES (?, ?, 'action_updated', 'action', ?, ?)""",
         (
             now,
-            actor,
+            eff_actor,
             str(action_id),
             json.dumps({"old_status": old_status, "new_status": new_status, "assigned_to": assignee}),
         ),
@@ -453,8 +461,10 @@ def create_opportunity(
     followup_date: str | None,
     status: str = "Identified",
     notes: str = "",
+    acting_user_id: int | None = None,
 ) -> int:
-    """Create a customer opportunity register record."""
+    """Create a customer opportunity register record (requires manage_field_visits)."""
+    acting_user = require_permission(con, acting_user_id, "manage_field_visits")
     if not proposed_action.strip():
         raise ValueError("Proposed action is required for an opportunity.")
     if status not in OPPORTUNITY_STATUSES:
@@ -487,8 +497,8 @@ def create_opportunity(
     opp_id = int(cur.lastrowid)
     con.execute(
         """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
-           VALUES (?, 'operator', 'opportunity_created', 'opportunity', ?, ?)""",
-        (now, str(opp_id), json.dumps({"customer_code": customer_code, "type": opportunity_type})),
+           VALUES (?, ?, 'opportunity_created', 'opportunity', ?, ?)""",
+        (now, acting_user["username"], str(opp_id), json.dumps({"customer_code": customer_code, "type": opportunity_type})),
     )
     con.commit()
     return opp_id
@@ -503,8 +513,10 @@ def update_opportunity(
     followup_date: str | None,
     outcome: str,
     notes: str,
+    acting_user_id: int | None = None,
 ) -> None:
     """Update an opportunity's status, assignment, follow-up date, and outcome."""
+    require_permission(con, acting_user_id, "manage_field_visits")
     if status not in OPPORTUNITY_STATUSES:
         raise ValueError(f"Invalid opportunity status: {status}")
     existing = con.execute(

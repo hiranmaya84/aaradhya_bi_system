@@ -12,6 +12,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from core.auth import create_first_admin
 from core.data_import import analyze_zip
 from core.database import (
     init_db,
@@ -45,9 +46,20 @@ def test_visit_assignments_followups_and_closure(tmp_path: Path):
     con = init_db(data_dir / "test.sqlite", data_dir, archive_dir, backup_dir)
     try:
         assert get_schema_version(con) == CURRENT_SCHEMA_VERSION
+        uid = create_first_admin(
+            con,
+            username="admin1",
+            display_name="Admin One",
+            password="AdminPass#2026",
+            password_confirmation="AdminPass#2026",
+        )
 
         save_customer_assignment(
-            con, customer_code="C1", assigned_rep="Ramesh", territory="Padampur · Main Road"
+            con,
+            customer_code="C1",
+            assigned_rep="Ramesh",
+            territory="Padampur · Main Road",
+            acting_user_id=uid,
         )
         asgn = load_customer_assignments(con)
         assert len(asgn) == 1
@@ -68,6 +80,7 @@ def test_visit_assignments_followups_and_closure(tmp_path: Path):
             snapshot_key="snap1",
             territory="Padampur · Main Road",
             priority="High",
+            acting_user_id=uid,
         )
         assert vid > 0
 
@@ -83,6 +96,7 @@ def test_visit_assignments_followups_and_closure(tmp_path: Path):
             outcome="Order received",
             order_value=3500.0,
             notes="Order booked during visit",
+            acting_user_id=uid,
         )
         update_visit_followup(
             con,
@@ -93,6 +107,7 @@ def test_visit_assignments_followups_and_closure(tmp_path: Path):
             priority="High",
             notes="Follow-up closed",
             closure_date="2026-10-08",
+            acting_user_id=uid,
         )
         v_row = load_field_visits(con).iloc[0]
         assert v_row["status"] == "Completed"
@@ -203,9 +218,16 @@ def test_apptest_phase5_visits_followups_and_conversion(
 
     try:
         con = init_db(db_path, data_dir, archive_dir, backup_dir)
+        uid = create_first_admin(
+            con,
+            username="admin1",
+            display_name="Admin One",
+            password="AdminPass#2026",
+            password_confirmation="AdminPass#2026",
+        )
         raw = SEED_ZIP.read_bytes()
         res = analyze_zip(raw, SEED_ZIP.name)
-        ok, key = save_snapshot(con, archive_dir, res, SEED_ZIP.name, raw)
+        ok, key = save_snapshot(con, archive_dir, res, SEED_ZIP.name, raw, acting_user_id=uid)
         assert ok
         inv = load_invoices(con, key)
         c_code = str(inv.iloc[0]["customer_code"])
@@ -225,10 +247,14 @@ def test_apptest_phase5_visits_followups_and_conversion(
             snapshot_key=key,
             territory="Padampur",
             priority="High",
+            acting_user_id=uid,
         )
         con.close()
 
         at = AppTest.from_file(str(APP_PATH), default_timeout=45).run()
+        at.text_input[0].set_value("admin1")
+        at.text_input[1].set_value("AdminPass#2026")
+        at.form_submit_button[0].click().run()
         at.radio(key="main_nav_section").set_value("Sales Team & Territory").run()
         assert not at.exception, f"Phase 5 UI raised: {[e.value for e in at.exception]}"
         assert not at.error, f"Phase 5 UI error: {[e.value for e in at.error]}"
