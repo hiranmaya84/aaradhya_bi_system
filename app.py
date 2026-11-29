@@ -56,11 +56,11 @@ CON = get_db_connection(str(DB_PATH), str(DATA_DIR), str(ARCHIVE_DIR), str(BACKU
 
 st.title("Aaradhya Retail Chemist Intelligence")
 st.caption(
-    "Standalone Marg ERP9 export intelligence + field visit management · Snapshot-preserving · SQLite-backed · App v1.8.0 · Scoring methodology "
+    "Standalone Marg ERP9 export intelligence + field visit management · Snapshot-preserving · SQLite-backed · App v1.8.1 · Scoring methodology "
     + METHOD_VERSION
 )
 
-current_user, selected_section = resolve_user_and_navigation(CON)
+current_user, selected_section = resolve_user_and_navigation(CON, db_path=DB_PATH)
 user_id = int(current_user["user_id"])
 actor = str(current_user["username"])
 

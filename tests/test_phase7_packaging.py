@@ -135,35 +135,35 @@ def test_full_v15_upgrade_through_schema_v6(tmp_path: Path):
 def test_release_zip_contents_and_fresh_install_apptest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """Build v1.8.0 release ZIP, verify manifest/exclusions, extract fresh install, and run AppTest."""
-    zip_path = build_release_zip(PROJECT_ROOT, tmp_path / "aaradhya_bi_system_v1.8.0.zip")
+    """Build v1.8.1 release ZIP, verify manifest/exclusions, extract fresh install, and run AppTest."""
+    zip_path = build_release_zip(PROJECT_ROOT, tmp_path / "aaradhya_bi_system_v1.8.1.zip")
     assert zip_path.exists()
 
     with zipfile.ZipFile(zip_path) as zf:
         names = set(zf.namelist())
-        assert "aaradhya_bi_system_v1.8.0/app.py" in names
-        assert "aaradhya_bi_system_v1.8.0/README.md" in names
-        assert "aaradhya_bi_system_v1.8.0/CHANGELOG.md" in names
-        assert "aaradhya_bi_system_v1.8.0/docs/DATABASE_SCHEMA.md" in names
-        assert "aaradhya_bi_system_v1.8.0/config.yaml" in names
-        assert "aaradhya_bi_system_v1.8.0/requirements.txt" in names
-        assert "aaradhya_bi_system_v1.8.0/run_windows.bat" in names
-        assert "aaradhya_bi_system_v1.8.0/run_mac_linux.sh" in names
-        assert "aaradhya_bi_system_v1.8.0/scripts/recover_admin.py" in names
-        assert "aaradhya_bi_system_v1.8.0/seed/MARG-EXPORT021126.zip" in names
+        assert "aaradhya_bi_system_v1.8.1/app.py" in names
+        assert "aaradhya_bi_system_v1.8.1/README.md" in names
+        assert "aaradhya_bi_system_v1.8.1/CHANGELOG.md" in names
+        assert "aaradhya_bi_system_v1.8.1/docs/DATABASE_SCHEMA.md" in names
+        assert "aaradhya_bi_system_v1.8.1/config.yaml" in names
+        assert "aaradhya_bi_system_v1.8.1/requirements.txt" in names
+        assert "aaradhya_bi_system_v1.8.1/run_windows.bat" in names
+        assert "aaradhya_bi_system_v1.8.1/run_mac_linux.sh" in names
+        assert "aaradhya_bi_system_v1.8.1/scripts/recover_admin.py" in names
+        assert "aaradhya_bi_system_v1.8.1/seed/MARG-EXPORT021126.zip" in names
 
         # Ensure no runtime SQLite, backups, logs, or pycache leaked into distribution
         assert not any(n.endswith(".sqlite") or "__pycache__" in n or n.endswith(".pyc") for n in names)
         assert not any("/backups/pre_migration_" in n for n in names)
 
         # Verify seed ZIP integrity matches workspace seed ZIP
-        packaged_seed = zf.read("aaradhya_bi_system_v1.8.0/seed/MARG-EXPORT021126.zip")
+        packaged_seed = zf.read("aaradhya_bi_system_v1.8.1/seed/MARG-EXPORT021126.zip")
         assert hashlib.sha256(packaged_seed).hexdigest() == hashlib.sha256(SEED_ZIP.read_bytes()).hexdigest()
 
         extract_root = tmp_path / "fresh_install"
         zf.extractall(extract_root)
 
-    fresh_dir = extract_root / "aaradhya_bi_system_v1.8.0"
+    fresh_dir = extract_root / "aaradhya_bi_system_v1.8.1"
     monkeypatch.setenv("AARADHYA_DATA_DIR", str(fresh_dir / "data"))
     monkeypatch.setenv("AARADHYA_ARCHIVE_DIR", str(fresh_dir / "snapshots"))
     monkeypatch.setenv("AARADHYA_BACKUP_DIR", str(fresh_dir / "backups"))

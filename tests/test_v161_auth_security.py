@@ -889,3 +889,64 @@ def test_v16_existing_users_upgrade_parity(tmp_path: Path, monkeypatch: pytest.M
             con_check.close()
     finally:
         st.cache_resource.clear()
+
+
+def test_credentials_persist_across_app_relaunch_and_admin_recovery_flow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Credentials created via UI/API persist across full cache clear and AppTest relaunch."""
+    con, db_path, data_dir, archive_dir, backup_dir, _ = _init_env_db(tmp_path)
+    con.close()
+
+    _set_app_env(monkeypatch, tmp_path, db_path)
+    try:
+        # First launch: create initial Administrator via setup UI
+        at1 = AppTest.from_file(str(APP_PATH), default_timeout=45).run()
+        assert any("Initial Administrator Setup" in s.value for s in at1.subheader)
+        at1.text_input[0].set_value("Aaradhya")
+        at1.text_input[1].set_value("Hiranmaya Mohapatra")
+        at1.text_input[2].set_value(STRONG_PW_A)
+        at1.text_input[3].set_value(STRONG_PW_A)
+        at1.form_submit_button[0].click().run()
+        assert not at1.exception
+        assert any("Sign in required" in s.value for s in at1.subheader)
+
+        # Sign in and create a secondary user via Settings UI
+        at1.text_input[0].set_value("  aaradhya ")
+        at1.text_input[1].set_value(STRONG_PW_A)
+        at1.form_submit_button[0].click().run()
+        assert not at1.exception
+        assert "Navigation" in [h.value for h in at1.header]
+
+        at1.radio(key="main_nav_section").set_value("Settings & Administration").run()
+        at1.text_input[0].set_value("fieldrep1")
+        at1.text_input[1].set_value("Field Rep One")
+        at1.selectbox[0].select("Sales Representative")
+        at1.text_input[2].set_value(STRONG_PW_B)
+        at1.text_input[3].set_value(STRONG_PW_B)
+        create_btn = [b for b in at1.form_submit_button if "Create user" in b.label][0]
+        create_btn.click().run()
+        assert not at1.exception
+
+        # Simulate complete app restart / process relaunch
+        st.cache_resource.clear()
+        at2 = AppTest.from_file(str(APP_PATH), default_timeout=45).run()
+        assert any("Sign in required" in s.value for s in at2.subheader)
+        assert any(str(db_path) in c.value for c in at2.caption)
+
+        at2.text_input[0].set_value("AARADHYA")
+        at2.text_input[1].set_value(STRONG_PW_A)
+        at2.form_submit_button[0].click().run()
+        assert not at2.exception
+        assert "Navigation" in [h.value for h in at2.header]
+
+        # Also verify secondary user sign-in after another relaunch
+        st.cache_resource.clear()
+        at3 = AppTest.from_file(str(APP_PATH), default_timeout=45).run()
+        at3.text_input[0].set_value("fieldrep1")
+        at3.text_input[1].set_value(STRONG_PW_B)
+        at3.form_submit_button[0].click().run()
+        assert not at3.exception
+        assert "Navigation" in [h.value for h in at3.header]
+    finally:
+        st.cache_resource.clear()

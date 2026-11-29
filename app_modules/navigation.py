@@ -17,13 +17,15 @@ from core.auth import (
 )
 
 
-def render_first_admin_setup(con) -> None:
+def render_first_admin_setup(con, *, db_path: object | None = None) -> None:
     """Render first-run initial Administrator account creation screen and halt."""
     st.subheader("Initial Administrator Setup Required")
     st.caption(
         "Authentication is mandatory for every Aaradhya BI session. "
         "Create the initial Administrator account to unlock setup and data import."
     )
+    if db_path is not None:
+        st.caption(f"Active database: `{db_path}`")
     with st.form("first_admin_setup_form"):
         username = st.text_input("Administrator username")
         display_name = st.text_input("Display name")
@@ -51,7 +53,7 @@ def render_first_admin_setup(con) -> None:
     st.stop()
 
 
-def render_login_screen(con) -> None:
+def render_login_screen(con, *, db_path: object | None = None) -> None:
     """Render mandatory login form (and local-machine admin recovery guidance if locked out)."""
     st.subheader("Sign in required")
     st.caption("Authentication is required for every Aaradhya BI session.")
@@ -60,7 +62,7 @@ def render_login_screen(con) -> None:
     if count_active_admins(con) == 0:
         st.warning(
             "No active Administrator account is currently enabled. "
-            "Run `python scripts/recover_admin.py` on the local host machine to recover Administrator access."
+            "Run `python scripts/recover_admin.py --username <your-username>` on the local host machine to recover Administrator access."
         )
     with st.form("rbac_login_form"):
         uname = st.text_input("Username")
@@ -72,18 +74,29 @@ def render_login_screen(con) -> None:
             else:
                 st.session_state["current_user"] = user
                 st.rerun()
+    if db_path is not None:
+        st.caption(f"Active database: `{db_path}`")
+    with st.expander("Trouble signing in or upgrading from an older folder?"):
+        st.markdown(
+            "- Sign in with your **Username** (case-insensitive), not your Display Name.\n"
+            "- Each release/working directory stores its own `data/aaradhya_intelligence.sqlite` and `snapshots/` folder. "
+            "If you created credentials in another folder (such as `dist/...`), copy that folder's `data/` and `snapshots/` "
+            "or restore its full backup ZIP after signing in.\n"
+            "- On the host machine, you can reset or restore an Administrator account anytime via:\n"
+            "  `python scripts/recover_admin.py --username <your-username>`"
+        )
     st.stop()
 
 
-def render_first_admin_setup_or_login(con) -> None:
+def render_first_admin_setup_or_login(con, *, db_path: object | None = None) -> None:
     """Render initial Administrator setup when zero users exist, otherwise login screen."""
     if count_users(con) == 0:
-        render_first_admin_setup(con)
+        render_first_admin_setup(con, db_path=db_path)
     else:
-        render_login_screen(con)
+        render_login_screen(con, db_path=db_path)
 
 
-def resolve_user_and_navigation(con) -> tuple[dict, str]:
+def resolve_user_and_navigation(con, *, db_path: object | None = None) -> tuple[dict, str]:
     """
     Revalidate current session user against SQLite, enforce mandatory login/setup,
     and render sidebar 9-section navigation filtered by role.
@@ -92,14 +105,17 @@ def resolve_user_and_navigation(con) -> tuple[dict, str]:
     valid_user = validate_session_user(con, st.session_state.get("current_user"))
     if valid_user is None:
         st.session_state.pop("current_user", None)
-        render_first_admin_setup_or_login(con)
+        render_first_admin_setup_or_login(con, db_path=db_path)
         raise RuntimeError("Authentication gate halted unexpectedly.")
 
     st.session_state["current_user"] = valid_user
     allowed = list(get_allowed_sections(valid_user["role"]))
 
     with st.sidebar:
-        st.info(f"Signed in: **{valid_user['display_name']}** ({valid_user['role']})")
+        st.info(
+            f"Signed in: **{valid_user['display_name']}** "
+            f"(`{valid_user['username']}` · {valid_user['role']})"
+        )
         if st.button("Sign out"):
             st.session_state.pop("current_user", None)
             st.rerun()

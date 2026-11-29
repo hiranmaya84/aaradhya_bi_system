@@ -2,6 +2,12 @@
 
 All notable changes to **Aaradhya Continuous BI System** are documented in this file.
 
+## [1.8.1] - 2026-11-29
+
+### Login Diagnostics, Recovery Guidance & Relaunch Persistence Coverage
+- **Login & Setup Diagnostics (`app_modules/navigation.py`, `app.py`):** Display the active SQLite `db_path` on the initial setup and sign-in screens, show both `display_name` and `username` in the signed-in sidebar banner, clarify Username vs. Display Name and per-folder `data/` isolation in a sign-in help expander, and include the required `--username <your-username>` argument in the Administrator recovery command hint.
+- **Relaunch Regression Test (`tests/test_v161_auth_security.py`):** Added `test_credentials_persist_across_app_relaunch_and_admin_recovery_flow` verifying initial Administrator creation, secondary user creation, cache clear, and relaunch login via `AppTest`.
+
 ## [1.8.0] - 2026-11-29
 
 ### Phase 6 Verified Financial Risk Scoring, Interactive Allocations, Commitments & EOD Exception Resolution
