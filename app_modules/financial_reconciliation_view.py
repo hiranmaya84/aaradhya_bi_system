@@ -1,4 +1,4 @@
-"""Section 9 Financial & Accounting Reconciliation Dashboard UI."""
+"""Section 9 & Phase 6 Financial Reconciliation, Allocations, Commitments & Verified Risk Dashboard UI."""
 
 from __future__ import annotations
 
@@ -13,13 +13,21 @@ from app_modules.common import csv_download
 from core.auth import has_permission
 from core.database import load_customer_assignments, load_snapshot_zip_bytes
 from core.financial_reconciliation import (
+    COMMITMENT_STATUSES,
+    allocate_receipt_to_invoice,
     analyze_marg_accounting_zip,
+    create_collection_commitment,
+    evaluate_overdue_commitments,
+    load_collection_commitments,
     load_financial_allocations,
     load_financial_customer_metrics,
     load_financial_exceptions,
     load_financial_open_items,
     load_financial_reconciliation_runs,
+    record_unallocated_advance,
+    reverse_receipt_allocation,
     save_financial_reconciliation_run,
+    update_collection_commitment,
 )
 from core.formatting import format_inr
 
@@ -32,19 +40,22 @@ def render_financial_reconciliation_dashboard(
     *,
     current_user: dict,
 ) -> None:
-    """Render ledger control, bill-wise ageing, allocations, exceptions, and risk-score gate."""
+    """Render ledger control, bill-wise ageing, allocations, commitments, verified risk, and exceptions."""
     user_id = int(current_user["user_id"])
     actor = str(current_user["username"])
     can_run_recon = has_permission(current_user.get("role"), "upload_snapshot")
+    can_manage_ops = has_permission(current_user.get("role"), "manage_field_visits")
 
     st.subheader("Accounting Reconciliation & Verified Receivables Dashboard")
     st.caption(
         "Two-stage control: Ledger closing balance (order.OPNING + gledger DEBIT - gledger CREDIT vs order.BALANCE) "
-        "and Bill-wise ageing (pendings.csv using DUEDATE). Negative balances are never aged as overdue invoices."
+        "and Bill-wise ageing (pendings.csv using DUEDATE). Verified receipt vouchers (BOOK='R') are classified separately; "
+        "negative balances are never aged as overdue invoices."
     )
     st.info(
-        "Section 10 Safeguard: Financial risk scoring remains **disabled** pending independent reconciliation sign-off. "
-        "Accounts with Mismatch or Incomplete source status are automatically flagged as ineligible for financial scoring."
+        "Phase 6 Financial Risk Control: Credit/payment scores are computed strictly for **Reconciled** debtor accounts "
+        "using ageing severity, payment punctuality, credit utilisation (`order.LIMIT`), and collection commitments — "
+        "never customer sales volume. Accounts with Mismatch or Incomplete source remain excluded (`Scoring Disabled`)."
     )
 
     if "fin_recon_msg" in st.session_state:
@@ -54,7 +65,7 @@ def render_financial_reconciliation_dashboard(
         with st.expander("Run new accounting reconciliation from Marg export ZIP"):
             c1, c2 = st.columns([2, 1])
             rep_dt = c2.date_input(
-                "Reporting date (leave today or match export cutoff)",
+                "Reporting date",
                 value=pd.to_datetime(selected.cutoff_date, errors="coerce").date()
                 if selected is not None
                 else date.today(),
@@ -122,6 +133,7 @@ def render_financial_reconciliation_dashboard(
     open_df = load_financial_open_items(con, int(sel_run_id))
     exc_df = load_financial_exceptions(con, int(sel_run_id))
     alloc_df = load_financial_allocations(con, int(sel_run_id))
+    commitments_df = load_collection_commitments(con)
 
     if metrics_df.empty:
         st.info("No customer metrics stored for this reconciliation run.")
@@ -138,14 +150,8 @@ def render_financial_reconciliation_dashboard(
     )
 
     k1, k2, k3, k4 = st.columns(4)
-    k1.metric(
-        "Total debtor ledger balance",
-        format_inr(float(meta["total_debtor_ledger"])),
-    )
-    k2.metric(
-        "Verified overdue receivables",
-        format_inr(verified_overdue),
-    )
+    k1.metric("Total debtor ledger balance", format_inr(float(meta["total_debtor_ledger"])))
+    k2.metric("Verified overdue receivables", format_inr(verified_overdue))
     k3.metric(
         "Unallocated credits & advances",
         format_inr(float(meta["total_unallocated_credits"]) + float(meta["total_unallocated_advances"])),
@@ -155,7 +161,6 @@ def render_financial_reconciliation_dashboard(
         f"{int(meta['reconciled_accounts'])}/{int(meta['debtor_account_count'])} · {meta['status']}",
     )
 
-    # Ageing distribution chart (Reconciled accounts only per Section 9 Verified-only rule)
     age_chart_df = pd.DataFrame(
         [
             {"Bucket": "Not due", "Amount": float(reconciled_only["bucket_not_due"].sum())},
@@ -179,11 +184,12 @@ def render_financial_reconciliation_dashboard(
     v_tabs = st.tabs(
         [
             "Customer outstanding",
+            "Verified financial risk score",
             "Highest overdue exposure",
-            "Credits & unapplied advances",
+            "Collection commitments",
+            "Credits & advances",
             "Territory & rep ageing",
-            "Open bills & quarantine",
-            "Allocations",
+            "Open bills & allocations",
             "Exception register",
         ]
     )
@@ -198,6 +204,70 @@ def render_financial_reconciliation_dashboard(
         csv_download(mview, "aaradhya_financial_customer_controls.csv", "Download customer controls CSV")
 
     with v_tabs[1]:
+        st.markdown("**Phase 6 Verified Financial Risk & Payment Behaviour (Reconciled Accounts Only)**")
+        scored = reconciled_only[reconciled_only["financial_risk_eligible"] == 1].copy()
+        disabled = metrics_df[metrics_df["financial_risk_eligible"] == 0].copy()
+
+        r1, r2, r3, r4 = st.columns(4)
+        r1.metric("Eligible reconciled accounts", f"{len(scored):,}")
+        r2.metric(
+            "High / Elevated risk",
+            f"{int(scored['financial_risk_band'].isin(['High Risk (Restrict)', 'Elevated Risk (Control)']).sum()) if not scored.empty else 0:,}",
+        )
+        valid_meds = pd.to_numeric(scored["median_days_to_pay"], errors="coerce").dropna() if not scored.empty else pd.Series(dtype=float)
+        r3.metric(
+            "Median payment lag (days)",
+            f"{valid_meds.median():.1f} d" if not valid_meds.empty else "N/A",
+        )
+        r4.metric("Scoring disabled (unreconciled)", f"{len(disabled):,}")
+
+        if not scored.empty:
+            band_opts = sorted(scored["financial_risk_band"].dropna().unique().tolist())
+            sel_bands = st.multiselect("Risk band filter", band_opts, default=band_opts, key="fin_risk_band_f")
+            sview = scored[scored["financial_risk_band"].isin(sel_bands)].sort_values(
+                ["financial_risk_score", "ledger_closing"], ascending=[True, False]
+            )
+            st.dataframe(
+                sview[
+                    [
+                        "account_code",
+                        "account_name",
+                        "account_group",
+                        "financial_risk_score",
+                        "financial_risk_band",
+                        "ledger_closing",
+                        "credit_limit",
+                        "credit_utilization_pct",
+                        "median_days_to_pay",
+                        "payment_punctuality_pct",
+                        "payment_events",
+                        "broken_commitments_count",
+                    ]
+                ],
+                width="stretch",
+                height=360,
+                alt="Verified customer financial risk scores",
+            )
+            csv_download(sview, "aaradhya_verified_financial_risk.csv", "Download financial risk CSV")
+
+        if not disabled.empty:
+            with st.expander(f"Accounts excluded from financial scoring ({len(disabled)})"):
+                st.dataframe(
+                    disabled[
+                        [
+                            "account_code",
+                            "account_name",
+                            "account_group",
+                            "reconciliation_status",
+                            "reconciliation_diff",
+                            "financial_risk_band",
+                        ]
+                    ],
+                    width="stretch",
+                    alt="Unreconciled scoring disabled accounts",
+                )
+
+    with v_tabs[2]:
         over = reconciled_only.assign(
             total_overdue=lambda d: d["bucket_1_30"] + d["bucket_31_60"] + d["bucket_61_90"] + d["bucket_90_plus"]
         )
@@ -214,6 +284,7 @@ def render_financial_reconciliation_dashboard(
                     "bucket_31_60",
                     "bucket_61_90",
                     "bucket_90_plus",
+                    "financial_risk_band",
                 ]
             ],
             width="stretch",
@@ -222,7 +293,102 @@ def render_financial_reconciliation_dashboard(
         )
         csv_download(over, "aaradhya_highest_overdue_exposure.csv", "Download overdue exposure CSV")
 
-    with v_tabs[2]:
+    with v_tabs[3]:
+        st.markdown("**Customer collection commitments & promise-to-pay tracking**")
+        if can_manage_ops:
+            b1, _ = st.columns([1.4, 2.6])
+            if b1.button("Evaluate overdue Open commitments -> Broken", key="eval_broken_commits_btn"):
+                cnt_b = evaluate_overdue_commitments(
+                    con, as_of_date=str(meta["reporting_date"]), actor=actor, acting_user_id=user_id
+                )
+                st.session_state["fin_recon_msg"] = f"Evaluated commitments: {cnt_b} marked Broken."
+                st.rerun()
+
+            with st.form("create_commitment_form", clear_on_submit=True):
+                cc1, cc2, cc3, cc4 = st.columns(4)
+                acc_opts = metrics_df.sort_values("account_name")["account_code"].tolist()
+                acc_names = metrics_df.set_index("account_code")["account_name"].to_dict()
+                c_acc = cc1.selectbox(
+                    "Customer debtor account",
+                    acc_opts,
+                    format_func=lambda c: f"{c} · {acc_names.get(c, c)}",
+                    key="comm_acc_sel",
+                )
+                c_date = cc2.date_input("Promised date", value=date.today(), key="comm_date_in")
+                c_amt = float(cc3.number_input("Promised amount (₹)", min_value=100.0, value=5000.0, step=500.0))
+                c_rep = cc4.text_input("Assigned representative", key="comm_rep_in")
+                c_notes = st.text_input("Commitment notes", key="comm_notes_in")
+                if st.form_submit_button("Log collection commitment", type="primary"):
+                    try:
+                        cid = create_collection_commitment(
+                            con,
+                            account_code=c_acc,
+                            account_name=str(acc_names.get(c_acc, c_acc)),
+                            promised_date=c_date.isoformat(),
+                            promised_amount=c_amt,
+                            assigned_rep=c_rep,
+                            notes=c_notes,
+                            run_id=int(sel_run_id),
+                            actor=actor,
+                            acting_user_id=user_id,
+                        )
+                        st.session_state["fin_recon_msg"] = f"Collection commitment #{cid} logged for {c_acc}."
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc))
+
+        if commitments_df.empty:
+            st.info("No collection commitments recorded yet.")
+        else:
+            st.dataframe(commitments_df, width="stretch", height=280, alt="Collection commitments register")
+            csv_download(commitments_df, "aaradhya_collection_commitments.csv", "Download commitments CSV")
+
+            if can_manage_ops:
+                cmap = commitments_df.set_index("commitment_id").to_dict("index")
+                sel_cid = st.selectbox(
+                    "Update commitment status / actual receipt",
+                    commitments_df["commitment_id"].tolist(),
+                    format_func=lambda cid: f"#{cid} · {cmap[cid]['account_name']} ({cmap[cid]['promised_date']} · {cmap[cid]['status']})",
+                    key="upd_comm_id",
+                )
+                cur_c = cmap[sel_cid]
+                with st.form("update_commitment_form"):
+                    uc1, uc2, uc3 = st.columns(3)
+                    uc_st = uc1.selectbox(
+                        "Status",
+                        list(COMMITMENT_STATUSES),
+                        index=list(COMMITMENT_STATUSES).index(cur_c["status"])
+                        if cur_c["status"] in COMMITMENT_STATUSES
+                        else 0,
+                    )
+                    uc_amt = float(
+                        uc2.number_input(
+                            "Actual received amount (₹)",
+                            min_value=0.0,
+                            value=float(cur_c.get("actual_received_amount") or 0.0),
+                            step=500.0,
+                        )
+                    )
+                    uc_dt = uc3.date_input("Actual receipt date", value=date.today(), key="uc_dt_in")
+                    uc_notes = st.text_input("Notes", value=str(cur_c.get("notes") or ""))
+                    if st.form_submit_button("Update commitment"):
+                        try:
+                            update_collection_commitment(
+                                con,
+                                commitment_id=int(sel_cid),
+                                status=uc_st,
+                                actual_received_amount=uc_amt,
+                                actual_received_date=uc_dt.isoformat() if uc_amt > 0 else None,
+                                notes=uc_notes,
+                                actor=actor,
+                                acting_user_id=user_id,
+                            )
+                            st.session_state["fin_recon_msg"] = f"Commitment #{sel_cid} updated to {uc_st}."
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(str(exc))
+
+    with v_tabs[4]:
         cred = metrics_df[
             (metrics_df["unallocated_credits"] > 0)
             | (metrics_df["unallocated_advances"] > 0)
@@ -244,12 +410,44 @@ def render_financial_reconciliation_dashboard(
                     ]
                 ],
                 width="stretch",
-                height=340,
+                height=320,
                 alt="Customers with unapplied credits or advances",
             )
             csv_download(cred, "aaradhya_unallocated_credits.csv", "Download credit balances CSV")
 
-    with v_tabs[3]:
+        if can_manage_ops:
+            with st.form("record_advance_form", clear_on_submit=True):
+                st.markdown("**Record unallocated customer advance (FIN-08)**")
+                a1, a2, a3, a4 = st.columns(4)
+                acc_opts = metrics_df.sort_values("account_name")["account_code"].tolist()
+                acc_names = metrics_df.set_index("account_code")["account_name"].to_dict()
+                adv_acc = a1.selectbox(
+                    "Customer account",
+                    acc_opts,
+                    format_func=lambda c: f"{c} · {acc_names.get(c, c)}",
+                    key="adv_acc_sel",
+                )
+                adv_vch = a2.text_input("Receipt / Advance voucher #", key="adv_vch_in")
+                adv_amt = float(a3.number_input("Advance amount (₹)", min_value=1.0, value=1000.0, step=500.0))
+                adv_dt = a4.date_input("Receipt date", value=date.today(), key="adv_dt_in")
+                if st.form_submit_button("Record advance"):
+                    try:
+                        aid = record_unallocated_advance(
+                            con,
+                            run_id=int(sel_run_id),
+                            account_code=adv_acc,
+                            voucher=adv_vch or f"ADV-{date.today().strftime('%Y%m%d')}",
+                            amount=adv_amt,
+                            tx_date=adv_dt.isoformat(),
+                            actor=actor,
+                            acting_user_id=user_id,
+                        )
+                        st.session_state["fin_recon_msg"] = f"Unallocated advance #{aid} recorded for {adv_acc}."
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc))
+
+    with v_tabs[5]:
         asgn = load_customer_assignments(con)
         merged = reconciled_only.copy()
         if not asgn.empty:
@@ -285,24 +483,110 @@ def render_financial_reconciliation_dashboard(
         st.dataframe(terr_sum, width="stretch", height=340, alt="Territory & rep ageing summary")
         csv_download(terr_sum, "aaradhya_territory_rep_ageing.csv", "Download territory ageing CSV")
 
-    with v_tabs[4]:
-        cls_opts = sorted(open_df["item_classification"].unique().tolist()) if not open_df.empty else []
+    with v_tabs[6]:
         if not open_df.empty:
+            cls_opts = sorted(open_df["item_classification"].unique().tolist())
             sel_cls = st.multiselect("Item classification", cls_opts, default=cls_opts, key="fin_open_cls")
             oview = open_df[open_df["item_classification"].isin(sel_cls)]
-            st.dataframe(oview, width="stretch", height=380, alt="Bill-wise open items and quarantine")
+            st.dataframe(oview, width="stretch", height=320, alt="Bill-wise open items and quarantine")
             csv_download(oview, "aaradhya_bill_wise_open_items.csv", "Download bill-wise open items CSV")
+
+            if can_manage_ops:
+                pos_bills = open_df[
+                    (open_df["item_classification"] == "Open Bill")
+                    & (open_df["outstanding_balance"] > 0)
+                ]
+                if not pos_bills.empty:
+                    bmap = pos_bills.set_index("item_id").to_dict("index")
+                    with st.form("allocate_bill_form", clear_on_submit=True):
+                        st.markdown("**Allocate verified receipt / credit note to open invoice (FIN-07 / FIN-09)**")
+                        al1, al2, al3, al4 = st.columns(4)
+                        sel_item = al1.selectbox(
+                            "Open invoice",
+                            pos_bills["item_id"].tolist(),
+                            format_func=lambda iid: (
+                                f"#{iid} · {bmap[iid]['account_code']} · {bmap[iid]['vcn']} "
+                                f"(₹{float(bmap[iid]['outstanding_balance']):,.2f})"
+                            ),
+                            key="alloc_item_sel",
+                        )
+                        al_type = al2.selectbox(
+                            "Allocation type",
+                            ["Receipt allocated to invoice", "Credit note applied to invoice"],
+                            key="alloc_type_sel",
+                        )
+                        al_vch = al3.text_input("Receipt / Credit Note voucher", key="alloc_vch_in")
+                        al_amt = float(
+                            al4.number_input(
+                                "Allocation amount (₹)",
+                                min_value=0.01,
+                                value=min(1000.0, float(bmap[sel_item]["outstanding_balance"])),
+                                step=100.0,
+                            )
+                        )
+                        al_dt = st.date_input("Allocation date", value=date.today(), key="alloc_dt_in")
+                        if st.form_submit_button("Apply allocation"):
+                            try:
+                                aid = allocate_receipt_to_invoice(
+                                    con,
+                                    run_id=int(sel_run_id),
+                                    item_id=int(sel_item),
+                                    voucher=al_vch or f"AL-{date.today().strftime('%Y%m%d')}",
+                                    amount=al_amt,
+                                    tx_date=al_dt.isoformat(),
+                                    allocation_type=al_type,
+                                    actor=actor,
+                                    acting_user_id=user_id,
+                                )
+                                st.session_state["fin_recon_msg"] = f"Allocation #{aid} applied to item #{sel_item}."
+                                st.rerun()
+                            except Exception as exc:
+                                st.error(str(exc))
         else:
             st.info("No bill-wise records stored for this run.")
 
-    with v_tabs[5]:
+        st.markdown("**Receipt & adjustment allocation audit trail**")
         if alloc_df.empty:
             st.info("No invoice allocations parsed in this run.")
         else:
-            st.dataframe(alloc_df.head(500), width="stretch", height=360, alt="Receipt & adjustment allocations")
+            st.dataframe(alloc_df.head(500), width="stretch", height=280, alt="Receipt & adjustment allocations")
             csv_download(alloc_df, "aaradhya_receipt_allocations.csv", "Download allocations CSV")
 
-    with v_tabs[6]:
+            if can_manage_ops:
+                rev_cands = alloc_df[
+                    (alloc_df["is_reversed"] == 0) & (alloc_df["allocated_amount"] > 0)
+                ]
+                if not rev_cands.empty:
+                    amap = rev_cands.set_index("alloc_id").to_dict("index")
+                    with st.form("reverse_alloc_form", clear_on_submit=True):
+                        st.markdown("**Reverse an allocation (preserves audit trail, FIN-10)**")
+                        rc1, rc2 = st.columns(2)
+                        sel_aid = rc1.selectbox(
+                            "Select allocation",
+                            rev_cands["alloc_id"].tolist()[:100],
+                            format_func=lambda aid: (
+                                f"#{aid} · {amap[aid]['account_code']} · Vch {amap[aid]['voucher']} "
+                                f"-> {amap[aid]['adj_voucher']} (₹{float(amap[aid]['allocated_amount']):,.2f})"
+                            ),
+                            key="rev_alloc_sel",
+                        )
+                        rev_reason = rc2.text_input("Reversal reason", value="Receipt reversed", key="rev_reason_in")
+                        if st.form_submit_button("Reverse selected allocation"):
+                            try:
+                                reverse_receipt_allocation(
+                                    con,
+                                    run_id=int(sel_run_id),
+                                    alloc_id=int(sel_aid),
+                                    reason=rev_reason,
+                                    actor=actor,
+                                    acting_user_id=user_id,
+                                )
+                                st.session_state["fin_recon_msg"] = f"Allocation #{sel_aid} reversed cleanly."
+                                st.rerun()
+                            except Exception as exc:
+                                st.error(str(exc))
+
+    with v_tabs[7]:
         if exc_df.empty:
             st.success("Zero exceptions or quarantined records detected in this run.")
         else:

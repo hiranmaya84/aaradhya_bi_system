@@ -29,6 +29,7 @@ REPORT_CATALOG: list[tuple[str, str]] = [
     ("Customer growth report", "Weekly"),
     ("Product intelligence report", "Weekly"),
     ("Territory coverage report", "Weekly"),
+    ("Accounting & receivables reconciliation report", "Weekly"),
     ("Monthly management review", "Monthly"),
     ("Sales team activity report", "Monthly"),
 ]
@@ -48,6 +49,10 @@ def generate_report_bundle(
     products_df: pd.DataFrame | None = None,
     alert_drop: float = 20.0,
     cfg: dict | None = None,
+    fin_run_meta: dict | None = None,
+    fin_metrics_df: pd.DataFrame | None = None,
+    fin_exceptions_df: pd.DataFrame | None = None,
+    commitments_df: pd.DataFrame | None = None,
 ) -> dict:
     """Generate structured summary metrics and DataFrame tables for any of the 8 Blueprint reports."""
     freq_map = dict(REPORT_CATALOG)
@@ -203,10 +208,44 @@ def generate_report_bundle(
         if not followups.empty:
             tables["Follow-up Register"] = followups
 
+    elif report_name == "Accounting & receivables reconciliation report":
+        if fin_run_meta:
+            summary["Reconciliation reporting date"] = str(fin_run_meta.get("reporting_date", ""))
+            summary["Reconciled debtor accounts"] = (
+                f"{int(fin_run_meta.get('reconciled_accounts', 0))}/{int(fin_run_meta.get('debtor_account_count', 0))}"
+            )
+            summary["Total debtor ledger balance"] = format_inr(float(fin_run_meta.get("total_debtor_ledger", 0)))
+        if fin_metrics_df is not None and not fin_metrics_df.empty:
+            rec_only = fin_metrics_df[fin_metrics_df["reconciliation_status"] == "Reconciled"]
+            tables["Verified Customer Receivables & Risk"] = rec_only[
+                [
+                    c
+                    for c in [
+                        "account_code",
+                        "account_name",
+                        "account_group",
+                        "ledger_closing",
+                        "open_bill_outstanding",
+                        "bucket_current",
+                        "bucket_1_30",
+                        "bucket_31_60",
+                        "bucket_61_90",
+                        "bucket_90_plus",
+                        "financial_risk_score",
+                        "financial_risk_band",
+                    ]
+                    if c in rec_only.columns
+                ]
+            ].head(150)
+        if fin_exceptions_df is not None and not fin_exceptions_df.empty:
+            tables["Reconciliation Exception Register"] = fin_exceptions_df.head(100)
+        if commitments_df is not None and not commitments_df.empty:
+            tables["Collection Commitments"] = commitments_df.head(100)
+
     disclaimers = [
-        "Validated sales use mdis.FINAL with customer code AKYK excluded.",
+        "Validated sales use mdis.FINAL with customer code AKYK excluded from customer rankings.",
         "Product-line values use dis.AMMMOUNT and remain unreconciled; never represented as validated revenue.",
-        "Creditworthiness scoring is disabled pending ledger/ageing reconciliation.",
+        "Financial risk scoring is strictly restricted to ledger & bill-wise Reconciled accounts.",
         "Observed post-visit purchases do not establish causation.",
     ]
 

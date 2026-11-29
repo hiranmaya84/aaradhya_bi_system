@@ -20,6 +20,12 @@ from core.database import (
     load_product_master,
     load_visit_followups,
 )
+from core.financial_reconciliation import (
+    load_collection_commitments,
+    load_financial_customer_metrics,
+    load_financial_exceptions,
+    load_financial_reconciliation_runs,
+)
 from core.formatting import format_inr
 from core.report_engine import (
     REPORT_CATALOG,
@@ -152,6 +158,13 @@ def render_reports_and_alerts_section(
         key="structured_report_select",
     )
 
+    fin_runs = load_financial_reconciliation_runs(con)
+    fin_meta = fin_runs.iloc[0].to_dict() if not fin_runs.empty else None
+    fin_rid = int(fin_meta["run_id"]) if fin_meta is not None else None
+    fin_metrics = load_financial_customer_metrics(con, fin_rid) if fin_rid is not None else pd.DataFrame()
+    fin_exc = load_financial_exceptions(con, fin_rid) if fin_rid is not None else pd.DataFrame()
+    commitments_df = load_collection_commitments(con)
+
     bundle = generate_report_bundle(
         report_name=sel_report,
         selected=selected,
@@ -165,6 +178,10 @@ def render_reports_and_alerts_section(
         products_df=products_df,
         alert_drop=alert_drop,
         cfg=cfg,
+        fin_run_meta=fin_meta,
+        fin_metrics_df=fin_metrics,
+        fin_exceptions_df=fin_exc,
+        commitments_df=commitments_df,
     )
     xlsx_bytes = build_report_excel_bytes(bundle)
     pdf_bytes = build_report_pdf_bytes(bundle)

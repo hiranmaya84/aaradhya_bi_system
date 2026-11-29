@@ -1,6 +1,6 @@
 # Aaradhya Continuous BI System — Complete Implementation Guide (v1.7)
 
-**Current Version:** `1.7.1` (`METHOD_VERSION = "1.0.0"`, Schema `v8`)  
+**Current Version:** `1.8.0` (`METHOD_VERSION = "1.0.0"`, Schema `v9`)  
 **Target Business:** Aaradhya Pharmaceuticals (College Road, Padampur, Bargarh, Odisha, India)  
 **Stack:** Python `3.10+`, Streamlit, SQLite (`PRAGMA foreign_keys = ON`), Pandas (`2.x` & `3.x`), NumPy, Plotly, PyYAML, OpenPyXL, ReportLab, Pytest
 
@@ -78,3 +78,4 @@ aaradhya_bi_system/
 2. **v1.6.1 (Mandatory Authentication & Security Hardening):** Enforced mandatory login (`12–128` char passwords), server-side `require_permission` in core mutations, live DB session revalidation, last-Administrator lock + `scripts/recover_admin.py`, and manifest SHA-256 backup/restore verification + rollback.
 3. **v1.7.0 (Cadence, Basket Affinity, Quotas & Ledger Reconciliation):** Schema `v7`, reorder cycle churn detection, SKU stability & market-basket cross-sell leads, Rep/Territory `mdis.FINAL` quota tracking, and Marg Outstanding/Ledger CSV reconciliation unlocking receivables ageing.
 4. **v1.7.1 (Accounting Reconciliation Specification — Schema `v8`):** Added `core/financial_reconciliation.py` and `app_modules/financial_reconciliation_view.py` implementing two-stage Decimal ledger control (`acgroup.csv` + `order.csv` + `gledger.csv`) and bill-wise ageing/quarantine (`pendings.csv` + `pend.csv`), immutable reconciliation runs, receipt/credit allocations with reversible audit trail, and Section 10 financial risk scoring gate (`FIN-01..FIN-15`).
+5. **v1.8.0 (Phase 6 Verified Risk Scoring, Interactive Allocations, Commitments & EOD Exception Resolution — Schema `v9`):** Classified `gledger.BOOK='R'` blank-VCN receipt vouchers, added `STAPKZ`/`AKYH-OGN` diagnostics, implemented `collection_commitments`, `compute_customer_financial_risk_score` (strictly gated on `Reconciled` accounts and sales-independent), interactive UI allocation/commitment controls, accounting/commitment alerts, and the 9th **Accounting & receivables reconciliation report** (Excel/PDF).

@@ -2,6 +2,15 @@
 
 All notable changes to **Aaradhya Continuous BI System** are documented in this file.
 
+## [1.8.0] - 2026-11-29
+
+### Phase 6 Verified Financial Risk Scoring, Interactive Allocations, Commitments & EOD Exception Resolution
+- **Migration v9 (`core/migrations.py`):** Added `collection_commitments` table and extended `financial_customer_metrics` with `credit_limit`, `credit_utilization_pct`, `avg_days_to_pay`, `median_days_to_pay`, `payment_events`, `payment_punctuality_pct`, `broken_commitments_count`, `financial_risk_score`, and `financial_risk_band`.
+- **Empirical EOD Exception Diagnostics (`core/financial_reconciliation.py`):** Classified verified `gledger.BOOK='R'` blank-VCN receipt vouchers cleanly instead of mis-quarantining settled/unallocated receipts, added structured diagnostics for `STAPKZ` (`C6z` missing bill tracking) and offsetting non-debtor purchase/GST variances (`AKYH` vs `OGN+OGL+OGM`).
+- **Phase 6 Financial Risk Score (`compute_customer_financial_risk_score`):** Computes verified `0–100` payment/credit health from ageing severity, `pend.csv` receipt lag punctuality, overdue exposure/`order.LIMIT` utilisation, and broken commitments—strictly gated to `Reconciled` accounts only and completely independent of customer sales volume.
+- **Interactive Dashboard Workflows (`app_modules/financial_reconciliation_view.py`):** Added interactive UI forms for receipt/credit-note bill allocations (`FIN-07`/`FIN-09`), unallocated customer advances (`FIN-08`), audit-preserving reversals (`FIN-10`), collection commitments logging/evaluation, and the Verified Financial Risk Score tab.
+- **Accounting Alerts & 9th Blueprint Report (`core/alert_engine.py`, `core/report_engine.py`):** Added `Verified receivables 90+ days overdue`, `Accounting reconciliation exception`, and `Collection commitment broken` alerts plus the **Accounting & receivables reconciliation report** Excel & PDF pack.
+
 ## [1.7.1] - 2026-11-28
 
 ### Accounting Reconciliation & Verified Receivables Controls (v1.7 Spec)

@@ -7,7 +7,7 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-CURRENT_SCHEMA_VERSION = 8
+CURRENT_SCHEMA_VERSION = 9
 
 
 def _ensure_migrations_table(con: sqlite3.Connection) -> None:
@@ -670,6 +670,50 @@ def _migration_8_v17_accounting_reconciliation(con: sqlite3.Connection) -> None:
     )
 
 
+def _migration_9_v18_commitments_and_financial_scoring(con: sqlite3.Connection) -> None:
+    """Add v1.8 collection_commitments table and verified financial risk score columns."""
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS collection_commitments (
+            commitment_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id INTEGER,
+            account_code TEXT NOT NULL,
+            account_name TEXT NOT NULL,
+            promised_date TEXT NOT NULL,
+            promised_amount REAL NOT NULL,
+            status TEXT NOT NULL DEFAULT 'Open',
+            actual_received_amount REAL NOT NULL DEFAULT 0,
+            actual_received_date TEXT,
+            assigned_rep TEXT,
+            notes TEXT,
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY(run_id) REFERENCES financial_reconciliation_runs(run_id) ON DELETE SET NULL
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_coll_commitments_acc_status ON collection_commitments(account_code, status, promised_date)"
+    )
+
+    existing_cols = {
+        r[1] for r in con.execute("PRAGMA table_info(financial_customer_metrics)").fetchall()
+    }
+    add_cols = [
+        ("credit_limit", "REAL NOT NULL DEFAULT 0"),
+        ("credit_utilization_pct", "REAL"),
+        ("avg_days_to_pay", "REAL"),
+        ("median_days_to_pay", "REAL"),
+        ("payment_events", "INTEGER NOT NULL DEFAULT 0"),
+        ("payment_punctuality_pct", "REAL"),
+        ("broken_commitments_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("financial_risk_score", "REAL"),
+        ("financial_risk_band", "TEXT"),
+    ]
+    for cname, ctype in add_cols:
+        if cname not in existing_cols:
+            con.execute(f"ALTER TABLE financial_customer_metrics ADD COLUMN {cname} {ctype}")
+
+
 MIGRATIONS: list[tuple[int, str, callable]] = [
     (1, "v1.5 baseline tables and query indexes", _migration_1_v15_baseline_indexes),
     (2, "v1.6 phase 2 normalized master/lines and audit tables", _migration_2_v16_phase2_tables),
@@ -679,6 +723,7 @@ MIGRATIONS: list[tuple[int, str, callable]] = [
     (6, "v1.6 phase 6 alerts, report_history, and users", _migration_6_v16_alerts_reports_users),
     (7, "v1.7 sales targets and ledger receivables reconciliation", _migration_7_v17_targets_and_ledger),
     (8, "v1.7.1 accounting reconciliation run, control, open-item, and allocation tables", _migration_8_v17_accounting_reconciliation),
+    (9, "v1.8 collection commitments and Phase 6 verified financial risk scoring", _migration_9_v18_commitments_and_financial_scoring),
 ]
 
 

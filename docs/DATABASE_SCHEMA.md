@@ -1,4 +1,4 @@
-# Database Schema & Migration Reference (v1.7.1)
+# Database Schema & Migration Reference (v1.8.0)
 
 SQLite database path: `data/aaradhya_intelligence.sqlite` (`PRAGMA foreign_keys = ON`).
 
@@ -14,9 +14,10 @@ SQLite database path: `data/aaradhya_intelligence.sqlite` (`PRAGMA foreign_keys 
 | **6** | Alerts, report history & users | `alerts` (partial unique index `idx_alerts_active_dedup`), `report_history`, `users` |
 | **7** | v1.7 sales targets & ledger reconciliation | `sales_targets` (`idx_targets_scope_period`), `ledger_imports`, `customer_receivables` (`idx_receivables_ledger_band`) |
 | **8** | v1.7.1 accounting reconciliation controls & audit trail | `financial_reconciliation_runs`, `financial_account_controls`, `financial_open_items` (`idx_fin_open_items_run_acc`), `financial_adjustments`, `financial_allocations`, `financial_reconciliation_exceptions`, `financial_customer_metrics` (`idx_fin_cust_metrics_run_status`) |
+| **9** | v1.8.0 collection commitments & financial risk scoring | `collection_commitments` (`idx_coll_commitments_acc_status`), `financial_customer_metrics` payment lag, credit limit utilisation, & verified score columns |
 
 ## Table Summary
 
 - **Snapshot & Core Analytics:** `snapshots`, `customers`, `products`, `invoice_sales` (`mdis.FINAL`), `invoice_lines` (unreconciled `dis.AMMMOUNT`), `customer_metrics`, `monthly_sales`, `product_preferences`, `product_metrics`, `product_catalog_overrides`.
-- **Operations, Field Sales & Quotas:** `field_visits`, `customer_assignments`, `visit_followups`, `visit_sales_conversion`, `sales_targets`, `actions`, `action_history`, `opportunities`.
+- **Operations, Field Sales & Quotas:** `field_visits`, `customer_assignments`, `visit_followups`, `visit_sales_conversion`, `sales_targets`, `collection_commitments`, `actions`, `action_history`, `opportunities`.
 - **Accounting Reconciliation, Ledger & Security:** `financial_reconciliation_runs`, `financial_account_controls`, `financial_open_items`, `financial_adjustments`, `financial_allocations`, `financial_reconciliation_exceptions`, `financial_customer_metrics`, `ledger_imports`, `customer_receivables`, `alerts`, `report_history`, `import_audit`, `app_settings`, `users`, `audit_log`, `schema_migrations`.

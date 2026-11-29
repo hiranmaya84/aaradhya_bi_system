@@ -8,6 +8,10 @@ from datetime import date, datetime
 
 import pandas as pd
 
+from core.financial_reconciliation import (
+    load_collection_commitments,
+    load_financial_customer_metrics,
+)
 from core.ledger_reconciliation import load_customer_receivables
 from core.marg_parser import complete_month_cutoff
 from core.sales_calculations import (
@@ -29,6 +33,8 @@ def generate_candidate_alerts(
     import_audit_df: pd.DataFrame,
     cfg: dict,
     receivables_df: pd.DataFrame | None = None,
+    fin_metrics_df: pd.DataFrame | None = None,
+    commitments_df: pd.DataFrame | None = None,
     today: date | None = None,
 ) -> list[dict]:
     """Build candidate management alerts across all 8 Module 7 alert categories."""
@@ -248,6 +254,67 @@ def generate_candidate_alerts(
                 }
             )
 
+    # 11. Accounting reconciliation exceptions & verified 90+d debtor ageing (v1.8)
+    if fin_metrics_df is not None and not fin_metrics_df.empty:
+        exc_rows = fin_metrics_df[
+            fin_metrics_df["reconciliation_status"].isin(["Mismatch", "Incomplete source"])
+        ]
+        for _, er in exc_rows.head(25).iterrows():
+            candidates.append(
+                {
+                    "dedup_key": f"Accounting exception::{er['account_code']}",
+                    "alert_type": "Accounting reconciliation exception",
+                    "severity": "High",
+                    "customer_code": str(er["account_code"]),
+                    "customer_name": str(er["account_name"]),
+                    "message": (
+                        f"{er['account_name']} ({er['account_code']}) status={er['reconciliation_status']} "
+                        f"(diff ₹{float(er['reconciliation_diff']):,.2f}); financial risk scoring disabled."
+                    ),
+                }
+            )
+
+        rec_90 = fin_metrics_df[
+            (fin_metrics_df["reconciliation_status"] == "Reconciled")
+            & (fin_metrics_df["bucket_90_plus"] > 0)
+        ]
+        for _, rr in rec_90.head(25).iterrows():
+            candidates.append(
+                {
+                    "dedup_key": f"Verified 90+d::{rr['account_code']}",
+                    "alert_type": "Verified receivables 90+ days overdue",
+                    "severity": "Critical",
+                    "customer_code": str(rr["account_code"]),
+                    "customer_name": str(rr["account_name"]),
+                    "message": (
+                        f"Verified overdue >90d for {rr['account_name']} ({rr['account_code']}): "
+                        f"₹{float(rr['bucket_90_plus']):,.2f} of ₹{float(rr['ledger_closing']):,.2f}."
+                    ),
+                }
+            )
+
+    # 12. Collection commitment overdue / broken (v1.8)
+    if commitments_df is not None and not commitments_df.empty:
+        today_iso = ref_day.isoformat()
+        broken_c = commitments_df[
+            (commitments_df["status"] == "Broken")
+            | ((commitments_df["status"] == "Open") & (commitments_df["promised_date"].astype(str) < today_iso))
+        ]
+        for _, cr in broken_c.head(25).iterrows():
+            candidates.append(
+                {
+                    "dedup_key": f"Collection commitment::{int(cr['commitment_id'])}",
+                    "alert_type": "Collection commitment broken",
+                    "severity": "High",
+                    "customer_code": str(cr["account_code"]),
+                    "customer_name": str(cr["account_name"]),
+                    "message": (
+                        f"Commitment #{int(cr['commitment_id'])} for {cr['account_name']} ({cr['account_code']}) "
+                        f"of ₹{float(cr['promised_amount']):,.0f} due {cr['promised_date']} is broken/overdue."
+                    ),
+                }
+            )
+
     return candidates
 
 
@@ -263,11 +330,19 @@ def sync_alerts(
     import_audit_df: pd.DataFrame,
     cfg: dict,
     receivables_df: pd.DataFrame | None = None,
+    fin_metrics_df: pd.DataFrame | None = None,
+    commitments_df: pd.DataFrame | None = None,
     today: date | None = None,
 ) -> dict[str, int]:
     """Persist deduplicated active alerts into the alerts table."""
     eff_receivables = (
         receivables_df if receivables_df is not None else load_customer_receivables(con)
+    )
+    eff_fin = (
+        fin_metrics_df if fin_metrics_df is not None else load_financial_customer_metrics(con)
+    )
+    eff_commits = (
+        commitments_df if commitments_df is not None else load_collection_commitments(con)
     )
     candidates = generate_candidate_alerts(
         snapshot_row=snapshot_row,
@@ -279,6 +354,8 @@ def sync_alerts(
         import_audit_df=import_audit_df,
         cfg=cfg,
         receivables_df=eff_receivables,
+        fin_metrics_df=eff_fin,
+        commitments_df=eff_commits,
         today=today,
     )
     existing_keys = {

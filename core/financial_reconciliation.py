@@ -123,6 +123,70 @@ def classify_ageing_bucket(due_dt: pd.Timestamp | None, reporting_ts: pd.Timesta
     return overdue, "90+ days"
 
 
+def compute_customer_financial_risk_score(
+    *,
+    reconciliation_status: str,
+    ledger_closing: float,
+    open_bill_outstanding: float,
+    bucket_1_30: float,
+    bucket_31_60: float,
+    bucket_61_90: float,
+    bucket_90_plus: float,
+    payment_punctuality_pct: float | None = None,
+    credit_utilization_pct: float | None = None,
+    broken_commitments_count: int = 0,
+) -> tuple[float | None, str]:
+    """
+    Phase 6 Verified Financial Health Score (0-100, higher = lower credit risk).
+    Strictly gated: returns (None, 'Scoring Disabled (Unreconciled)') for any non-Reconciled account.
+    Never uses customer sales volume.
+    """
+    if reconciliation_status != "Reconciled":
+        return None, "Scoring Disabled (Unreconciled)"
+
+    if ledger_closing <= 0 and open_bill_outstanding <= 0:
+        return 100.0, "Low Risk (Prime)"
+
+    # 1. Ageing Severity (35 pts)
+    denom = max(float(open_bill_outstanding), float(ledger_closing), 1.0)
+    weighted_overdue = (
+        0.15 * float(bucket_1_30)
+        + 0.45 * float(bucket_31_60)
+        + 0.80 * float(bucket_61_90)
+        + 1.00 * float(bucket_90_plus)
+    )
+    ageing_ratio = min(1.0, max(0.0, weighted_overdue / denom))
+    ageing_pts = 35.0 * (1.0 - ageing_ratio)
+
+    # 2. Payment Punctuality (30 pts)
+    if payment_punctuality_pct is not None:
+        punct_pts = 30.0 * max(0.0, min(1.0, float(payment_punctuality_pct) / 100.0))
+    else:
+        punct_pts = 20.0  # Neutral baseline when no settled payment lag history exists yet
+
+    # 3. Overdue Exposure & Credit Utilisation (20 pts)
+    total_overdue = float(bucket_1_30) + float(bucket_31_60) + float(bucket_61_90) + float(bucket_90_plus)
+    overdue_share = min(1.0, max(0.0, total_overdue / denom))
+    exposure_pts = 20.0 * (1.0 - overdue_share)
+    if credit_utilization_pct is not None and float(credit_utilization_pct) > 100.0:
+        over_lim_pen = min(10.0, (float(credit_utilization_pct) - 100.0) * 0.1)
+        exposure_pts = max(0.0, exposure_pts - over_lim_pen)
+
+    # 4. Collection Commitments Reliability (15 pts)
+    commit_pts = max(0.0, 15.0 - 5.0 * max(0, int(broken_commitments_count)))
+
+    score = round(min(100.0, max(0.0, ageing_pts + punct_pts + exposure_pts + commit_pts)), 1)
+    if score >= 85.0:
+        band = "Low Risk (Prime)"
+    elif score >= 65.0:
+        band = "Moderate Risk (Watch)"
+    elif score >= 40.0:
+        band = "Elevated Risk (Control)"
+    else:
+        band = "High Risk (Restrict)"
+    return score, band
+
+
 def analyze_marg_accounting_zip(
     zip_bytes: bytes,
     source_file: str,
@@ -176,9 +240,16 @@ def analyze_marg_accounting_zip(
             sum(grp["CREDIT_DEC"].tolist(), Decimal("0.00")),
         )
 
+    receipt_vouchers: set[tuple[str, str]] = {
+        (c, v)
+        for c, v, bk in zip(gl["CODE_N"], gl["VOUCHER_N"], gl["BOOK_N"])
+        if c and v and bk == "R"
+    }
+
     exceptions: list[dict] = []
     account_controls: list[dict] = []
     debtor_accounts: dict[str, dict] = {}
+    non_debtor_diffs: list[tuple[str, str, str, Decimal]] = []
 
     for _, r in order_df.iterrows():
         ordno = _clean_str(r.get("ORDNO"))
@@ -189,6 +260,7 @@ def analyze_marg_accounting_zip(
 
         op = _dec(r.get("OPNING"))
         marg_bal = _dec(r.get("BALANCE"))
+        cred_limit = _dec(r.get("LIMIT"))
         mov_d, mov_c = gl_agg.get(ordno, (Decimal("0.00"), Decimal("0.00")))
         calc_closing = (op + mov_d - mov_c).quantize(CENT, rounding=ROUND_HALF_UP)
         diff = (calc_closing - marg_bal).quantize(CENT, rounding=ROUND_HALF_UP)
@@ -221,6 +293,7 @@ def analyze_marg_accounting_zip(
                 "credits": mov_c,
                 "closing": calc_closing if passed else marg_bal,
                 "marg_balance": marg_bal,
+                "credit_limit": cred_limit,
                 "ledger_diff": diff,
                 "ledger_passed": passed,
             }
@@ -237,7 +310,18 @@ def analyze_marg_accounting_zip(
                     }
                 )
         elif not passed:
-            # Record non-debtor control discrepancy (e.g. OGN/OGL/OGM/AKYH) for audit visibility
+            non_debtor_diffs.append((ordno, parnam, scode, diff))
+
+    if non_debtor_diffs:
+        # Detect offsetting tax vs supplier discrepancies (e.g. AKYH vs OGN+OGL+OGM)
+        pos_sum = sum((d for _, _, _, d in non_debtor_diffs if d > Decimal("0.00")), Decimal("0.00"))
+        neg_sum = sum((abs(d) for _, _, _, d in non_debtor_diffs if d < Decimal("0.00")), Decimal("0.00"))
+        offset_note = (
+            f" Note: Positive & negative non-debtor differences balance within ₹{abs(pos_sum - neg_sum):.2f} (likely an omitted purchase voucher + GST tax lines)."
+            if len(non_debtor_diffs) > 1 and abs(pos_sum - neg_sum) <= Decimal("0.10")
+            else ""
+        )
+        for ordno, parnam, scode, diff in non_debtor_diffs:
             exceptions.append(
                 {
                     "account_code": ordno,
@@ -246,7 +330,7 @@ def analyze_marg_accounting_zip(
                     "exception_scope": "Non-Debtor Master Control",
                     "exception_type": "Non-debtor opening+movements != order.BALANCE",
                     "difference_amount": float(diff),
-                    "details": f"Account group '{scode}' calculated {calc_closing:.2f} vs BALANCE {marg_bal:.2f}.",
+                    "details": f"Account group '{scode}' variance {diff:.2f} (excluded from customer receivables).{offset_note}",
                 }
             )
 
@@ -312,7 +396,13 @@ def analyze_marg_accounting_zip(
         elif dup_mask.loc[idx]:
             q_reason = "Duplicate bill identity (ORD|DDATE|VCN|INVTYPE|VOUCHER)"
         elif not vcn_n:
-            q_reason = "Blank invoice reference VCN"
+            is_verified_receipt = (
+                voucher_n
+                and (ord_n, voucher_n) in receipt_vouchers
+                and bal_dec <= Decimal("0.00")
+            )
+            if not is_verified_receipt:
+                q_reason = "Blank invoice reference VCN"
         elif bal_dec > Decimal("0.00") and pd.isna(pr["DUE_DT"]):
             q_reason = "Positive open bill missing DUEDATE"
 
@@ -441,6 +531,13 @@ def analyze_marg_accounting_zip(
     adjustments: list[dict] = []
     unalloc_adv_by_acc: dict[str, Decimal] = {}
 
+    orig_bill_dates: dict[str, pd.Timestamp] = {
+        str(r["VOUCHER_N"]): r["DT"]
+        for _, r in pnd.iterrows()
+        if r["TYPE_N"] == "N" and r["VOUCHER_N"] and pd.notna(r["DT"])
+    }
+    payment_lags_by_acc: dict[str, list[int]] = {}
+
     for _, rr in pnd.iterrows():
         ord_n = rr["ORD_N"]
         if ord_n not in debtor_accounts:
@@ -459,6 +556,9 @@ def analyze_marg_accounting_zip(
                 if book == "R"
                 else ("Credit/Sales adjustment applied" if book == "S" else "Adjustment applied to invoice")
             )
+            if book == "R" and pd.notna(rr["DT"]) and adj_vouch in orig_bill_dates:
+                lag = int((rr["DT"].normalize() - orig_bill_dates[adj_vouch].normalize()).days)
+                payment_lags_by_acc.setdefault(ord_n, []).append(lag)
             allocations.append(
                 {
                     "account_code": ord_n,
@@ -539,6 +639,11 @@ def analyze_marg_accounting_zip(
         else:
             r_status = "Mismatch"
             risk_eligible = 0
+            root_note = (
+                "Debtor account posted in C6z e-commerce ledger without pendings.csv bill-by-bill records."
+                if info["account_group"] == "C6z" and bc == Decimal("0.00")
+                else f"Ledger {lc:.2f} vs Open Bills {bc:.2f} - Unallocated Credits {kc:.2f} = Diff {rc:.2f} (exceeds ₹{BILL_RECON_TOLERANCE:.2f} tolerance)."
+            )
             exceptions.append(
                 {
                     "account_code": code,
@@ -547,10 +652,7 @@ def analyze_marg_accounting_zip(
                     "exception_scope": "Customer Reconciliation",
                     "exception_type": "Ledger Closing vs Bill-wise Balance Mismatch",
                     "difference_amount": float(rc),
-                    "details": (
-                        f"Ledger {lc:.2f} vs Open Bills {bc:.2f} - Unallocated Credits {kc:.2f} "
-                        f"= Diff {rc:.2f} (exceeds ₹{BILL_RECON_TOLERANCE:.2f} tolerance)."
-                    ),
+                    "details": root_note,
                 }
             )
 
@@ -563,6 +665,40 @@ def analyze_marg_accounting_zip(
         tot_bill_outstanding += bc
         tot_unalloc_credits += kc
         tot_unalloc_advances += ac
+
+        c_limit = float(info["credit_limit"])
+        util_pct = round(float(lc) / c_limit * 100.0, 1) if c_limit > 0 else None
+        lags = payment_lags_by_acc.get(code, [])
+        pay_events = len(lags)
+        if pay_events > 0:
+            lag_s = pd.Series(lags, dtype=float)
+            avg_lag = round(float(lag_s.mean()), 1)
+            med_lag = round(float(lag_s.median()), 1)
+            punct_pct = round(float((lag_s <= 30).mean() * 100.0), 1)
+        else:
+            avg_lag = None
+            med_lag = None
+            punct_pct = None
+
+        b_not_due = float(bmap.get("Not due", Decimal("0.00")))
+        b_cur = float(bmap.get("Current", Decimal("0.00")))
+        b_30 = float(bmap.get("1-30 days", Decimal("0.00")))
+        b_60 = float(bmap.get("31-60 days", Decimal("0.00")))
+        b_90 = float(bmap.get("61-90 days", Decimal("0.00")))
+        b_90p = float(bmap.get("90+ days", Decimal("0.00")))
+
+        score_val, score_band = compute_customer_financial_risk_score(
+            reconciliation_status=r_status,
+            ledger_closing=float(lc),
+            open_bill_outstanding=float(bc),
+            bucket_1_30=b_30,
+            bucket_31_60=b_60,
+            bucket_61_90=b_90,
+            bucket_90_plus=b_90p,
+            payment_punctuality_pct=punct_pct,
+            credit_utilization_pct=util_pct,
+            broken_commitments_count=0,
+        )
 
         customer_metrics.append(
             {
@@ -580,14 +716,23 @@ def analyze_marg_accounting_zip(
                 "unallocated_credits": float(kc),
                 "other_adjustments": float(jc),
                 "reconciliation_diff": float(rc),
-                "bucket_not_due": float(bmap.get("Not due", Decimal("0.00"))),
-                "bucket_current": float(bmap.get("Current", Decimal("0.00"))),
-                "bucket_1_30": float(bmap.get("1-30 days", Decimal("0.00"))),
-                "bucket_31_60": float(bmap.get("31-60 days", Decimal("0.00"))),
-                "bucket_61_90": float(bmap.get("61-90 days", Decimal("0.00"))),
-                "bucket_90_plus": float(bmap.get("90+ days", Decimal("0.00"))),
+                "bucket_not_due": b_not_due,
+                "bucket_current": b_cur,
+                "bucket_1_30": b_30,
+                "bucket_31_60": b_60,
+                "bucket_61_90": b_90,
+                "bucket_90_plus": b_90p,
                 "reconciliation_status": r_status,
                 "financial_risk_eligible": risk_eligible,
+                "credit_limit": c_limit,
+                "credit_utilization_pct": util_pct,
+                "avg_days_to_pay": avg_lag,
+                "median_days_to_pay": med_lag,
+                "payment_events": pay_events,
+                "payment_punctuality_pct": punct_pct,
+                "broken_commitments_count": 0,
+                "financial_risk_score": score_val,
+                "financial_risk_band": score_band,
             }
         )
 
@@ -812,8 +957,11 @@ def save_financial_reconciliation_run(
                 ledger_closing, open_bill_outstanding, unallocated_advances,
                 unallocated_credits, other_adjustments, reconciliation_diff,
                 bucket_not_due, bucket_current, bucket_1_30, bucket_31_60,
-                bucket_61_90, bucket_90_plus, reconciliation_status, financial_risk_eligible)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                bucket_61_90, bucket_90_plus, reconciliation_status, financial_risk_eligible,
+                credit_limit, credit_utilization_pct, avg_days_to_pay, median_days_to_pay,
+                payment_events, payment_punctuality_pct, broken_commitments_count,
+                financial_risk_score, financial_risk_band)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             [
                 (
                     run_id,
@@ -839,6 +987,15 @@ def save_financial_reconciliation_run(
                     r["bucket_90_plus"],
                     r["reconciliation_status"],
                     r["financial_risk_eligible"],
+                    r.get("credit_limit", 0.0),
+                    r.get("credit_utilization_pct"),
+                    r.get("avg_days_to_pay"),
+                    r.get("median_days_to_pay"),
+                    r.get("payment_events", 0),
+                    r.get("payment_punctuality_pct"),
+                    r.get("broken_commitments_count", 0),
+                    r.get("financial_risk_score"),
+                    r.get("financial_risk_band"),
                 )
                 for r in recon["customer_metrics"]
             ],
@@ -864,9 +1021,9 @@ def save_financial_reconciliation_run(
 
 
 def _recompute_customer_row(con: sqlite3.Connection, run_id: int, account_code: str) -> None:
-    """Recompute customer reconciliation difference and status from open items and adjustments."""
+    """Recompute customer reconciliation difference, status, and verified financial score."""
     row = con.execute(
-        """SELECT ledger_closing, other_adjustments
+        """SELECT ledger_closing, other_adjustments, credit_limit, payment_punctuality_pct
            FROM financial_customer_metrics
            WHERE run_id=? AND account_code=?""",
         (int(run_id), account_code),
@@ -875,6 +1032,8 @@ def _recompute_customer_row(con: sqlite3.Connection, run_id: int, account_code: 
         return
     lc = _dec(row[0])
     jc = _dec(row[1])
+    c_limit = float(row[2] or 0.0)
+    punct_pct = float(row[3]) if row[3] is not None else None
 
     bills = con.execute(
         """SELECT outstanding_balance, item_classification, ageing_bucket
@@ -907,6 +1066,12 @@ def _recompute_customer_row(con: sqlite3.Connection, run_id: int, account_code: 
         (_dec(a[0]) for a in adjs if "Advance" in str(a[1])),
         Decimal("0.00"),
     )
+    broken_cnt = int(
+        con.execute(
+            "SELECT COUNT(*) FROM collection_commitments WHERE account_code=? AND status='Broken'",
+            (account_code,),
+        ).fetchone()[0]
+    )
 
     rc = (lc - bc + kc + ac - jc).quantize(CENT, rounding=ROUND_HALF_UP)
     if has_q:
@@ -916,12 +1081,28 @@ def _recompute_customer_row(con: sqlite3.Connection, run_id: int, account_code: 
     else:
         status, elig = "Mismatch", 0
 
+    util_pct = round(float(lc) / c_limit * 100.0, 1) if c_limit > 0 else None
+    score_val, score_band = compute_customer_financial_risk_score(
+        reconciliation_status=status,
+        ledger_closing=float(lc),
+        open_bill_outstanding=float(bc),
+        bucket_1_30=float(bmap["1-30 days"]),
+        bucket_31_60=float(bmap["31-60 days"]),
+        bucket_61_90=float(bmap["61-90 days"]),
+        bucket_90_plus=float(bmap["90+ days"]),
+        payment_punctuality_pct=punct_pct,
+        credit_utilization_pct=util_pct,
+        broken_commitments_count=broken_cnt,
+    )
+
     con.execute(
         """UPDATE financial_customer_metrics
            SET open_bill_outstanding=?, unallocated_advances=?, unallocated_credits=?,
                reconciliation_diff=?, bucket_not_due=?, bucket_current=?, bucket_1_30=?,
                bucket_31_60=?, bucket_61_90=?, bucket_90_plus=?,
-               reconciliation_status=?, financial_risk_eligible=?
+               reconciliation_status=?, financial_risk_eligible=?,
+               credit_utilization_pct=?, broken_commitments_count=?,
+               financial_risk_score=?, financial_risk_band=?
            WHERE run_id=? AND account_code=?""",
         (
             float(bc),
@@ -936,6 +1117,10 @@ def _recompute_customer_row(con: sqlite3.Connection, run_id: int, account_code: 
             float(bmap["90+ days"]),
             status,
             elig,
+            util_pct,
+            broken_cnt,
+            score_val,
+            score_band,
             int(run_id),
             account_code,
         ),
@@ -1166,7 +1351,10 @@ def load_financial_customer_metrics(
                   unallocated_credits, other_adjustments, reconciliation_diff,
                   bucket_not_due, bucket_current, bucket_1_30, bucket_31_60,
                   bucket_61_90, bucket_90_plus, reconciliation_status,
-                  financial_risk_eligible
+                  financial_risk_eligible, credit_limit, credit_utilization_pct,
+                  avg_days_to_pay, median_days_to_pay, payment_events,
+                  payment_punctuality_pct, broken_commitments_count,
+                  financial_risk_score, financial_risk_band
            FROM financial_customer_metrics
            WHERE run_id = ?
            ORDER BY ledger_closing DESC""",
@@ -1210,4 +1398,177 @@ def load_financial_allocations(con: sqlite3.Connection, run_id: int) -> pd.DataF
            ORDER BY alloc_id DESC""",
         con,
         params=(int(run_id),),
+    )
+
+
+COMMITMENT_STATUSES = ("Open", "Fulfilled", "Broken", "Rescheduled", "Cancelled")
+
+
+def refresh_financial_risk_scores_for_run(
+    con: sqlite3.Connection, run_id: int
+) -> None:
+    """Recalculate verified financial risk scores across all accounts in a run."""
+    rows = con.execute(
+        "SELECT account_code FROM financial_customer_metrics WHERE run_id=?",
+        (int(run_id),),
+    ).fetchall()
+    for (acc,) in rows:
+        _recompute_customer_row(con, int(run_id), str(acc))
+    con.commit()
+
+
+def create_collection_commitment(
+    con: sqlite3.Connection,
+    *,
+    account_code: str,
+    account_name: str,
+    promised_date: str,
+    promised_amount: float,
+    assigned_rep: str = "",
+    notes: str = "",
+    run_id: int | None = None,
+    actor: str | None = None,
+    acting_user_id: int | None = None,
+) -> int:
+    """Record a collection commitment (promise-to-pay) for a customer debtor account."""
+    acting_user = require_permission(con, acting_user_id, "manage_field_visits")
+    eff_actor = (actor or acting_user["username"]).strip()
+    if float(promised_amount) <= 0:
+        raise ValueError("Promised collection amount (₹) must be positive.")
+
+    now = datetime.now().isoformat(timespec="seconds")
+    cur = con.execute(
+        """INSERT INTO collection_commitments
+           (run_id, account_code, account_name, promised_date, promised_amount,
+            status, actual_received_amount, actual_received_date, assigned_rep,
+            notes, created_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'Open', 0.0, NULL, ?, ?, ?, ?, ?)""",
+        (
+            int(run_id) if run_id is not None else None,
+            account_code.strip(),
+            account_name.strip(),
+            promised_date,
+            float(promised_amount),
+            assigned_rep.strip(),
+            notes.strip(),
+            eff_actor,
+            now,
+            now,
+        ),
+    )
+    cid = int(cur.lastrowid)
+    log_audit_event(
+        con,
+        actor=eff_actor,
+        action="collection_commitment_created",
+        entity_type="collection_commitments",
+        entity_id=str(cid),
+        details={"account_code": account_code.strip(), "promised_date": promised_date, "amount": float(promised_amount)},
+    )
+    con.commit()
+    return cid
+
+
+def update_collection_commitment(
+    con: sqlite3.Connection,
+    *,
+    commitment_id: int,
+    status: str,
+    actual_received_amount: float = 0.0,
+    actual_received_date: str | None = None,
+    notes: str = "",
+    actor: str | None = None,
+    acting_user_id: int | None = None,
+) -> None:
+    """Update a collection commitment and refresh verified financial scores if linked."""
+    acting_user = require_permission(con, acting_user_id, "manage_field_visits")
+    eff_actor = (actor or acting_user["username"]).strip()
+    if status not in COMMITMENT_STATUSES:
+        raise ValueError(f"Unsupported commitment status: {status}")
+
+    row = con.execute(
+        "SELECT account_code, run_id FROM collection_commitments WHERE commitment_id=?",
+        (int(commitment_id),),
+    ).fetchone()
+    if row is None:
+        raise ValueError("Collection commitment record not found.")
+    account_code, linked_run_id = row
+
+    now = datetime.now().isoformat(timespec="seconds")
+    con.execute(
+        """UPDATE collection_commitments
+           SET status=?, actual_received_amount=?, actual_received_date=?,
+               notes=?, updated_at=?
+           WHERE commitment_id=?""",
+        (
+            status,
+            float(max(0.0, actual_received_amount)),
+            actual_received_date,
+            notes.strip(),
+            now,
+            int(commitment_id),
+        ),
+    )
+    log_audit_event(
+        con,
+        actor=eff_actor,
+        action="collection_commitment_updated",
+        entity_type="collection_commitments",
+        entity_id=str(commitment_id),
+        details={"status": status, "actual_received_amount": float(actual_received_amount)},
+    )
+    if linked_run_id is not None:
+        _recompute_customer_row(con, int(linked_run_id), str(account_code))
+    con.commit()
+
+
+def evaluate_overdue_commitments(
+    con: sqlite3.Connection,
+    *,
+    as_of_date: str,
+    actor: str | None = None,
+    acting_user_id: int | None = None,
+) -> int:
+    """Mark overdue 'Open' commitments prior to as_of_date as 'Broken' and refresh scores."""
+    acting_user = require_permission(con, acting_user_id, "manage_field_visits")
+    eff_actor = (actor or acting_user["username"]).strip()
+    rows = con.execute(
+        "SELECT commitment_id, account_code, run_id FROM collection_commitments WHERE status='Open' AND promised_date < ?",
+        (as_of_date,),
+    ).fetchall()
+    now = datetime.now().isoformat(timespec="seconds")
+    updated = 0
+    touched: set[tuple[int, str]] = set()
+    for cid, acc, r_id in rows:
+        con.execute(
+            "UPDATE collection_commitments SET status='Broken', updated_at=? WHERE commitment_id=?",
+            (now, int(cid)),
+        )
+        updated += 1
+        if r_id is not None:
+            touched.add((int(r_id), str(acc)))
+    for r_id, acc in touched:
+        _recompute_customer_row(con, r_id, acc)
+    if updated:
+        log_audit_event(
+            con,
+            actor=eff_actor,
+            action="commitments_evaluated_broken",
+            entity_type="collection_commitments",
+            entity_id=as_of_date,
+            details={"marked_broken": updated},
+        )
+    con.commit()
+    return updated
+
+
+def load_collection_commitments(con: sqlite3.Connection) -> pd.DataFrame:
+    """Load persisted customer collection commitments ordered by due date."""
+    return pd.read_sql_query(
+        """SELECT commitment_id, run_id, account_code, account_name, promised_date,
+                  promised_amount, status, actual_received_amount, actual_received_date,
+                  assigned_rep, notes, created_by, updated_at
+           FROM collection_commitments
+           ORDER BY promised_date ASC, commitment_id DESC""",
+        con,
     )
