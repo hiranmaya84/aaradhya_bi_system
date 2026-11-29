@@ -96,7 +96,7 @@ def test_fin_01_to_06_and_11_to_15_real_seed_and_synthetic(tmp_path: Path):
     backup_dir = tmp_path / "backups"
     con = init_db(data_dir / "test.sqlite", data_dir, archive_dir, backup_dir)
     try:
-        assert get_schema_version(con) == CURRENT_SCHEMA_VERSION == 9
+        assert get_schema_version(con) == CURRENT_SCHEMA_VERSION == 10
         admin_id = create_first_admin(
             con, username="admin1", display_name="Admin", password=PW, password_confirmation=PW
         )

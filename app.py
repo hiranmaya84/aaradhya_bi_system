@@ -57,7 +57,7 @@ CON = get_db_connection(str(DB_PATH), str(DATA_DIR), str(ARCHIVE_DIR), str(BACKU
 
 st.title("Aaradhya Retail Chemist Intelligence")
 st.caption(
-    "Standalone Marg ERP9 export intelligence + field visit management · Snapshot-preserving · SQLite-backed · App v1.8.1 · Scoring methodology "
+    "Standalone Marg ERP9 export intelligence + field visit management · Snapshot-preserving · SQLite-backed · App v1.9.0 · Scoring methodology "
     + METHOD_VERSION
 )
 

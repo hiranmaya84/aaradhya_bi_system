@@ -18,6 +18,11 @@ from core.auth import (
     list_users,
     update_user_role,
 )
+from core.data_quality import (
+    load_module_config,
+    load_unit_conversions,
+    upsert_product_unit_conversion,
+)
 from core.database import load_audit_log
 
 
@@ -214,6 +219,49 @@ def render_settings_admin_section(
                             st.rerun()
                         except Exception as exc:
                             st.error(str(exc))
+
+    st.divider()
+    st.markdown("**Approved Product Unit Conversions & Module Config**")
+    st.caption(
+        "Define approved multi-unit conversion multipliers (e.g., BOX -> PCS) before aggregating mixed inventory units."
+    )
+    conv_df = load_unit_conversions(con)
+    if not conv_df.empty:
+        st.dataframe(conv_df, width="stretch", hide_index=True, alt="Approved product unit conversions")
+    if can_thresholds:
+        with st.form("unit_conversion_form", clear_on_submit=True):
+            uc1, uc2, uc3, uc4 = st.columns(4)
+            uc_code = uc1.text_input("Product code", key="uc_prod_code")
+            uc_src = uc2.text_input("Source unit (e.g. BOX)", key="uc_src_unit")
+            uc_tgt = uc3.text_input("Target unit (e.g. PCS)", value="PCS", key="uc_tgt_unit")
+            uc_mult = float(uc4.number_input("Multiplier", min_value=0.0001, value=10.0, step=1.0, key="uc_mult"))
+            uc5, uc6 = st.columns(2)
+            uc_from = uc5.text_input("Valid from (YYYY-MM-DD)", value="2026-04-01", key="uc_from")
+            uc_stat = uc6.selectbox("Status", ["Active", "Inactive"], key="uc_stat")
+            if st.form_submit_button("Save unit conversion"):
+                try:
+                    upsert_product_unit_conversion(
+                        con,
+                        product_code=uc_code,
+                        source_unit=uc_src,
+                        target_unit=uc_tgt,
+                        multiplier=uc_mult,
+                        valid_from=uc_from,
+                        status=uc_stat,
+                        acting_user_id=user_id,
+                        actor=actor,
+                    )
+                    st.session_state["settings_msg"] = f"Saved unit conversion for '{uc_code.strip().upper()}'."
+                    st.rerun()
+                except Exception as exc:
+                    st.error(str(exc))
+
+        mod_cfg_df = load_module_config(con)
+        if not mod_cfg_df.empty:
+            with st.expander("Central module configuration registry"):
+                st.dataframe(mod_cfg_df, width="stretch", hide_index=True, alt="Module configuration registry")
+    else:
+        st.info(f"Role **{role}** cannot modify unit conversions or module configuration.")
 
     st.divider()
     st.markdown("**Application audit log**")

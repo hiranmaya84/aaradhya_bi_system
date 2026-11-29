@@ -1,4 +1,4 @@
-# Aaradhya Continuous BI System — v1.8.1
+# Aaradhya Continuous BI System — v1.9.0
 
 Standalone local business intelligence, operational action centre, field-visit management, quota tracking, and ledger reconciliation system for **Aaradhya Pharmaceuticals** (College Road, Padampur, Bargarh, Odisha).
 

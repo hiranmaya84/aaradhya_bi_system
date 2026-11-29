@@ -28,6 +28,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "default_period": "Daily operations",
         "matrix_top_products": 25,
     },
+    "data_quality": {
+        "high_confidence_min": 95.0,
+        "review_confidence_min": 80.0,
+    },
+    "marg_schema": {
+        "mapping_version": "1.9.0",
+        "tables": {},
+    },
 }
 
 

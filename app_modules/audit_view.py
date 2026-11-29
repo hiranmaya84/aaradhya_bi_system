@@ -17,7 +17,14 @@ from core.backup_restore import (
     create_full_backup_bundle,
     restore_from_backup_bytes,
 )
+from core.config import load_config
 from core.data_import import analyze_zip
+from core.data_quality import (
+    evaluate_snapshot_data_quality,
+    load_calculation_audit,
+    load_snapshot_data_quality,
+    save_snapshot_data_quality,
+)
 from core.database import (
     delete_snapshot,
     ensure_invoice_detail,
@@ -27,6 +34,7 @@ from core.database import (
     load_invoice_lines,
     load_invoices,
     load_monthly,
+    load_snapshot_zip_bytes,
     log_audit_event,
     log_import_attempt,
     save_snapshot,
@@ -383,6 +391,105 @@ def render_audit_history_tab(
                     else:
                         st.error(msg_del)
 
+    st.divider()
+    st.subheader("Data Quality Centre & Marg Schema Discovery")
+    st.caption(
+        "Evaluates source completeness, inventory/batch integrity, unit consistency, and salesman attribution "
+        "(95–100% High confidence · 80–94% Review recommended · <80% Restricted)."
+    )
+    dq_cfg = load_config()
+    dq_persisted = load_snapshot_data_quality(con, selected.snapshot_key)
+    zip_bytes = load_snapshot_zip_bytes(archive_dir, str(selected.source_file), str(selected.sha256))
+
+    dq_run_requested = st.button(
+        "Run / refresh Data Quality & Schema Discovery",
+        key="run_dq_discovery_btn",
+    )
+    if (dq_persisted.empty or dq_run_requested) and zip_bytes is not None:
+        try:
+            dq_live = evaluate_snapshot_data_quality(zip_bytes, cfg=dq_cfg, con=con)
+            save_snapshot_data_quality(
+                con,
+                snapshot_key=str(selected.snapshot_key),
+                dq_result=dq_live,
+                run_by=actor,
+            )
+            st.session_state["dq_live_discovery"] = dq_live
+            dq_persisted = load_snapshot_data_quality(con, selected.snapshot_key)
+            if dq_run_requested:
+                st.success("Data quality & Marg schema audit updated for the selected snapshot.")
+        except Exception as exc:
+            st.error(f"Data quality evaluation failed: {exc}")
+
+    if dq_persisted.empty:
+        st.info("Archived source ZIP unavailable for automated schema discovery on this snapshot.")
+    else:
+        st.dataframe(
+            dq_persisted[
+                [
+                    "module",
+                    "quality_pct",
+                    "confidence_band",
+                    "numerator",
+                    "denominator",
+                    "computed_at",
+                ]
+            ],
+            width="stretch",
+            hide_index=True,
+            alt="Module data quality confidence scores",
+        )
+        all_dq_excs: list[dict] = []
+        for raw_exc in dq_persisted["exceptions_json"].tolist():
+            try:
+                all_dq_excs.extend(json.loads(raw_exc or "[]"))
+            except Exception:
+                continue
+        if all_dq_excs:
+            with st.expander("Data governance exceptions & quarantine summary"):
+                st.dataframe(
+                    pd.DataFrame(all_dq_excs),
+                    width="stretch",
+                    hide_index=True,
+                    alt="Data governance exceptions and quarantine counts",
+                )
+
+        if zip_bytes is not None:
+            dq_live = st.session_state.get("dq_live_discovery")
+            if dq_live is None:
+                try:
+                    dq_live = evaluate_snapshot_data_quality(zip_bytes, cfg=dq_cfg, con=con)
+                except Exception:
+                    dq_live = None
+            if dq_live is not None:
+                disc = dq_live["discovery"]
+                with st.expander("Marg ERP9 schema discovery & module readiness"):
+                    st.write(
+                        {
+                            "Schema mapping version": disc["schema_mapping_version"],
+                            "mdis TYPE counts": disc["mdis_types"],
+                            "Top pro UNIT values": disc["pro_units"],
+                            "Module readiness": disc["module_readiness"],
+                        }
+                    )
+                    st.dataframe(
+                        disc["inventory"],
+                        width="stretch",
+                        hide_index=True,
+                        alt="Marg ZIP table inventory and mapped column coverage",
+                    )
+
+        calc_hist = load_calculation_audit(con, snapshot_key=str(selected.snapshot_key), limit=50)
+        if not calc_hist.empty:
+            with st.expander("Calculation audit trail"):
+                st.dataframe(
+                    calc_hist,
+                    width="stretch",
+                    hide_index=True,
+                    alt="Deterministic calculation audit trail",
+                )
+
+    st.divider()
     st.subheader("Import history & error log")
     imp_df = load_import_audit(con)
     if imp_df.empty:

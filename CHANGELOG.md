@@ -2,6 +2,14 @@
 
 All notable changes to **Aaradhya Continuous BI System** are documented in this file.
 
+## [1.9.0] - 2026-11-29
+
+### Phase 1 Data Foundation, Marg Schema Discovery & Data Quality Centre
+- **Marg ERP9 Schema Discovery & Versioned Mapping (`core/marg_schema_map.py`, `config.yaml`):** Formalized table/column mappings (`SCHEMA_MAPPING_VERSION = "1.9.0"`) across commercial, accounting, batch inventory (`probat.csv`, `pro.csv`), voucher (`mdis.TYPE`), and salesman (`MR`/`ASM`/`RSM`/`DSM`) tables with graceful optional-table fallback.
+- **Data Governance, Validation & Confidence Engine (`core/data_quality.py`):** Implemented Section 5 validation rules, `High confidence` (`95–100%`) / `Review recommended` (`80–94%`) / `Restricted` (`<80%`) module confidence scoring, `pro.BALANCE` vs `SUM(probat.BALANCE)` stock control check, negative-stock / missing-`EXP` / duplicate-batch / unmapped-rep detection, and strict unit compatibility enforcement (`product_unit_conversions`).
+- **Migration v10 (`core/migrations.py`):** Added 4 additive tables (`product_unit_conversions`, `module_config`, `calculation_audit`, `snapshot_data_quality`) while preserving all v1–v9 snapshots and accounting runs.
+- **UI & Release Deliverables (`app_modules/audit_view.py`, `app_modules/settings.py`, `RELEASE_NOTES_v1.9.0.md`):** Integrated the **Data Quality Centre & Marg Schema Discovery** panel, **Approved Product Unit Conversions** settings UI, and `P1-01`–`P1-14` acceptance tests (`tests/test_v19_phase1_foundation.py`).
+
 ## [1.8.1] - 2026-11-29
 
 ### Login Diagnostics, Recovery Guidance & Relaunch Persistence Coverage

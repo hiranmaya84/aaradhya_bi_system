@@ -1,4 +1,4 @@
-# Database Schema & Migration Reference (v1.8.0)
+# Database Schema & Migration Reference (v1.9.0)
 
 SQLite database path: `data/aaradhya_intelligence.sqlite` (`PRAGMA foreign_keys = ON`).
 
@@ -15,6 +15,7 @@ SQLite database path: `data/aaradhya_intelligence.sqlite` (`PRAGMA foreign_keys 
 | **7** | v1.7 sales targets & ledger reconciliation | `sales_targets` (`idx_targets_scope_period`), `ledger_imports`, `customer_receivables` (`idx_receivables_ledger_band`) |
 | **8** | v1.7.1 accounting reconciliation controls & audit trail | `financial_reconciliation_runs`, `financial_account_controls`, `financial_open_items` (`idx_fin_open_items_run_acc`), `financial_adjustments`, `financial_allocations`, `financial_reconciliation_exceptions`, `financial_customer_metrics` (`idx_fin_cust_metrics_run_status`) |
 | **9** | v1.8.0 collection commitments & financial risk scoring | `collection_commitments` (`idx_coll_commitments_acc_status`), `financial_customer_metrics` payment lag, credit limit utilisation, & verified score columns |
+| **10** | v1.9.0 Phase 1 data governance, unit conversions & calculation audit | `product_unit_conversions` (`idx_unit_conv_prod_status`), `module_config`, `calculation_audit` (`idx_calc_audit_snap_mod`), `snapshot_data_quality` (`idx_snap_dq_key`) |
 
 ## Table Summary
 

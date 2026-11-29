@@ -7,7 +7,7 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-CURRENT_SCHEMA_VERSION = 9
+CURRENT_SCHEMA_VERSION = 10
 
 
 def _ensure_migrations_table(con: sqlite3.Connection) -> None:
@@ -714,6 +714,79 @@ def _migration_9_v18_commitments_and_financial_scoring(con: sqlite3.Connection) 
             con.execute(f"ALTER TABLE financial_customer_metrics ADD COLUMN {cname} {ctype}")
 
 
+def _migration_10_v19_data_foundation(con: sqlite3.Connection) -> None:
+    """Add v1.9 Phase 1 data governance, unit conversions, calculation audit, and module config tables."""
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS product_unit_conversions (
+            conversion_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_code TEXT NOT NULL,
+            source_unit TEXT NOT NULL,
+            target_unit TEXT NOT NULL,
+            multiplier REAL NOT NULL,
+            valid_from TEXT NOT NULL,
+            valid_to TEXT,
+            approved_by TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'Active',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(product_code, source_unit, target_unit, valid_from)
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_unit_conv_prod_status ON product_unit_conversions(product_code, status)"
+    )
+
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS module_config (
+            config_key TEXT PRIMARY KEY,
+            config_value TEXT NOT NULL,
+            updated_by TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            config_version TEXT NOT NULL
+        )"""
+    )
+
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS calculation_audit (
+            audit_calc_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            snapshot_key TEXT NOT NULL,
+            module TEXT NOT NULL,
+            calculation_name TEXT NOT NULL,
+            calculation_version TEXT NOT NULL,
+            source_table TEXT NOT NULL,
+            source_row_count INTEGER NOT NULL,
+            excluded_row_count INTEGER NOT NULL,
+            run_status TEXT NOT NULL,
+            error_summary TEXT,
+            run_by TEXT NOT NULL,
+            run_at TEXT NOT NULL
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_calc_audit_snap_mod ON calculation_audit(snapshot_key, module, run_at DESC)"
+    )
+
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS snapshot_data_quality (
+            dq_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            snapshot_key TEXT NOT NULL,
+            module TEXT NOT NULL,
+            quality_pct REAL NOT NULL,
+            confidence_band TEXT NOT NULL,
+            numerator INTEGER NOT NULL,
+            denominator INTEGER NOT NULL,
+            summary_json TEXT NOT NULL,
+            exceptions_json TEXT NOT NULL,
+            computed_at TEXT NOT NULL,
+            calculation_version TEXT NOT NULL,
+            UNIQUE(snapshot_key, module, calculation_version)
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_snap_dq_key ON snapshot_data_quality(snapshot_key)"
+    )
+
+
 MIGRATIONS: list[tuple[int, str, callable]] = [
     (1, "v1.5 baseline tables and query indexes", _migration_1_v15_baseline_indexes),
     (2, "v1.6 phase 2 normalized master/lines and audit tables", _migration_2_v16_phase2_tables),
@@ -724,6 +797,7 @@ MIGRATIONS: list[tuple[int, str, callable]] = [
     (7, "v1.7 sales targets and ledger receivables reconciliation", _migration_7_v17_targets_and_ledger),
     (8, "v1.7.1 accounting reconciliation run, control, open-item, and allocation tables", _migration_8_v17_accounting_reconciliation),
     (9, "v1.8 collection commitments and Phase 6 verified financial risk scoring", _migration_9_v18_commitments_and_financial_scoring),
+    (10, "v1.9 phase 1 data foundation, unit conversions, calculation audit, and quality scoring", _migration_10_v19_data_foundation),
 ]
 
 
