@@ -18,6 +18,7 @@ from app_modules.dashboard import render_management_dashboard
 from app_modules.financial_reconciliation_view import (
     render_financial_reconciliation_dashboard,
 )
+from app_modules.help_view import render_help_guide_section
 from app_modules.navigation import resolve_user_and_navigation
 from app_modules.product_intelligence import (
     render_basket_cross_sell_tab,
@@ -91,6 +92,14 @@ if selected_section == "Settings & Administration":
         config_path=APP_DIR / "config.yaml",
         log_dir=LOG_DIR,
         current_user=current_user,
+    )
+    st.stop()
+
+if selected_section == "Help & Report Guide":
+    render_help_guide_section(
+        help_md_path=APP_DIR / "docs" / "USER_REPORTS_HELP.md",
+        cfg=CFG,
+        user_role=current_user.get("role"),
     )
     st.stop()
 

@@ -145,6 +145,7 @@ def test_release_zip_contents_and_fresh_install_apptest(
         assert "aaradhya_bi_system_v1.8.1/README.md" in names
         assert "aaradhya_bi_system_v1.8.1/CHANGELOG.md" in names
         assert "aaradhya_bi_system_v1.8.1/docs/DATABASE_SCHEMA.md" in names
+        assert "aaradhya_bi_system_v1.8.1/docs/USER_REPORTS_HELP.md" in names
         assert "aaradhya_bi_system_v1.8.1/config.yaml" in names
         assert "aaradhya_bi_system_v1.8.1/requirements.txt" in names
         assert "aaradhya_bi_system_v1.8.1/run_windows.bat" in names

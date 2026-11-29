@@ -29,6 +29,7 @@ NAV_SECTIONS = (
     "Reports & Alerts",
     "Data & Audit Centre",
     "Settings & Administration",
+    "Help & Report Guide",
 )
 
 ROLE_PERMISSIONS: dict[str, tuple[str, ...]] = {
@@ -41,17 +42,20 @@ ROLE_PERMISSIONS: dict[str, tuple[str, ...]] = {
         "Sales Team & Territory",
         "Action Centre",
         "Reports & Alerts",
+        "Help & Report Guide",
     ),
     "Sales Representative": (
         "Management Dashboard",
         "Customer Intelligence",
         "Sales Team & Territory",
         "Action Centre",
+        "Help & Report Guide",
     ),
     "Read-only": (
         "Management Dashboard",
         "Sales Intelligence",
         "Reports & Alerts",
+        "Help & Report Guide",
     ),
 }
 

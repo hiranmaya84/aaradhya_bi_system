@@ -9,6 +9,7 @@ import pandas as pd
 import streamlit as st
 
 from app_modules.common import csv_download
+from app_modules.help_view import render_inline_report_help
 from core.alert_engine import acknowledge_alert, load_alerts, sync_alerts
 from core.database import (
     ensure_invoice_detail,
@@ -157,6 +158,7 @@ def render_reports_and_alerts_section(
         format_func=lambda nm: f"{nm} ({freq_lookup[nm]})",
         key="structured_report_select",
     )
+    render_inline_report_help(sel_report)
 
     fin_runs = load_financial_reconciliation_runs(con)
     fin_meta = fin_runs.iloc[0].to_dict() if not fin_runs.empty else None

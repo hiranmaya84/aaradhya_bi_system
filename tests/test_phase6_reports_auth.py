@@ -12,9 +12,11 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from app_modules.help_view import REPORT_HELP_GUIDE
 from core.alert_engine import acknowledge_alert, load_alerts, sync_alerts
 from core.auth import (
     NAV_SECTIONS,
+    ROLES,
     authenticate_user,
     create_first_admin,
     create_user,
@@ -318,5 +320,75 @@ def test_apptest_navigate_all_nine_sections(tmp_path: Path, monkeypatch: pytest.
             at.radio(key="main_nav_section").set_value(section).run()
             assert not at.exception, f"Section '{section}' raised: {[e.value for e in at.exception]}"
             assert not at.error, f"Section '{section}' error: {[e.value for e in at.error]}"
+    finally:
+        st.cache_resource.clear()
+
+
+def test_help_report_guide_integration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Verify Help & Report Guide covers every report pack, loads docs/USER_REPORTS_HELP.md, and filters cleanly."""
+    help_doc = PROJECT_ROOT / "docs" / "USER_REPORTS_HELP.md"
+    assert help_doc.exists()
+    doc_text = help_doc.read_text(encoding="utf-8")
+
+    help_names = {str(item["name"]) for item in REPORT_HELP_GUIDE}
+    for report_name, _ in REPORT_CATALOG:
+        assert report_name in help_names
+        assert report_name in doc_text
+
+    for role in ROLES:
+        assert "Help & Report Guide" in get_allowed_sections(role)
+
+    data_dir = tmp_path / "data"
+    archive_dir = tmp_path / "snapshots"
+    backup_dir = tmp_path / "backups"
+    log_dir = tmp_path / "logs"
+    db_path = data_dir / "aaradhya_intelligence.sqlite"
+    con = init_db(db_path, data_dir, archive_dir, backup_dir)
+    try:
+        admin_id = create_first_admin(
+            con,
+            username="admin1",
+            display_name="Admin User",
+            password="AdminPass#2026",
+            password_confirmation="AdminPass#2026",
+        )
+        create_user(
+            con,
+            username="viewer1",
+            display_name="Viewer",
+            role="Read-only",
+            password="ViewerPass#2026",
+            password_confirmation="ViewerPass#2026",
+            acting_user_id=admin_id,
+        )
+    finally:
+        con.close()
+
+    monkeypatch.setenv("AARADHYA_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("AARADHYA_ARCHIVE_DIR", str(archive_dir))
+    monkeypatch.setenv("AARADHYA_BACKUP_DIR", str(backup_dir))
+    monkeypatch.setenv("AARADHYA_LOG_DIR", str(log_dir))
+    monkeypatch.setenv("AARADHYA_DB_PATH", str(db_path))
+    st.cache_resource.clear()
+
+    try:
+        at = AppTest.from_file(str(APP_PATH), default_timeout=45).run()
+        at.text_input[0].set_value("viewer1")
+        at.text_input[1].set_value("ViewerPass#2026")
+        at.form_submit_button[0].click().run()
+        assert not at.exception
+
+        # Works even when snapshots are empty
+        at.radio(key="main_nav_section").set_value("Help & Report Guide").run()
+        assert not at.exception
+        assert not at.error
+        assert any("Help & report guide" in s.value for s in at.subheader)
+
+        # Filter by Weekly cadence and search query
+        at.segmented_control(key="help_report_freq_filter").set_value("Weekly").run()
+        assert not at.exception
+        at.text_input(key="help_report_search").set_value("reconciliation").run()
+        assert not at.exception
+        assert any("Accounting & receivables reconciliation report" in e.label for e in at.expander)
     finally:
         st.cache_resource.clear()
