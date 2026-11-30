@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import numpy as np
 import pandas as pd
@@ -729,10 +729,12 @@ def compute_sales_trends(invdf: pd.DataFrame, cutoff_date: str) -> dict:
 
 
 def compute_sales_concentration(cust: pd.DataFrame) -> dict:
-    """Identify Top 10 / Top 20 customer concentration and largest 3-month declines."""
+    """Identify Top 5 / Top 10 / Top 20 customer concentration and largest 3-month declines."""
     if cust is None or cust.empty:
         return {
             "total_sales": 0.0,
+            "top_5_sales": 0.0,
+            "top_5_share_pct": 0.0,
             "top_10_sales": 0.0,
             "top_10_share_pct": 0.0,
             "top_20_sales": 0.0,
@@ -746,8 +748,10 @@ def compute_sales_concentration(cust: pd.DataFrame) -> dict:
     ranked["sales_share_pct"] = (ranked["total_sales"] / total * 100).round(2) if total > 0 else 0.0
     ranked["cumulative_share_pct"] = ranked["sales_share_pct"].cumsum().round(2)
 
+    top5 = ranked.head(5)
     top10 = ranked.head(10)
     top20 = ranked.head(20)
+    top5_sales = float(top5["total_sales"].sum())
     top10_sales = float(top10["total_sales"].sum())
     top20_sales = float(top20["total_sales"].sum())
 
@@ -763,6 +767,8 @@ def compute_sales_concentration(cust: pd.DataFrame) -> dict:
 
     return {
         "total_sales": total,
+        "top_5_sales": top5_sales,
+        "top_5_share_pct": round(top5_sales / total * 100, 1) if total > 0 else 0.0,
         "top_10_sales": top10_sales,
         "top_10_share_pct": round(top10_sales / total * 100, 1) if total > 0 else 0.0,
         "top_20_sales": top20_sales,
@@ -1201,3 +1207,157 @@ def compute_customer_reorder_cadence(
         ),
     }
     return {"detail": out, "summary": summary}
+
+
+def classify_cycle_confidence(distinct_order_days: int, cadence_cv: float | None) -> str:
+    """Assign Section 9.4 purchase-cycle confidence label (High / Medium / Low / Insufficient)."""
+    if distinct_order_days < 3 or cadence_cv is None or pd.isna(cadence_cv):
+        return "Insufficient"
+    if distinct_order_days >= 6 and float(cadence_cv) <= 0.45:
+        return "High"
+    if distinct_order_days >= 4 and float(cadence_cv) <= 0.75:
+        return "Medium"
+    return "Low"
+
+
+def sync_phase3_sales_and_cycles(
+    con,
+    *,
+    snapshot_key: str,
+    cust_df: pd.DataFrame,
+    invdf: pd.DataFrame,
+    lines_df: pd.DataFrame | None,
+    cutoff_date: str,
+    run_by: str = "system",
+) -> dict[str, int]:
+    """Persist Phase 3 monthly sales_metrics and customer_sales_cycles rows deterministically."""
+    from core.data_quality import record_calculation_audit
+
+    now = datetime.now().isoformat(timespec="seconds")
+    con.execute("DELETE FROM sales_metrics WHERE snapshot_key=?", (snapshot_key,))
+    con.execute("DELETE FROM customer_sales_cycles WHERE snapshot_key=?", (snapshot_key,))
+
+    # 1. Monthly sales_metrics (keeping validated mdis.FINAL and unreconciled dis.AMMMOUNT strictly separated)
+    sm_count = 0
+    if invdf is not None and not invdf.empty:
+        iv = invdf.copy()
+        iv["dt"] = pd.to_datetime(iv["invoice_date"], errors="coerce")
+        iv = iv[iv["dt"].notna()].copy()
+        iv["ym"] = iv["dt"].dt.strftime("%Y-%m")
+        line_by_ym: dict[str, float] = {}
+        if lines_df is not None and not lines_df.empty and "invoice_date" in lines_df.columns:
+            ld = lines_df.copy()
+            ld["dt"] = pd.to_datetime(ld["invoice_date"], errors="coerce")
+            ld = ld[ld["dt"].notna()].copy()
+            ld["ym"] = ld["dt"].dt.strftime("%Y-%m")
+            line_by_ym = {
+                str(ym): float(s)
+                for ym, s in ld.groupby("ym")["line_amount"].sum().items()
+            }
+
+        m_agg = (
+            iv.groupby("ym", as_index=False)
+            .agg(
+                period_start=("dt", lambda s: s.min().strftime("%Y-%m-%d")),
+                period_end=("dt", lambda s: s.max().strftime("%Y-%m-%d")),
+                invoice_count=("invoice_key", "nunique"),
+                validated_sales=("final_amount", "sum"),
+            )
+            .sort_values("ym")
+        )
+        con.executemany(
+            """INSERT INTO sales_metrics
+               (snapshot_key, period_type, period_start, period_end, customer_code, product_code,
+                category, salesman_code, invoice_count, quantity, validated_sales, line_sales_unreconciled,
+                return_amount, calculation_version, created_at)
+               VALUES (?, 'Monthly', ?, ?, NULL, NULL, NULL, NULL, ?, NULL, ?, ?, NULL, '2.0.0', ?)""",
+            [
+                (
+                    snapshot_key,
+                    str(r["period_start"]),
+                    str(r["period_end"]),
+                    int(r["invoice_count"]),
+                    float(r["validated_sales"]),
+                    line_by_ym.get(str(r["ym"]), None),
+                    now,
+                )
+                for _, r in m_agg.iterrows()
+            ],
+        )
+        sm_count = len(m_agg)
+
+    # 2. Customer sales cycles
+    cad = compute_customer_reorder_cadence(cust_df, invdf, cutoff_date)
+    det = cad["detail"]
+    first_map: dict[str, str] = {}
+    if invdf is not None and not invdf.empty:
+        iv_f = invdf.copy()
+        iv_f["dt"] = pd.to_datetime(iv_f["invoice_date"], errors="coerce")
+        iv_f = iv_f[iv_f["dt"].notna()]
+        first_map = {
+            str(c): d.strftime("%Y-%m-%d")
+            for c, d in iv_f.groupby("customer_code")["dt"].min().items()
+        }
+
+    if not det.empty:
+        con.executemany(
+            """INSERT INTO customer_sales_cycles
+               (snapshot_key, customer_code, product_code, first_purchase_date, last_purchase_date,
+                purchase_count, avg_days_between_orders, expected_next_purchase_date, observed_cycle_days,
+                cycle_confidence, created_at)
+               VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            [
+                (
+                    snapshot_key,
+                    str(r["code"]),
+                    first_map.get(str(r["code"]), str(r["last_purchase"])),
+                    str(r["last_purchase"]),
+                    int(r["distinct_order_days"]),
+                    None if pd.isna(r["mean_cycle_days"]) else float(r["mean_cycle_days"]),
+                    str(r["expected_next_date"]) or None,
+                    None if pd.isna(r["median_cycle_days"]) else float(r["median_cycle_days"]),
+                    classify_cycle_confidence(
+                        int(r["distinct_order_days"]),
+                        None if pd.isna(r["cadence_cv"]) else float(r["cadence_cv"]),
+                    ),
+                    now,
+                )
+                for _, r in det.iterrows()
+            ],
+        )
+
+    con.commit()
+    record_calculation_audit(
+        con,
+        snapshot_key=snapshot_key,
+        module="Advanced Sales Intelligence",
+        calculation_name="sales_metrics_and_cycles",
+        calculation_version="2.0.0",
+        source_table="invoice_sales + invoice_lines",
+        source_row_count=len(invdf) if invdf is not None else 0,
+        excluded_row_count=0,
+        run_status="Success",
+        run_by=run_by,
+    )
+    return {"sales_metrics": sm_count, "customer_sales_cycles": len(det)}
+
+
+def load_customer_sales_cycles(con, snapshot_key: str) -> pd.DataFrame:
+    """Load persisted customer_sales_cycles rows."""
+    return pd.read_sql_query(
+        """SELECT customer_code, first_purchase_date, last_purchase_date, purchase_count,
+                  avg_days_between_orders, expected_next_purchase_date, observed_cycle_days, cycle_confidence
+           FROM customer_sales_cycles WHERE snapshot_key=? ORDER BY purchase_count DESC""",
+        con,
+        params=(snapshot_key,),
+    )
+
+
+def load_sales_metrics(con, snapshot_key: str) -> pd.DataFrame:
+    """Load persisted sales_metrics rows."""
+    return pd.read_sql_query(
+        """SELECT period_type, period_start, period_end, invoice_count, validated_sales, line_sales_unreconciled
+           FROM sales_metrics WHERE snapshot_key=? ORDER BY period_start""",
+        con,
+        params=(snapshot_key,),
+    )

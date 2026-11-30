@@ -49,7 +49,7 @@ def test_v18_real_seed_receipt_vouchers_reconciled_and_stapkz_diagnosed(tmp_path
     backup_dir = tmp_path / "backups"
     con = init_db(data_dir / "test.sqlite", data_dir, archive_dir, backup_dir)
     try:
-        assert get_schema_version(con) == CURRENT_SCHEMA_VERSION == 10
+        assert get_schema_version(con) == CURRENT_SCHEMA_VERSION >= 11
         admin_id = create_first_admin(
             con, username="admin1", display_name="Admin", password=PW, password_confirmation=PW
         )

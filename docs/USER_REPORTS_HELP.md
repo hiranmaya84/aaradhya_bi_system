@@ -33,6 +33,7 @@ All structured reports can be previewed on screen, exported to **Multi-Sheet Exc
 | **Sales performance report** | Weekly | Management, Sales Manager | Weekly & monthly trends, Top 10 / Top 20 customer concentration, top 20 accounts |
 | **Customer growth report** | Weekly | Management, Sales Manager | Growth Opportunity Ranking (`growth_score`), behavioural score, breadth, 3-month trend |
 | **Product intelligence report** | Weekly | Management, Purchase/Category Lead | Top 100 matched SKUs by unreconciled `dis.AMMMOUNT`, customer penetration, overrides |
+| **Inventory stock & expiry report** | Weekly | Management, Purchase Lead, Sales Manager | Stock movement reconciliation, slow/non-moving velocity, stock coverage, separated expired vs near-expiry batches |
 | **Territory coverage report** | Weekly | Sales Manager, Sales Rep | Area/territory visit coverage gaps (`No completed visit`, `>60 days`) & planning priority |
 | **Accounting & receivables reconciliation report** | Weekly | Administrator, Management, Accounts | Reconciled debtor balances, 6-bucket `DUEDATE` ageing, Financial Risk Score, exceptions, collection commitments |
 | **Monthly management review** | Monthly | Management, Administrator | Monthly & quarterly revenue summary plus customer behavioural segment breakdown |
@@ -110,6 +111,17 @@ All structured reports can be previewed on screen, exported to **Multi-Sheet Exc
 - **How to use it:**
   1. Monitor category/SKU customer penetration to spot hero products with wide reach vs niche lines bought by only a few chemists.
   2. If product names or categories need standardization for internal reporting, record an approved mapping under **Product Intelligence → Product analysis & matrix** (preserved across future snapshot imports).
+
+---
+
+### 3.6b Inventory Stock & Expiry Report (`Weekly`)
+- **Excel Sheets / PDF Tables:**
+  - `Inventory Stock Control`: Product-level opening, purchase, sales, returns, actual vs expected closing quantities, `quantity_confidence`, velocity class (`Fast moving`, `Moving`, `Slow moving`, `Non-moving`), coverage days, and suggested reorder quantities.
+  - `Batch Expiry Exposure`: Positive-stock batches in `Expired`, `0–30 days`, `31–60 days`, `61–90 days`, and `Unknown` buckets with validated `batch_value` where `PRATE`/`LPRATE` cost is valid.
+- **How to use it:**
+  1. Keep `Expired` stock strictly isolated from near-expiry `0–30 day` batches when assigning field or supplier return actions.
+  2. Review `Critical` stock-outs and `Suggested Reorder Qty` before ordering.
+  3. Investigate negative stock and movement mismatches under **Inventory Intelligence**.
 
 ---
 

@@ -23,6 +23,15 @@ from core.database import (
     update_visit_followup,
 )
 from core.formatting import format_inr
+from core.financial_reconciliation import (
+    load_financial_customer_metrics,
+    load_financial_reconciliation_runs,
+)
+from core.rep_intelligence import (
+    compute_rep_scorecard,
+    filter_dataframe_for_rep_role,
+    save_rep_performance_metrics,
+)
 from core.sales_calculations import (
     STANDARD_VISIT_OUTCOMES,
     VISIT_PRIORITIES,
@@ -675,4 +684,83 @@ def render_targets_attainment_tab(
                     st.rerun()
                 except Exception as exc:
                     st.error(str(exc))
+
+
+def render_rep_scorecard_tab(
+    con,
+    archive_dir: Path,
+    selected,
+    key: str,
+    cust: pd.DataFrame,
+    cfg: dict,
+    *,
+    current_user: dict,
+) -> None:
+    """Render Phase 4 Sales Representative Intelligence & Normalized Weighted Scorecard."""
+    st.subheader("Sales representative scorecard & attribution")
+    st.caption(
+        "Attributed strictly via BI customer_assignments (unmapped customers stay in Unassigned). "
+        "Missing targets or financial data are excluded from weight denominator rather than penalized."
+    )
+
+    conv_win = int(
+        st.segmented_control(
+            "Productive visit conversion window (days)",
+            [7, 14, 30],
+            default=int(cfg.get("rep_scorecard", {}).get("visit_productivity_window_days", 14)),
+            key="rep_sc_win_seg",
+        )
+        or 14
+    )
+
+    ensure_invoice_detail(con, archive_dir, selected)
+    invdf = load_invoices(con, key)
+    visits = load_field_visits(con)
+    followups = load_visit_followups(con)
+    assignments = load_customer_assignments(con)
+    targets = load_sales_targets(con)
+    fin_runs = load_financial_reconciliation_runs(con)
+    fin_metrics = (
+        load_financial_customer_metrics(con, int(fin_runs.iloc[0]["run_id"]))
+        if not fin_runs.empty
+        else pd.DataFrame()
+    )
+
+    rep_df = compute_rep_scorecard(
+        cust_df=cust,
+        invdf=invdf,
+        visits_df=visits,
+        followups_df=followups,
+        assignments_df=assignments,
+        targets_df=targets,
+        fin_metrics_df=fin_metrics,
+        cutoff_date=str(selected.cutoff_date),
+        window_days=conv_win,
+        cfg=cfg,
+    )
+    save_rep_performance_metrics(
+        con,
+        snapshot_key=key,
+        rep_df=rep_df,
+        period_start=str(selected.period_start),
+        period_end=str(selected.period_end),
+        run_by=str(current_user.get("username", "system")),
+    )
+
+    scoped = filter_dataframe_for_rep_role(rep_df, current_user=current_user, rep_col="salesman_code")
+    if str(current_user.get("role", "")) == "Sales Representative":
+        st.info("Sales Representative scope active: showing only your assigned representative record.", icon=":material/lock:")
+
+    if scoped.empty:
+        st.info("No representative scorecard rows match your current scope/assignments.")
+        return
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Representatives tracked", f"{len(scoped[scoped['salesman_code'] != 'Unassigned']):,}")
+    k2.metric("Validated sales (attributed)", format_inr(float(scoped[scoped["salesman_code"] != "Unassigned"]["validated_sales"].sum())))
+    k3.metric("Productive visits", f"{int(scoped['productive_visit_count'].sum()):,}")
+    k4.metric("Unassigned sales", format_inr(float(rep_df.loc[rep_df["salesman_code"] == "Unassigned", "validated_sales"].sum())))
+
+    st.dataframe(scoped, width="stretch", height=360, hide_index=True, alt="Representative performance scorecard")
+    csv_download(scoped, "aaradhya_rep_scorecard.csv", "Download representative scorecard CSV")
 

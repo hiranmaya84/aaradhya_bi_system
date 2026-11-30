@@ -52,7 +52,7 @@ def test_v17_migration_and_reorder_cadence(tmp_path: Path):
     backup_dir = tmp_path / "backups"
     con = init_db(data_dir / "test.sqlite", data_dir, archive_dir, backup_dir)
     try:
-        assert get_schema_version(con) == CURRENT_SCHEMA_VERSION == 10
+        assert get_schema_version(con) == CURRENT_SCHEMA_VERSION >= 11
         tables = {
             r[0]
             for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()

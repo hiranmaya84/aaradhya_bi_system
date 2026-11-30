@@ -28,6 +28,7 @@ REPORT_CATALOG: list[tuple[str, str]] = [
     ("Sales performance report", "Weekly"),
     ("Customer growth report", "Weekly"),
     ("Product intelligence report", "Weekly"),
+    ("Inventory stock & expiry report", "Weekly"),
     ("Territory coverage report", "Weekly"),
     ("Accounting & receivables reconciliation report", "Weekly"),
     ("Monthly management review", "Monthly"),
@@ -53,6 +54,8 @@ def generate_report_bundle(
     fin_metrics_df: pd.DataFrame | None = None,
     fin_exceptions_df: pd.DataFrame | None = None,
     commitments_df: pd.DataFrame | None = None,
+    inv_products_df: pd.DataFrame | None = None,
+    inv_batches_df: pd.DataFrame | None = None,
 ) -> dict:
     """Generate structured summary metrics and DataFrame tables for any of the 8 Blueprint reports."""
     freq_map = dict(REPORT_CATALOG)
@@ -165,6 +168,25 @@ def generate_report_bundle(
             format_inr(float(prod_df["unreconciled_line_amount"].sum())) if not prod_df.empty else "₹0"
         )
         tables["Product Intelligence (Unreconciled dis.AMMMOUNT)"] = prod_df.head(100)
+
+    elif report_name == "Inventory stock & expiry report":
+        inv_p = inv_products_df if inv_products_df is not None else pd.DataFrame()
+        inv_b = inv_batches_df if inv_batches_df is not None else pd.DataFrame()
+        pos_b = inv_b[inv_b["quantity"] > 0] if not inv_b.empty else pd.DataFrame()
+        expired_b = pos_b[pos_b["expiry_bucket"] == "Expired"] if not pos_b.empty else pd.DataFrame()
+        near_b = (
+            pos_b[pos_b["expiry_bucket"].isin(["0-30 days", "31-60 days", "61-90 days"])]
+            if not pos_b.empty
+            else pd.DataFrame()
+        )
+        summary["Tracked inventory products"] = f"{len(inv_p):,}"
+        summary["Already expired batches"] = f"{len(expired_b):,}"
+        summary["Expiring 0-90d batches"] = f"{len(near_b):,}"
+        if not inv_p.empty:
+            tables["Inventory Stock Control"] = inv_p.head(200)
+        if not pos_b.empty:
+            exp_focus = pos_b[pos_b["expiry_bucket"].isin(["Expired", "0-30 days", "31-60 days", "61-90 days", "Unknown"])]
+            tables["Batch Expiry Exposure"] = (exp_focus if not exp_focus.empty else pos_b).head(200)
 
     elif report_name == "Territory coverage report":
         comp_visits = (

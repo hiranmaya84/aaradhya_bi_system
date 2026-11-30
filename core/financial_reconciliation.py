@@ -1572,3 +1572,213 @@ def load_collection_commitments(con: sqlite3.Connection) -> pd.DataFrame:
            ORDER BY promised_date ASC, commitment_id DESC""",
         con,
     )
+
+
+def load_financial_account_controls(con: sqlite3.Connection, run_id: int) -> pd.DataFrame:
+    """Load opening, debit, credit, closing, and ledger-control validation rows for run_id."""
+    df = pd.read_sql_query(
+        """SELECT account_code, account_name, account_group, account_group_desc, control_category,
+                  opening_balance, ledger_debits, ledger_credits, calculated_closing,
+                  marg_order_balance, ledger_difference, ledger_control_passed
+           FROM financial_account_controls WHERE run_id=? ORDER BY account_code""",
+        con,
+        params=(int(run_id),),
+    )
+    for col in ("opening_balance", "ledger_debits", "ledger_credits", "calculated_closing", "marg_order_balance", "ledger_difference"):
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0)
+    return df
+
+
+COLLECTION_EFFICIENCY_BASES = (
+    "Opening outstanding",
+    "Opening + Period debits",
+    "Period dues (overdue + current)",
+)
+
+
+def compute_collection_action_summary(
+    *,
+    metrics_df: pd.DataFrame,
+    account_controls_df: pd.DataFrame | None = None,
+    commitments_df: pd.DataFrame | None = None,
+    assignments_df: pd.DataFrame | None = None,
+    period_sales: float = 0.0,
+    collection_base_mode: str = "Opening + Period debits",
+    cfg: dict | None = None,
+) -> dict[str, Any]:
+    """
+    Compute Phase 5 Collection Action Centre efficiency metrics, prioritization queue, and rep summary.
+    Strictly gates validated collection efficiency when zero accounts reconcile (P5-01..P5-19).
+    """
+    if metrics_df is None or metrics_df.empty:
+        return {
+            "validated_available": False,
+            "block_reason": "No reconciled customer metrics available.",
+            "collection_efficiency_pct": None,
+            "collection_to_sales_pct": None,
+            "collection_base_mode": collection_base_mode,
+            "collection_base_amount": 0.0,
+            "total_collections": 0.0,
+            "action_queue": pd.DataFrame(),
+            "rep_summary": pd.DataFrame(),
+        }
+
+    reconciled = metrics_df[metrics_df["reconciliation_status"] == "Reconciled"].copy()
+    if reconciled.empty:
+        return {
+            "validated_available": False,
+            "block_reason": "Validation gate active: zero debtor accounts passed ledger & bill-wise reconciliation (P5-02).",
+            "collection_efficiency_pct": None,
+            "collection_to_sales_pct": None,
+            "collection_base_mode": collection_base_mode,
+            "collection_base_amount": 0.0,
+            "total_collections": 0.0,
+            "action_queue": pd.DataFrame(),
+            "rep_summary": pd.DataFrame(),
+        }
+
+    coll_cfg = (cfg or {}).get("collections", {})
+    crit_overdue = float(coll_cfg.get("critical_overdue_threshold", 75000.0))
+    high_overdue = float(coll_cfg.get("high_overdue_threshold", 25000.0))
+
+    rec_codes = set(reconciled["account_code"].astype(str).tolist())
+    ctrl = (
+        account_controls_df[account_controls_df["account_code"].astype(str).isin(rec_codes)].copy()
+        if account_controls_df is not None and not account_controls_df.empty
+        else pd.DataFrame()
+    )
+
+    total_collections = float(ctrl["ledger_credits"].sum()) if not ctrl.empty else 0.0
+    opening_pos = float(ctrl[ctrl["opening_balance"] > 0]["opening_balance"].sum()) if not ctrl.empty else 0.0
+    debits_sum = float(ctrl["ledger_debits"].sum()) if not ctrl.empty else 0.0
+    period_dues = float(
+        (
+            reconciled["bucket_current"]
+            + reconciled["bucket_1_30"]
+            + reconciled["bucket_31_60"]
+            + reconciled["bucket_61_90"]
+            + reconciled["bucket_90_plus"]
+        ).sum()
+    )
+
+    if collection_base_mode == "Opening outstanding":
+        base_amt = opening_pos
+    elif collection_base_mode == "Period dues (overdue + current)":
+        base_amt = period_dues
+    else:
+        base_amt = opening_pos + debits_sum
+
+    coll_eff = round(total_collections / base_amt * 100.0, 1) if base_amt > 0 else None
+    coll_vs_sales = round(total_collections / float(period_sales) * 100.0, 1) if period_sales > 0 else None
+
+    rep_map: dict[str, str] = {}
+    if assignments_df is not None and not assignments_df.empty:
+        for _, r in assignments_df.iterrows():
+            cc = str(r.get("customer_code", "")).strip()
+            rp = str(r.get("assigned_rep", "")).strip()
+            if cc and rp:
+                rep_map[cc] = rp
+
+    next_comm_map: dict[str, tuple[str, float]] = {}
+    if commitments_df is not None and not commitments_df.empty:
+        open_c = commitments_df[commitments_df["status"] == "Open"].sort_values("promised_date")
+        for _, cr in open_c.iterrows():
+            ac = str(cr["account_code"])
+            if ac not in next_comm_map:
+                next_comm_map[ac] = (str(cr["promised_date"]), float(cr["promised_amount"]))
+
+    ctrl_coll_map = (
+        dict(zip(ctrl["account_code"].astype(str), ctrl["ledger_credits"].astype(float)))
+        if not ctrl.empty
+        else {}
+    )
+
+    q_rows: list[dict[str, Any]] = []
+    for _, mr in metrics_df.iterrows():
+        ac = str(mr["account_code"])
+        st_rec = str(mr["reconciliation_status"])
+        ov_amt = float(
+            float(mr["bucket_1_30"])
+            + float(mr["bucket_31_60"])
+            + float(mr["bucket_61_90"])
+            + float(mr["bucket_90_plus"])
+        )
+        broken_cnt = int(mr.get("broken_commitments_count") or 0)
+        b90 = float(mr["bucket_90_plus"])
+
+        if st_rec != "Reconciled":
+            prio = "Review"
+            next_act = f"Resolve {st_rec} exception before collection escalation"
+        elif (b90 > 0 and ov_amt >= high_overdue) or ov_amt >= crit_overdue or broken_cnt > 0:
+            prio = "Critical"
+            next_act = "Priority payment follow-up & commitment review"
+        elif ov_amt >= high_overdue:
+            prio = "High"
+            next_act = "Schedule overdue bill follow-up call"
+        elif ov_amt > 0:
+            prio = "Medium"
+            next_act = "Confirm upcoming bill settlement schedule"
+        else:
+            prio = "Normal"
+            next_act = "No overdue balance"
+
+        nc = next_comm_map.get(ac)
+        q_rows.append(
+            {
+                "account_code": ac,
+                "account_name": str(mr["account_name"]),
+                "reconciliation_status": st_rec,
+                "ledger_closing": float(mr["ledger_closing"]),
+                "not_due": float(mr["bucket_not_due"]),
+                "overdue_total": round(ov_amt, 2),
+                "bucket_1_30": float(mr["bucket_1_30"]),
+                "bucket_31_60": float(mr["bucket_31_60"]),
+                "bucket_61_90": float(mr["bucket_61_90"]),
+                "bucket_90_plus": b90,
+                "collections_in_period": round(ctrl_coll_map.get(ac, 0.0), 2),
+                "next_commitment_date": nc[0] if nc else "",
+                "next_commitment_amount": nc[1] if nc else 0.0,
+                "broken_commitments": broken_cnt,
+                "responsible_rep": rep_map.get(ac, "Unassigned"),
+                "collection_priority": prio,
+                "next_action": next_act,
+            }
+        )
+
+    queue_df = pd.DataFrame(q_rows)
+    prio_rank = {"Review": 0, "Critical": 1, "High": 2, "Medium": 3, "Normal": 4}
+    if not queue_df.empty:
+        queue_df["_p"] = queue_df["collection_priority"].map(prio_rank).fillna(5)
+        queue_df = (
+            queue_df.sort_values(["_p", "overdue_total"], ascending=[True, False])
+            .drop(columns=["_p"])
+            .reset_index(drop=True)
+        )
+
+    rep_summary = (
+        queue_df[queue_df["reconciliation_status"] == "Reconciled"]
+        .groupby("responsible_rep", as_index=False)
+        .agg(
+            accounts=("account_code", "count"),
+            ledger_closing=("ledger_closing", "sum"),
+            overdue_total=("overdue_total", "sum"),
+            collections_in_period=("collections_in_period", "sum"),
+            broken_commitments=("broken_commitments", "sum"),
+        )
+        .sort_values("overdue_total", ascending=False)
+        if not queue_df.empty
+        else pd.DataFrame()
+    )
+
+    return {
+        "validated_available": True,
+        "block_reason": None,
+        "collection_efficiency_pct": coll_eff,
+        "collection_to_sales_pct": coll_vs_sales,
+        "collection_base_mode": collection_base_mode,
+        "collection_base_amount": round(base_amt, 2),
+        "total_collections": round(total_collections, 2),
+        "action_queue": queue_df,
+        "rep_summary": rep_summary,
+    }

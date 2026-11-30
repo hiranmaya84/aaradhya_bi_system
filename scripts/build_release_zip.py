@@ -1,17 +1,18 @@
-"""Build a clean distributable v1.9.0 release ZIP excluding runtime data, backups, and caches."""
+"""Build a clean distributable v2.0.0 release ZIP excluding runtime data, backups, and caches."""
 
 from __future__ import annotations
 
 import zipfile
 from pathlib import Path
 
-RELEASE_ROOT_NAME = "aaradhya_bi_system_v1.9.0"
+RELEASE_ROOT_NAME = "aaradhya_bi_system_v2.0.0"
 
 INCLUDE_PATHS = [
     "app.py",
     "README.md",
     "CHANGELOG.md",
     "RELEASE_NOTES_v1.9.0.md",
+    "RELEASE_NOTES_v2.0.0.md",
     "config.yaml",
     "requirements.txt",
     "run_windows.bat",

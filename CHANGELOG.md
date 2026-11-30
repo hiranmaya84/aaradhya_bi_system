@@ -2,6 +2,16 @@
 
 All notable changes to **Aaradhya Continuous BI System** are documented in this file.
 
+## [2.0.0] - 2026-11-30
+
+### Balanced BI Blueprint Completion (Phases 2–8)
+- **Migrations v11 & v12 (`core/migrations.py`):** Added `inventory_products`, `inventory_batches`, `inventory_movements`, `sales_metrics`, `customer_sales_cycles`, `rep_performance_metrics`, `bi_alerts` (`idx_bi_alerts_active_dedup`), `bi_action_log`, and `bi_targets` cleanly over `v1–v10`.
+- **Phase 2 Inventory & Batch Expiry (`core/inventory_intelligence.py`, `app_modules/inventory_view.py`):** Reconciles `pro.BALANCE` + `FREEBAL` against Opening + Purchase + Sales Returns - Sales - Purchase Returns; enforces 8 reference-date expiry buckets separating Expired from near-expiry stock; classifies Fast/Moving/Slow/Non-moving/Insufficient by trailing 90-day distinct sales days; suppresses mixed-unit % and unvalidated cost valuations; adds **Inventory Intelligence**, **Expiry & Batch Control**, and the **Inventory stock & expiry report** (Excel/PDF).
+- **Phase 3 Advanced Sales (`core/sales_calculations.py`, `app_modules/sales_intelligence.py`):** Persists `sales_metrics` and `customer_sales_cycles` with `High`/`Medium`/`Low`/`Insufficient` confidence labels and adds Top 5 customer concentration alongside Top 10 & Top 20.
+- **Phase 4 Sales Representative Scorecard (`core/rep_intelligence.py`, `app_modules/visit_territory_view.py`):** Computes weighted `30/20/15/10/15/10` rep scorecards normalizing over available KPIs, routes unmapped customers cleanly to `Unassigned`, enforces `Sales Representative` row scoping, and adds configurable 7/14/30-day productive-visit attribution.
+- **Phase 5 Collection Action Centre (`core/financial_reconciliation.py`, `app_modules/financial_reconciliation_view.py`):** Adds explicit-base **Collection Efficiency %**, liquidity **Collection-to-Sales ratio**, customer collection prioritization (`Review`/`Critical`/`High`/`Medium`/`Normal`), and rep-wise collection rollup strictly gated on `Reconciled` ledger controls.
+- **Phases 6–8 Unified Command Centre & Daily Briefing (`core/command_centre.py`, `app_modules/dashboard.py`):** Consolidates sales, reconciled outstanding, expiry risk, rep coverage, deduplicated cross-module `bi_alerts`/`bi_action_log` ownership, and downloadable **Daily Management Briefing (TXT)**.
+
 ## [1.9.0] - 2026-11-29
 
 ### Phase 1 Data Foundation, Marg Schema Discovery & Data Quality Centre

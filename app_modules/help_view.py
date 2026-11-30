@@ -114,6 +114,23 @@ REPORT_HELP_GUIDE: list[dict[str, object]] = [
         ],
     },
     {
+        "name": "Inventory stock & expiry report",
+        "frequency": "Weekly",
+        "formats": "Excel (.xlsx), PDF (.pdf), Preview",
+        "audience": "Management, Purchase Lead, Sales Manager",
+        "purpose": "Reconciled closing stock vs movement equation, fast/slow/non-moving velocity, stock coverage, reorder quantities, and separated expired vs near-expiry batch exposure.",
+        "sheets_and_tables": [
+            "Inventory Stock Control (opening, purchase, sales, returns, actual vs expected closing, coverage days, reorder qty)",
+            "Batch Expiry Exposure (Expired, 0-30, 31-60, 61-90 days, Unknown expiry, validated batch value when cost available)",
+        ],
+        "key_rules": "Already-expired batches are separated from near-expiry batches; mixed unapproved units and unvalidated valuations are suppressed automatically.",
+        "how_to_use": [
+            "Check Expired and 0-30 day batches separately before planning return-to-supplier or priority liquidation.",
+            "Review Stock-out critical SKUs and Suggested Reorder Quantities before placing supplier purchase orders.",
+            "Investigate Negative stock exceptions and Movement Mismatches in Marg ERP9 without forced adjustments.",
+        ],
+    },
+    {
         "name": "Territory coverage report",
         "frequency": "Weekly",
         "formats": "Excel (.xlsx), PDF (.pdf), Preview",

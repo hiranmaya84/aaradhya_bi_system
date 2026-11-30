@@ -7,7 +7,7 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-CURRENT_SCHEMA_VERSION = 10
+CURRENT_SCHEMA_VERSION = 12
 
 
 def _ensure_migrations_table(con: sqlite3.Connection) -> None:
@@ -787,6 +787,222 @@ def _migration_10_v19_data_foundation(con: sqlite3.Connection) -> None:
     )
 
 
+def _migration_11_v20_inventory_and_batches(con: sqlite3.Connection) -> None:
+    """Add v2.0 Phase 2 inventory_products, inventory_batches, and inventory_movements tables."""
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS inventory_products (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            snapshot_key TEXT NOT NULL,
+            product_code TEXT NOT NULL,
+            product_name TEXT NOT NULL,
+            category TEXT,
+            unit TEXT,
+            opening_qty REAL NOT NULL,
+            purchase_qty REAL NOT NULL,
+            sales_qty REAL NOT NULL,
+            sales_return_qty REAL NOT NULL,
+            purchase_return_qty REAL NOT NULL,
+            closing_qty REAL NOT NULL,
+            expected_closing_qty REAL NOT NULL,
+            stock_difference REAL NOT NULL,
+            stock_value REAL,
+            quantity_confidence TEXT NOT NULL,
+            movement_class TEXT NOT NULL,
+            sales_days_90d INTEGER NOT NULL DEFAULT 0,
+            sales_qty_90d REAL NOT NULL DEFAULT 0,
+            stock_coverage_days REAL,
+            suggested_reorder_qty REAL NOT NULL DEFAULT 0,
+            stock_alert_severity TEXT,
+            calculation_version TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE(snapshot_key, product_code)
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_inv_prod_snap_class ON inventory_products(snapshot_key, movement_class)"
+    )
+
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS inventory_batches (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            snapshot_key TEXT NOT NULL,
+            product_code TEXT NOT NULL,
+            product_name TEXT NOT NULL,
+            batch_number TEXT NOT NULL,
+            expiry_date TEXT,
+            days_to_expiry INTEGER,
+            expiry_bucket TEXT NOT NULL,
+            quantity REAL NOT NULL,
+            unit TEXT,
+            purchase_date TEXT,
+            supplier_code TEXT,
+            unit_cost REAL,
+            batch_value REAL,
+            batch_source_id TEXT,
+            quality_status TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_inv_bat_snap_bucket ON inventory_batches(snapshot_key, expiry_bucket)"
+    )
+
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS inventory_movements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            snapshot_key TEXT NOT NULL,
+            movement_date TEXT NOT NULL,
+            product_code TEXT NOT NULL,
+            batch_number TEXT,
+            movement_type TEXT NOT NULL,
+            source_voucher TEXT,
+            quantity_in REAL NOT NULL,
+            quantity_out REAL NOT NULL,
+            signed_quantity REAL NOT NULL,
+            unit TEXT,
+            customer_code TEXT,
+            supplier_code TEXT,
+            confidence TEXT NOT NULL,
+            source_key TEXT NOT NULL
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_inv_mov_snap_prod ON inventory_movements(snapshot_key, product_code)"
+    )
+
+
+def _migration_12_v20_sales_rep_collections_command(con: sqlite3.Connection) -> None:
+    """Add v2.0 Phases 3-6 sales_metrics, customer_sales_cycles, rep_performance_metrics, bi_alerts, bi_action_log, bi_targets."""
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS sales_metrics (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            snapshot_key TEXT NOT NULL,
+            period_type TEXT NOT NULL,
+            period_start TEXT NOT NULL,
+            period_end TEXT NOT NULL,
+            customer_code TEXT,
+            product_code TEXT,
+            category TEXT,
+            salesman_code TEXT,
+            invoice_count INTEGER NOT NULL,
+            quantity REAL,
+            validated_sales REAL,
+            line_sales_unreconciled REAL,
+            return_amount REAL,
+            calculation_version TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_sales_metrics_snap_period ON sales_metrics(snapshot_key, period_type, period_start)"
+    )
+
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS customer_sales_cycles (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            snapshot_key TEXT NOT NULL,
+            customer_code TEXT NOT NULL,
+            product_code TEXT,
+            first_purchase_date TEXT NOT NULL,
+            last_purchase_date TEXT NOT NULL,
+            purchase_count INTEGER NOT NULL,
+            avg_days_between_orders REAL,
+            expected_next_purchase_date TEXT,
+            observed_cycle_days REAL,
+            cycle_confidence TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE(snapshot_key, customer_code)
+        )"""
+    )
+
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS rep_performance_metrics (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            snapshot_key TEXT NOT NULL,
+            salesman_code TEXT NOT NULL,
+            period_start TEXT NOT NULL,
+            period_end TEXT NOT NULL,
+            assigned_customer_count INTEGER NOT NULL,
+            visited_customer_count INTEGER NOT NULL,
+            productive_visit_count INTEGER NOT NULL,
+            sales_customer_count INTEGER NOT NULL,
+            validated_sales REAL NOT NULL,
+            invoice_count INTEGER NOT NULL,
+            collection_amount REAL,
+            collection_target REAL,
+            visit_target REAL,
+            customer_coverage_pct REAL NOT NULL,
+            visit_productivity_pct REAL,
+            sales_per_productive_visit REAL,
+            target_achievement_pct REAL,
+            rep_score REAL,
+            rep_band TEXT NOT NULL,
+            calculation_version TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE(snapshot_key, salesman_code, period_start, period_end)
+        )"""
+    )
+
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS bi_alerts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            snapshot_key TEXT,
+            dedup_key TEXT NOT NULL,
+            alert_type TEXT NOT NULL,
+            severity TEXT NOT NULL,
+            entity_type TEXT NOT NULL,
+            entity_code TEXT,
+            alert_date TEXT NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL,
+            recommended_action TEXT NOT NULL,
+            assigned_to TEXT,
+            status TEXT NOT NULL DEFAULT 'New',
+            created_at TEXT NOT NULL,
+            closed_at TEXT,
+            resolution_notes TEXT
+        )"""
+    )
+    con.execute(
+        """CREATE UNIQUE INDEX IF NOT EXISTS idx_bi_alerts_active_dedup
+           ON bi_alerts(dedup_key)
+           WHERE status IN ('New', 'Acknowledged', 'In progress')"""
+    )
+
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS bi_action_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            alert_id INTEGER,
+            module TEXT NOT NULL,
+            entity_type TEXT NOT NULL,
+            entity_code TEXT,
+            action TEXT NOT NULL,
+            assigned_user TEXT NOT NULL,
+            due_date TEXT,
+            priority TEXT NOT NULL,
+            status TEXT NOT NULL,
+            outcome TEXT,
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY(alert_id) REFERENCES bi_alerts(id) ON DELETE SET NULL
+        )"""
+    )
+
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS bi_targets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            target_type TEXT NOT NULL,
+            target_period TEXT NOT NULL,
+            entity_code TEXT,
+            target_value REAL NOT NULL,
+            target_unit TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )"""
+    )
+
+
 MIGRATIONS: list[tuple[int, str, callable]] = [
     (1, "v1.5 baseline tables and query indexes", _migration_1_v15_baseline_indexes),
     (2, "v1.6 phase 2 normalized master/lines and audit tables", _migration_2_v16_phase2_tables),
@@ -798,6 +1014,8 @@ MIGRATIONS: list[tuple[int, str, callable]] = [
     (8, "v1.7.1 accounting reconciliation run, control, open-item, and allocation tables", _migration_8_v17_accounting_reconciliation),
     (9, "v1.8 collection commitments and Phase 6 verified financial risk scoring", _migration_9_v18_commitments_and_financial_scoring),
     (10, "v1.9 phase 1 data foundation, unit conversions, calculation audit, and quality scoring", _migration_10_v19_data_foundation),
+    (11, "v2.0 phase 2 inventory_products, inventory_batches, and inventory_movements", _migration_11_v20_inventory_and_batches),
+    (12, "v2.0 phases 3-6 sales cycles, rep scorecard, collection centre, and command centre tables", _migration_12_v20_sales_rep_collections_command),
 ]
 
 

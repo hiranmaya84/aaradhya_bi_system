@@ -13,12 +13,15 @@ from app_modules.common import csv_download
 from core.auth import has_permission
 from core.database import load_customer_assignments, load_snapshot_zip_bytes
 from core.financial_reconciliation import (
+    COLLECTION_EFFICIENCY_BASES,
     COMMITMENT_STATUSES,
     allocate_receipt_to_invoice,
     analyze_marg_accounting_zip,
+    compute_collection_action_summary,
     create_collection_commitment,
     evaluate_overdue_commitments,
     load_collection_commitments,
+    load_financial_account_controls,
     load_financial_allocations,
     load_financial_customer_metrics,
     load_financial_exceptions,
@@ -191,6 +194,7 @@ def render_financial_reconciliation_dashboard(
             "Territory & rep ageing",
             "Open bills & allocations",
             "Exception register",
+            "Collection efficiency & priority",
         ]
     )
 
@@ -592,3 +596,64 @@ def render_financial_reconciliation_dashboard(
         else:
             st.dataframe(exc_df, width="stretch", height=360, alt="Reconciliation exception register")
             csv_download(exc_df, "aaradhya_reconciliation_exceptions.csv", "Download exceptions CSV")
+
+    with v_tabs[8]:
+        st.markdown("**Phase 5 Collection Action Centre & Verified Efficiency**")
+        base_choice = st.selectbox(
+            "Collection efficiency base formula",
+            list(COLLECTION_EFFICIENCY_BASES),
+            index=1,
+            key="coll_eff_base_sel",
+        )
+        ctrl_df = load_financial_account_controls(con, int(sel_run_id))
+        assign_df = load_customer_assignments(con)
+        period_sales_total = float(cust["total_sales"].sum()) if cust is not None and not cust.empty else 0.0
+        coll_res = compute_collection_action_summary(
+            metrics_df=metrics_df,
+            account_controls_df=ctrl_df,
+            commitments_df=commitments_df,
+            assignments_df=assign_df,
+            period_sales=period_sales_total,
+            collection_base_mode=base_choice,
+        )
+        if not coll_res["validated_available"]:
+            st.warning(coll_res["block_reason"])
+        else:
+            ce1, ce2, ce3, ce4 = st.columns(4)
+            ce1.metric("Validated collections (ledger credits)", format_inr(coll_res["total_collections"]))
+            ce2.metric(f"Base ({base_choice})", format_inr(coll_res["collection_base_amount"]))
+            ce3.metric(
+                "Collection efficiency",
+                f"{coll_res['collection_efficiency_pct']:.1f}%"
+                if coll_res["collection_efficiency_pct"] is not None
+                else "N/A",
+            )
+            ce4.metric(
+                "Collection-to-sales ratio (liquidity)",
+                f"{coll_res['collection_to_sales_pct']:.1f}%"
+                if coll_res["collection_to_sales_pct"] is not None
+                else "N/A",
+            )
+            st.caption(
+                "Collection-to-sales ratio is a liquidity indicator only and does not measure customer creditworthiness."
+            )
+            st.dataframe(
+                coll_res["action_queue"],
+                width="stretch",
+                height=340,
+                hide_index=True,
+                alt="Customer collection priority queue",
+            )
+            csv_download(
+                coll_res["action_queue"],
+                "aaradhya_collection_priority_queue.csv",
+                "Download collection priority CSV",
+            )
+            if not coll_res["rep_summary"].empty:
+                st.markdown("**Representative collection & overdue rollup**")
+                st.dataframe(
+                    coll_res["rep_summary"],
+                    width="stretch",
+                    hide_index=True,
+                    alt="Representative collection summary",
+                )

@@ -57,7 +57,7 @@ def test_p1_01_to_14_schema_discovery_governance_unit_conversions_and_determinis
     con = init_db(data_dir / "test.sqlite", data_dir, archive_dir, backup_dir)
     cfg = load_config()
     try:
-        assert get_schema_version(con) == CURRENT_SCHEMA_VERSION == 10
+        assert get_schema_version(con) == CURRENT_SCHEMA_VERSION >= 10
         admin_id = create_first_admin(
             con, username="admin1", display_name="Admin One", password=STRONG_PW, password_confirmation=STRONG_PW
         )

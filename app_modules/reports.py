@@ -28,6 +28,7 @@ from core.financial_reconciliation import (
     load_financial_reconciliation_runs,
 )
 from core.formatting import format_inr
+from core.inventory_intelligence import load_inventory_batches, load_inventory_products
 from core.report_engine import (
     REPORT_CATALOG,
     generate_report_bundle,
@@ -166,6 +167,8 @@ def render_reports_and_alerts_section(
     fin_metrics = load_financial_customer_metrics(con, fin_rid) if fin_rid is not None else pd.DataFrame()
     fin_exc = load_financial_exceptions(con, fin_rid) if fin_rid is not None else pd.DataFrame()
     commitments_df = load_collection_commitments(con)
+    inv_products_df = load_inventory_products(con, key)
+    inv_batches_df = load_inventory_batches(con, key)
 
     bundle = generate_report_bundle(
         report_name=sel_report,
@@ -184,6 +187,8 @@ def render_reports_and_alerts_section(
         fin_metrics_df=fin_metrics,
         fin_exceptions_df=fin_exc,
         commitments_df=commitments_df,
+        inv_products_df=inv_products_df,
+        inv_batches_df=inv_batches_df,
     )
     xlsx_bytes = build_report_excel_bytes(bundle)
     pdf_bytes = build_report_pdf_bytes(bundle)

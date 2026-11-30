@@ -19,6 +19,10 @@ from app_modules.financial_reconciliation_view import (
     render_financial_reconciliation_dashboard,
 )
 from app_modules.help_view import render_help_guide_section
+from app_modules.inventory_view import (
+    render_expiry_control_tab,
+    render_inventory_intelligence_tab,
+)
 from app_modules.navigation import resolve_user_and_navigation
 from app_modules.product_intelligence import (
     render_basket_cross_sell_tab,
@@ -30,6 +34,7 @@ from app_modules.settings import render_settings_admin_section
 from app_modules.visit_territory_view import (
     render_customer_coverage_tab,
     render_field_visits_tab,
+    render_rep_scorecard_tab,
     render_targets_attainment_tab,
     render_visit_conversion_tab,
 )
@@ -57,7 +62,7 @@ CON = get_db_connection(str(DB_PATH), str(DATA_DIR), str(ARCHIVE_DIR), str(BACKU
 
 st.title("Aaradhya Retail Chemist Intelligence")
 st.caption(
-    "Standalone Marg ERP9 export intelligence + field visit management · Snapshot-preserving · SQLite-backed · App v1.9.0 · Scoring methodology "
+    "Standalone Marg ERP9 export intelligence + field visit management · Snapshot-preserving · SQLite-backed · App v2.0.0 · Scoring methodology "
     + METHOD_VERSION
 )
 
@@ -121,7 +126,9 @@ if cust.empty:
     st.stop()
 
 if selected_section == "Management Dashboard":
-    render_management_dashboard(CON, selected, key, cust, monthly, CFG)
+    render_management_dashboard(
+        CON, selected, key, cust, monthly, CFG, current_user=current_user
+    )
 
 elif selected_section == "Sales Intelligence":
     render_sales_intelligence_tab(CON, ARCHIVE_DIR, selected, key, cust, monthly, CFG)
@@ -170,10 +177,21 @@ elif selected_section == "Product Intelligence":
     with sub[2]:
         render_product_preferences_tab(CON, key, cust)
 
+elif selected_section == "Inventory Intelligence":
+    render_inventory_intelligence_tab(
+        CON, ARCHIVE_DIR, selected, CFG, current_user=current_user
+    )
+
+elif selected_section == "Expiry & Batch Control":
+    render_expiry_control_tab(
+        CON, ARCHIVE_DIR, selected, CFG, current_user=current_user
+    )
+
 elif selected_section == "Sales Team & Territory":
     sub = st.tabs(
         [
             "Visit planner & activity",
+            "Rep scorecard & attribution",
             "Targets & quota attainment",
             "Visit-to-sales conversion",
             "Customer & territory coverage",
@@ -182,12 +200,16 @@ elif selected_section == "Sales Team & Territory":
     with sub[0]:
         render_field_visits_tab(CON, key, cust, selected=selected, current_user=current_user)
     with sub[1]:
+        render_rep_scorecard_tab(
+            CON, ARCHIVE_DIR, selected, key, cust, CFG, current_user=current_user
+        )
+    with sub[2]:
         render_targets_attainment_tab(
             CON, ARCHIVE_DIR, selected, key, cust, current_user=current_user
         )
-    with sub[2]:
-        render_visit_conversion_tab(CON, ARCHIVE_DIR, selected, key, cust=cust)
     with sub[3]:
+        render_visit_conversion_tab(CON, ARCHIVE_DIR, selected, key, cust=cust)
+    with sub[4]:
         render_customer_coverage_tab(CON, cust)
 
 elif selected_section == "Action Centre":
