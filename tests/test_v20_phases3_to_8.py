@@ -85,7 +85,7 @@ def test_phases_3_to_8_engines_command_centre_and_permissions(tmp_path: Path):
     con = init_db(data_dir / "test.sqlite", data_dir, archive_dir, backup_dir)
     cfg = load_config()
     try:
-        assert get_schema_version(con) == CURRENT_SCHEMA_VERSION == 12
+        assert get_schema_version(con) == CURRENT_SCHEMA_VERSION >= 12
         admin_id = create_first_admin(
             con, username="admin1", display_name="Admin One", password=STRONG_PW, password_confirmation=STRONG_PW
         )

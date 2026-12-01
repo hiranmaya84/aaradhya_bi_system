@@ -1,6 +1,10 @@
-# Aaradhya Continuous BI System — v2.0.0
+# Aaradhya Continuous BI System — v2.1.0
 
-Standalone local business intelligence, operational action centre, field-visit management, quota tracking, and ledger reconciliation system for **Aaradhya Pharmaceuticals** (College Road, Padampur, Bargarh, Odisha).
+Standalone local business intelligence, operational action centre, field-visit management, quota tracking, ledger reconciliation, and offline-first Mobile Field Companion system for **Aaradhya Pharmaceuticals** (College Road, Padampur, Bargarh, Odisha).
+
+- **Desktop BI App:** `http://localhost:8501/` (or `http://localhost:8501/?mode=mobile` for streamlined mobile Streamlit mode)
+- **Offline-First Mobile Field PWA:** `http://<LAN-or-Tailscale-IP>:8501/mobile/` (launched automatically via `streamlit run asgi_app.py`)
+- **Native Android APK (`mobile_android/`):** Signed, R8-minified Material 3 Kotlin APK built into `dist/AaradhyaFieldCompanion-v2.1.0.apk` via `python scripts/build_apk.py` and downloadable directly at `http://<LAN-or-Tailscale-IP>:8501/mobile/download/apk`.
 
 Analyses Marg ERP9 ZIP exports independently without connecting to, modifying, or interfering with Marg ERP9 or Aaradhya ERP.
 

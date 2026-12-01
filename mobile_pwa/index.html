@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f4c81" />
+  <title>Aaradhya Field Companion</title>
+  <link rel="manifest" href="/mobile/manifest.webmanifest" />
+  <style>
+    :root {
+      --bg: #eef2f6;
+      --card: #ffffff;
+      --tile: #f8fafc;
+      --text: #0f172a;
+      --muted: #334155;
+      --border: #cbd5e1;
+      --primary: #0f4c81;
+      --primary-light: #e0f2fe;
+      --ok: #15803d;
+      --warn: #b45309;
+      --bad: #b91c1c;
+      --nav-h: 64px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      font-size: 16px;
+      background: var(--bg);
+      color: var(--text);
+      padding-bottom: calc(var(--nav-h) + 20px);
+    }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: var(--primary);
+      color: #fff;
+      padding: 12px 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.15);
+    }
+    header h1 { margin: 0; font-size: 1rem; font-weight: 700; }
+    header .sub { font-size: 0.75rem; opacity: 0.88; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      background: rgba(255, 255, 255, 0.16);
+      color: #fff;
+      white-space: nowrap;
+    }
+    .pill.offline { background: #b45309; }
+    .pill.online { background: #15803d; }
+    .container { max-width: 720px; margin: 0 auto; padding: 12px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 15px;
+      margin-bottom: 12px;
+      box-shadow: 0 2px 5px rgba(15, 23, 42, 0.06);
+    }
+    .card h2, .card h3 { margin: 0 0 8px 0; font-size: 1.06rem; }
+    .muted { color: var(--muted); font-size: 0.88rem; }
+    .metric-pair {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .tile {
+      background: var(--tile);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 10px;
+    }
+    .tile .lbl { font-size: 0.7rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.02em; }
+    .tile .val { font-size: 0.98rem; font-weight: 700; margin-top: 2px; color: var(--text); }
+    .val.bad { color: var(--bad); }
+    .val.ok { color: var(--ok); }
+    .val.warn { color: var(--warn); }
+    .val.pri { color: var(--primary); }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .between { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .kpi {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .kpi .lbl { font-size: 0.74rem; color: var(--muted); }
+    .kpi .val { font-size: 1.15rem; font-weight: 700; margin-top: 2px; }
+    label { display: block; font-size: 0.82rem; font-weight: 600; margin: 10px 0 4px; color: var(--text); }
+    input, select, textarea {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      font-size: 0.95rem;
+      background: #fff;
+      color: var(--text);
+    }
+    textarea { min-height: 74px; resize: vertical; }
+    button {
+      border: none;
+      border-radius: 8px;
+      padding: 11px 14px;
+      font-size: 0.92rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-secondary { background: #e2e8f0; color: var(--text); }
+    .btn-ok { background: var(--ok); color: #fff; }
+    .btn-sm { padding: 6px 10px; font-size: 0.8rem; }
+    .btn-block { width: 100%; margin-top: 12px; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      background: #e2e8f0;
+      color: #1e293b;
+    }
+    .badge.ok { background: #dcfce7; color: #166534; }
+    .badge.warn { background: #fef3c7; color: #92400e; }
+    .badge.bad { background: #fee2e2; color: #991b1b; }
+    .banner {
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 0.85rem;
+      margin-bottom: 12px;
+      border: 1px solid #bae6fd;
+      background: #f0f9ff;
+      color: #0c4a6e;
+    }
+    .banner.warn { background: #fffbeb; border-color: #fde68a; color: #92400e; }
+    .banner.err { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
+    .tab-pane { display: none; }
+    .tab-pane.active { display: block; }
+    nav.bottom-nav {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      height: var(--nav-h);
+      background: #ffffff;
+      border-top: 1px solid var(--border);
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      z-index: 30;
+    }
+    nav.bottom-nav button {
+      background: transparent;
+      color: var(--muted);
+      border-radius: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.72rem;
+      gap: 2px;
+      padding: 6px 4px;
+    }
+    nav.bottom-nav button.active {
+      color: var(--primary);
+      background: #f0f9ff;
+      font-weight: 700;
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Aaradhya Field Companion</h1>
+      <div class="sub" id="hdr-user">Offline-ready field PWA</div>
+    </div>
+    <div class="row">
+      <span id="net-pill" class="pill offline">Checking...</span>
+      <span id="queue-pill" class="pill">0 queued</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="imp-banner" class="banner warn hidden between">
+      <span id="imp-banner-text"></span>
+      <button type="button" class="btn-secondary btn-sm" id="btn-imp-exit">Exit</button>
+    </div>
+    <div id="status-banner" class="banner hidden"></div>
+
+    <section id="login-view" class="card">
+      <h2>Sign in to Aaradhya BI</h2>
+      <p class="muted">Connect over office Wi-Fi or Tailscale to download your assigned chemist beat pack for offline field use.</p>
+      <form id="login-form">
+        <label for="login-username">Username</label>
+        <input id="login-username" autocomplete="username" required placeholder="e.g. rahul" />
+        <label for="login-password">Password</label>
+        <input id="login-password" type="password" autocomplete="current-password" required />
+        <label for="login-device">Device label</label>
+        <input id="login-device" value="Field Mobile PWA" />
+        <button type="submit" class="btn-primary btn-block">Sign in &amp; Download Field Pack</button>
+      </form>
+      <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);text-align:center;">
+        <a href="/mobile/download/apk" style="color:var(--primary);font-weight:600;font-size:0.86rem;text-decoration:none;">Download Native Android APK (v2.1.0)</a>
+      </div>
+    </section>
+
+    <div id="app-view" class="hidden">
+      <section id="tab-chemists" class="tab-pane active">
+        <div class="card">
+          <div class="between">
+            <div>
+              <h2>Assigned Chemists</h2>
+              <div class="muted" id="pack-meta">No pack synced yet</div>
+            </div>
+            <button type="button" class="btn-secondary btn-sm" id="btn-refresh-pack">Refresh</button>
+          </div>
+          <label for="chemist-search">Search chemist, code, city, or area</label>
+          <input id="chemist-search" placeholder="Search name, code, city..." />
+          <div class="row" id="chemist-chips" style="margin-top:10px;">
+            <button type="button" class="btn-primary btn-sm" data-filter="all">All</button>
+            <button type="button" class="btn-secondary btn-sm" data-filter="dues">Reconciled Dues</button>
+            <button type="button" class="btn-secondary btn-sm" data-filter="quiet">Over 60d Quiet</button>
+          </div>
+        </div>
+        <div id="chemist-list"></div>
+      </section>
+
+      <section id="tab-ledger" class="tab-pane">
+        <div class="card">
+          <div class="between">
+            <div>
+              <h2>Party Ledgers</h2>
+              <div class="muted" id="ledger-kpi">Loading party ledgers...</div>
+            </div>
+          </div>
+          <label for="ledger-search">Search party name, code, or rep</label>
+          <input id="ledger-search" placeholder="Search party name or code..." />
+          <div class="row" id="ledger-chips" style="margin-top:10px;">
+            <button type="button" class="btn-primary btn-sm" data-lfilter="all">All Parties</button>
+            <button type="button" class="btn-secondary btn-sm" data-lfilter="due">Balance Due</button>
+            <button type="button" class="btn-secondary btn-sm" data-lfilter="90plus">90+d Due</button>
+          </div>
+        </div>
+        <div id="ledger-detail-modal" class="card hidden" style="border-color:var(--primary);"></div>
+        <div id="ledger-list"></div>
+      </section>
+
+      <section id="tab-visit" class="tab-pane">
+        <div class="card">
+          <h2>Log Field Visit</h2>
+          <p class="muted">Works offline. Saved to local device outbox and synced automatically when back online.</p>
+          <form id="visit-form">
+            <label for="v-customer">Chemist</label>
+            <select id="v-customer" required></select>
+            <label for="v-date">Visit date</label>
+            <input id="v-date" type="date" required />
+            <label for="v-purpose">Purpose</label>
+            <select id="v-purpose">
+              <option>Order collection</option>
+              <option>Payment recovery</option>
+              <option>Dormancy reactivation</option>
+              <option>Near-expiry pitch</option>
+              <option>Relationship check-in</option>
+            </select>
+            <label for="v-status">Status</label>
+            <select id="v-status">
+              <option>Completed</option>
+              <option>Scheduled</option>
+              <option>Attempted</option>
+            </select>
+            <label for="v-outcome">Outcome</label>
+            <select id="v-outcome">
+              <option>Order received</option>
+              <option>Payment promised</option>
+              <option>Follow-up required</option>
+              <option>Owner unavailable</option>
+              <option>No order</option>
+            </select>
+            <label for="v-order-value">Order value (INR)</label>
+            <input id="v-order-value" type="number" min="0" step="100" value="0" />
+            <label for="v-next-followup">Next follow-up date (optional)</label>
+            <input id="v-next-followup" type="date" />
+            <label for="v-priority">Follow-up priority</label>
+            <select id="v-priority">
+              <option>High</option>
+              <option selected>Medium</option>
+              <option>Low</option>
+            </select>
+            <label for="v-notes">Visit notes</label>
+            <textarea id="v-notes" placeholder="Order feedback, stock request, payment remark..."></textarea>
+            <button type="submit" class="btn-primary btn-block">Save Visit (Offline Ready)</button>
+          </form>
+        </div>
+      </section>
+
+      <section id="tab-followups" class="tab-pane">
+        <div class="card">
+          <h2>Open Follow-ups</h2>
+          <div id="followup-list" class="muted">Loading...</div>
+        </div>
+        <div class="card">
+          <h2>Log Collection Commitment</h2>
+          <form id="commitment-form">
+            <label for="c-customer">Chemist</label>
+            <select id="c-customer" required></select>
+            <label for="c-date">Promised payment date</label>
+            <input id="c-date" type="date" required />
+            <label for="c-amount">Promised amount (INR)</label>
+            <input id="c-amount" type="number" min="0" step="100" value="0" required />
+            <label for="c-notes">Remark</label>
+            <input id="c-notes" placeholder="Cheque / UPI / NEFT promise..." />
+            <button type="submit" class="btn-ok btn-block">Queue Commitment</button>
+          </form>
+        </div>
+        <div class="card">
+          <h3>Open Commitments</h3>
+          <div id="commitment-list" class="muted">None</div>
+        </div>
+      </section>
+
+      <section id="tab-sync" class="tab-pane">
+        <div class="card">
+          <div class="between">
+            <div>
+              <h2>Sync &amp; My Scorecard</h2>
+              <div class="muted" id="sync-summary">Ready</div>
+            </div>
+            <button type="button" class="btn-primary btn-sm" id="btn-sync-now">Sync Now</button>
+          </div>
+          <div class="row" style="margin-top:10px;">
+            <button type="button" class="btn-secondary btn-sm" id="btn-logout">Sign out</button>
+            <a href="/mobile/download/apk" class="btn-secondary btn-sm" style="text-decoration:none;display:inline-flex;align-items:center;">Android APK (v2.1.0)</a>
+          </div>
+        </div>
+        <div id="admin-imp-card" class="card hidden" style="border-color:var(--primary);">
+          <h3>Admin: Impersonate User Account</h3>
+          <div class="muted">Switch into any active user's Field Pack &amp; permissions.</div>
+          <label for="imp-user-select">Select user</label>
+          <select id="imp-user-select"></select>
+          <div class="row" style="margin-top:10px;">
+            <button type="button" class="btn-primary btn-sm" id="btn-imp-start">Switch User</button>
+            <button type="button" class="btn-secondary btn-sm hidden" id="btn-imp-stop-card">Return to Admin</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Pending Offline Outbox</h3>
+          <div id="outbox-list" class="muted">No items queued offline.</div>
+        </div>
+        <div class="card">
+          <h3>Rep Scorecard</h3>
+          <div id="scorecard-box" class="muted">Sync pack to view scorecard.</div>
+        </div>
+        <div class="card">
+          <h3 id="expiry-hdr">Priority Near-Expiry Stock (0–90 Days)</h3>
+          <label for="expiry-search">Search product, SKU, or batch</label>
+          <input id="expiry-search" placeholder="Search medicine name, code, batch..." />
+          <div class="row" id="expiry-chips" style="margin:8px 0 10px;">
+            <button type="button" class="btn-primary btn-sm" data-efilter="all">All 0–90d</button>
+            <button type="button" class="btn-secondary btn-sm" data-efilter="0-30 days">0–30d</button>
+            <button type="button" class="btn-secondary btn-sm" data-efilter="31-60 days">31–60d</button>
+            <button type="button" class="btn-secondary btn-sm" data-efilter="61-90 days">61–90d</button>
+          </div>
+          <div id="expiry-list" class="muted">No near-expiry batches loaded.</div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <nav id="bottom-nav" class="bottom-nav hidden">
+    <button type="button" data-tab="tab-chemists" class="active"><span>Chemists</span></button>
+    <button type="button" data-tab="tab-ledger"><span>Ledger</span></button>
+    <button type="button" data-tab="tab-visit"><span>Log Visit</span></button>
+    <button type="button" data-tab="tab-followups"><span>Follow-ups</span></button>
+    <button type="button" data-tab="tab-sync"><span>Stock &amp; KPI</span></button>
+  </nav>
+
+  <script src="/mobile/app.js"></script>
+</body>
+</html>

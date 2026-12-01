@@ -4,4 +4,4 @@ cd "$(dirname "$0")"
 source .venv/bin/activate
 python -m pip install --upgrade pip
 pip install -r requirements.txt
-streamlit run app.py
+streamlit run asgi_app.py

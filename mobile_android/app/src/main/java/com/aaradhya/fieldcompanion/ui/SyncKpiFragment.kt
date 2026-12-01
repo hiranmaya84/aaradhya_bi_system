@@ -1,0 +1,215 @@
+package com.aaradhya.fieldcompanion.ui
+
+import android.content.res.ColorStateList
+import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ArrayAdapter
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.Fragment
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.ListAdapter
+import androidx.recyclerview.widget.RecyclerView
+import com.aaradhya.fieldcompanion.R
+import com.aaradhya.fieldcompanion.databinding.FragmentSyncKpiBinding
+import com.aaradhya.fieldcompanion.databinding.ItemExpiryBinding
+import com.aaradhya.fieldcompanion.model.ExpiryBatchItem
+import com.aaradhya.fieldcompanion.model.ImpersonatableUser
+import com.aaradhya.fieldcompanion.model.SimpleRowItem
+import com.google.android.material.snackbar.Snackbar
+
+class SyncKpiFragment : Fragment() {
+    private var _binding: FragmentSyncKpiBinding? = null
+    private val binding get() = _binding!!
+    private lateinit var outboxAdapter: SimpleRowAdapter
+    private lateinit var expiryAdapter: ExpiryAdapter
+    private var expiryQuery: String = ""
+    private var expiryBucketFilter: String? = null
+    private var impCandidates: List<ImpersonatableUser> = emptyList()
+    private var selectedImpUsername: String? = null
+
+    private val repoListener: () -> Unit = { renderAll() }
+
+    override fun onCreateView(
+        inflater: LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?
+    ): View {
+        _binding = FragmentSyncKpiBinding.inflate(inflater, container, false)
+        return binding.root
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        outboxAdapter = SimpleRowAdapter()
+        expiryAdapter = ExpiryAdapter()
+        binding.rvOutbox.layoutManager = LinearLayoutManager(requireContext())
+        binding.rvOutbox.adapter = outboxAdapter
+        binding.rvExpiry.layoutManager = LinearLayoutManager(requireContext())
+        binding.rvExpiry.adapter = expiryAdapter
+
+        binding.etExpirySearch.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                expiryQuery = s?.toString()?.trim()?.lowercase() ?: ""
+                renderExpiry()
+            }
+        })
+
+        binding.chipsExpiryFilter.setOnCheckedStateChangeListener { _, checkedIds ->
+            expiryBucketFilter = when (checkedIds.firstOrNull()) {
+                R.id.echip_30 -> "0-30 days"
+                R.id.echip_60 -> "31-60 days"
+                R.id.echip_90 -> "61-90 days"
+                else -> null
+            }
+            renderExpiry()
+        }
+
+        binding.actvImpUser.setOnItemClickListener { _, _, pos, _ ->
+            selectedImpUsername = impCandidates.getOrNull(pos)?.username
+        }
+
+        binding.btnStartImpersonate.setOnClickListener {
+            val target = selectedImpUsername ?: impCandidates.firstOrNull()?.username
+            if (target.isNullOrBlank()) {
+                Snackbar.make(binding.root, "Select a target user account first.", Snackbar.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            (activity as? MainActivity)?.repo?.startImpersonation(target) { ok, err ->
+                _binding?.root?.let { root ->
+                    Snackbar.make(root, if (ok) "Switched to $target" else (err ?: "Failed"), Snackbar.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        binding.btnStopImpersonateCard.setOnClickListener {
+            (activity as? MainActivity)?.repo?.stopImpersonation { ok, err ->
+                _binding?.root?.let { root ->
+                    Snackbar.make(root, if (ok) "Restored Administrator session" else (err ?: "Failed"), Snackbar.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        binding.btnSyncNow.setOnClickListener {
+            (activity as? MainActivity)?.repo?.syncNow()
+        }
+        binding.btnSignOut.setOnClickListener {
+            (activity as? MainActivity)?.performSignOut()
+        }
+
+        (activity as? MainActivity)?.repo?.addListener(repoListener)
+        renderAll()
+    }
+
+    override fun onDestroyView() {
+        (activity as? MainActivity)?.repo?.removeListener(repoListener)
+        _binding = null
+        super.onDestroyView()
+    }
+
+    private fun renderExpiry() {
+        val b = _binding ?: return
+        val repo = (activity as? MainActivity)?.repo ?: return
+        val batches = repo.cachedPack?.expiryBatches ?: emptyList()
+
+        val filtered = batches.filter { ex ->
+            val matchBucket = expiryBucketFilter == null || ex.expiryBucket == expiryBucketFilter
+            val matchQ = expiryQuery.isEmpty() ||
+                ex.productName.lowercase().contains(expiryQuery) ||
+                ex.productCode.lowercase().contains(expiryQuery) ||
+                ex.batchNumber.lowercase().contains(expiryQuery)
+            matchBucket && matchQ
+        }
+
+        b.tvExpiryHeader.text = "Near-Expiry Liquidation Stock (${filtered.size} batches)"
+        b.tvNoExpiry.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
+        expiryAdapter.submitList(filtered)
+    }
+
+    private fun renderAll() {
+        val b = _binding ?: return
+        val repo = (activity as? MainActivity)?.repo ?: return
+        b.syncProgress.visibility = if (repo.isSyncing) View.VISIBLE else View.GONE
+        b.btnSyncNow.isEnabled = !repo.isSyncing
+
+        val pack = repo.cachedPack
+        val meta = if (pack != null) "Cutoff ${pack.cutoffDate} • " else ""
+        b.tvSyncSummary.text = "$meta${repo.lastSyncMessage}"
+
+        val user = repo.getCurrentUser()
+        val isImp = !user?.impersonatedByUsername.isNullOrBlank()
+        val rawCandidates = pack?.impersonatableUsers ?: emptyList()
+        impCandidates = rawCandidates.filter { it.username != user?.username }
+        val showAdminCard = isImp || (user?.role == "Administrator" && impCandidates.isNotEmpty())
+        b.cardAdminImpersonate.visibility = if (showAdminCard) View.VISIBLE else View.GONE
+        b.btnStopImpersonateCard.visibility = if (isImp) View.VISIBLE else View.GONE
+        if (showAdminCard) {
+            val labels = impCandidates.map { "${it.displayName} (${it.username} · ${it.role})" }
+            b.actvImpUser.setAdapter(
+                ArrayAdapter(requireContext(), android.R.layout.simple_dropdown_item_1line, labels)
+            )
+            if (selectedImpUsername == null && impCandidates.isNotEmpty()) {
+                selectedImpUsername = impCandidates.first().username
+                b.actvImpUser.setText(labels.first(), false)
+            }
+        }
+
+        renderExpiry()
+
+        val outboxRows = repo.getOutbox().map {
+            SimpleRowItem(
+                id = it.clientUuid,
+                title = "${it.entityType.uppercase()} · Queued",
+                subtitle = "${it.queuedAt}\n${it.payloadJson.take(120)}"
+            )
+        }
+        outboxAdapter.submitList(outboxRows)
+
+        val sc = pack?.scorecardRows ?: emptyList()
+        b.tvScorecardBody.text = if (sc.isEmpty()) {
+            "No Rep Scorecard row assigned for your user in this snapshot."
+        } else {
+            sc.joinToString("\n\n")
+        }
+    }
+
+    private class ExpiryAdapter : ListAdapter<ExpiryBatchItem, ExpiryAdapter.VH>(DIFF) {
+        class VH(val b: ItemExpiryBinding) : RecyclerView.ViewHolder(b.root)
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH =
+            VH(ItemExpiryBinding.inflate(LayoutInflater.from(parent.context), parent, false))
+
+        override fun onBindViewHolder(holder: VH, position: Int) {
+            val ex = getItem(position)
+            val ctx = holder.b.root.context
+            holder.b.tvExpName.text = ex.productName
+            val dTxt = ex.daysToExpiry?.let { "${it}d left" } ?: ex.expiryBucket
+            holder.b.tvExpBadge.text = "${ex.expiryBucket} · $dTxt"
+
+            val (bg, fg) = when (ex.expiryBucket) {
+                "0-30 days" -> R.color.status_bad_bg to R.color.status_bad
+                "31-60 days" -> R.color.status_warn_bg to R.color.status_warn
+                else -> R.color.status_ok_bg to R.color.status_ok
+            }
+            holder.b.tvExpBadge.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(ctx, bg))
+            holder.b.tvExpBadge.setTextColor(ContextCompat.getColor(ctx, fg))
+
+            val qtyStr = if (ex.quantity % 1.0 == 0.0) ex.quantity.toInt().toString() else ex.quantity.toString()
+            holder.b.tvExpQty.text = "$qtyStr ${ex.unit}".trim()
+            holder.b.tvExpBatch.text = "${ex.batchNumber} · ${ex.expiryDate}"
+        }
+
+        companion object {
+            private val DIFF = object : DiffUtil.ItemCallback<ExpiryBatchItem>() {
+                override fun areItemsTheSame(a: ExpiryBatchItem, b: ExpiryBatchItem) =
+                    a.productCode == b.productCode && a.batchNumber == b.batchNumber && a.expiryDate == b.expiryDate
+                override fun areContentsTheSame(a: ExpiryBatchItem, b: ExpiryBatchItem) = a == b
+            }
+        }
+    }
+}

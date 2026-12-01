@@ -7,7 +7,7 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-CURRENT_SCHEMA_VERSION = 12
+CURRENT_SCHEMA_VERSION = 14
 
 
 def _ensure_migrations_table(con: sqlite3.Connection) -> None:
@@ -1003,6 +1003,51 @@ def _migration_12_v20_sales_rep_collections_command(con: sqlite3.Connection) -> 
     )
 
 
+def _migration_13_v21_mobile_companion(con: sqlite3.Connection) -> None:
+    """Add v2.1 mobile_sessions and idempotent mobile_sync_log tables."""
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS mobile_sessions (
+            token_id TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            username TEXT NOT NULL,
+            device_label TEXT,
+            token_hash TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            revoked INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL,
+            FOREIGN KEY(user_id) REFERENCES users(user_id) ON DELETE CASCADE
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_mobile_sessions_user ON mobile_sessions(user_id, revoked)"
+    )
+
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS mobile_sync_log (
+            sync_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            client_uuid TEXT NOT NULL UNIQUE,
+            user_id INTEGER NOT NULL,
+            username TEXT NOT NULL,
+            entity_type TEXT NOT NULL,
+            entity_id TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            synced_at TEXT NOT NULL,
+            FOREIGN KEY(user_id) REFERENCES users(user_id) ON DELETE CASCADE
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_mobile_sync_user_time ON mobile_sync_log(user_id, synced_at DESC)"
+    )
+
+
+def _migration_14_v21_impersonation(con: sqlite3.Connection) -> None:
+    """Add impersonated_by_user_id tracking column to mobile_sessions for audited Admin impersonation."""
+    cols = {r[1] for r in con.execute("PRAGMA table_info(mobile_sessions)").fetchall()}
+    if "impersonated_by_user_id" not in cols:
+        con.execute("ALTER TABLE mobile_sessions ADD COLUMN impersonated_by_user_id INTEGER")
+
+
 MIGRATIONS: list[tuple[int, str, callable]] = [
     (1, "v1.5 baseline tables and query indexes", _migration_1_v15_baseline_indexes),
     (2, "v1.6 phase 2 normalized master/lines and audit tables", _migration_2_v16_phase2_tables),
@@ -1016,6 +1061,8 @@ MIGRATIONS: list[tuple[int, str, callable]] = [
     (10, "v1.9 phase 1 data foundation, unit conversions, calculation audit, and quality scoring", _migration_10_v19_data_foundation),
     (11, "v2.0 phase 2 inventory_products, inventory_batches, and inventory_movements", _migration_11_v20_inventory_and_batches),
     (12, "v2.0 phases 3-6 sales cycles, rep scorecard, collection centre, and command centre tables", _migration_12_v20_sales_rep_collections_command),
+    (13, "v2.1 mobile field companion sessions and idempotent offline sync queue", _migration_13_v21_mobile_companion),
+    (14, "v2.1 administrator impersonation tracking on mobile sessions", _migration_14_v21_impersonation),
 ]
 
 

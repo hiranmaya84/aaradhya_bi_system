@@ -1,8 +1,8 @@
-# Aaradhya Continuous BI System — Complete Implementation Guide (v1.7)
+# Aaradhya Continuous BI System — Complete Implementation Guide (v2.1.0)
 
-**Current Version:** `2.0.0` (`METHOD_VERSION = "1.0.0"`, Schema `v12`)  
+**Current Version:** `2.1.0` (`METHOD_VERSION = "1.0.0"`, Schema `v13`)  
 **Target Business:** Aaradhya Pharmaceuticals (College Road, Padampur, Bargarh, Odisha, India)  
-**Stack:** Python `3.10+`, Streamlit, SQLite (`PRAGMA foreign_keys = ON`), Pandas (`2.x` & `3.x`), NumPy, Plotly, PyYAML, OpenPyXL, ReportLab, Pytest
+**Stack:** Python `3.10+`, Streamlit (`st.App` ASGI), Starlette, SQLite (`PRAGMA foreign_keys = ON`), Pandas (`2.x` & `3.x`), NumPy, Plotly, PyYAML, OpenPyXL, ReportLab, Pytest, Offline PWA (`mobile_pwa/`)
 
 ---
 

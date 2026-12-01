@@ -15,6 +15,7 @@ from core.auth import (
     change_user_password,
     create_user,
     has_permission,
+    impersonate_user,
     list_users,
     update_user_role,
 )
@@ -219,6 +220,27 @@ def render_settings_admin_section(
                             st.rerun()
                         except Exception as exc:
                             st.error(str(exc))
+
+                others = users_df[(users_df["is_active"] == 1) & (users_df["username"] != actor)]
+                if current_user.get("role") == "Administrator" and not others.empty:
+                    st.markdown("**Impersonate user account**")
+                    with st.form("impersonate_user_form"):
+                        imp_opts = {
+                            f"{r['display_name']} ({r['username']} · {r['role']})": str(r["username"])
+                            for _, r in others.iterrows()
+                        }
+                        imp_sel = st.selectbox("Target account", list(imp_opts.keys()), key="settings_imp_sel")
+                        if st.form_submit_button("Impersonate selected user"):
+                            try:
+                                st.session_state["current_user"] = impersonate_user(
+                                    con,
+                                    acting_user_id=user_id,
+                                    target_username=imp_opts[imp_sel],
+                                )
+                                st.session_state.pop("main_nav_section", None)
+                                st.rerun()
+                            except Exception as exc:
+                                st.error(str(exc))
 
     st.divider()
     st.markdown("**Approved Product Unit Conversions & Module Config**")

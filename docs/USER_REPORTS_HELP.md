@@ -235,3 +235,5 @@ Alerts are deduplicated per snapshot/entity and can be filtered by status (`Acti
 - **How do I recover Administrator access if locked out locally?**  
   Run on the host machine inside the app folder:  
   `python scripts/recover_admin.py --username <your-username>`
+- **How do field representatives use the Mobile Field Companion?**  
+  Open `http://<office-LAN-or-Tailscale-IP>:8501/mobile/` on Android/iOS Chrome or Safari while connected to office Wi-Fi/Tailscale, sign in once to download your assigned chemist Field Pack for offline use, log visits/follow-ups/collection promises in the field, and sync automatically on reconnect. Inside the main desktop/tablet app, select **Mobile Field App** (or open `http://<host>:8501/?mode=mobile`).

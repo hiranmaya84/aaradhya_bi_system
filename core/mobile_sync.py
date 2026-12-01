@@ -1,0 +1,1044 @@
+"""Mobile Field Companion Backend: Token Auth, Scoped Bootstrap & Idempotent Offline Sync."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import secrets
+import sqlite3
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from core.auth import (
+    authenticate_user,
+    get_user_by_id,
+    impersonate_user,
+    list_users,
+    require_permission,
+    stop_impersonation,
+)
+from core.data_quality import load_unit_conversions
+from core.database import (
+    get_app_paths,
+    insert_field_visit,
+    load_customer_assignments,
+    load_customers,
+    load_field_visits,
+    load_invoices,
+    load_snapshot_zip_bytes,
+    load_snapshots,
+    load_visit_followups,
+    log_audit_event,
+    update_visit_followup,
+)
+from core.financial_reconciliation import (
+    create_collection_commitment,
+    load_collection_commitments,
+    load_financial_allocations,
+    load_financial_customer_metrics,
+    load_financial_open_items,
+    load_financial_reconciliation_runs,
+)
+from core.inventory_intelligence import (
+    analyze_marg_inventory_zip,
+    load_inventory_batches,
+    save_inventory_for_snapshot,
+)
+from core.rep_intelligence import compute_rep_scorecard, filter_dataframe_for_rep_role
+from core.target_engine import load_sales_targets
+
+_TOKEN_TTL_DAYS = 14
+
+
+def _get_or_init_token_secret(con: sqlite3.Connection) -> str:
+    row = con.execute(
+        "SELECT setting_value FROM app_settings WHERE setting_key='mobile_token_hmac_secret'"
+    ).fetchone()
+    if row and str(row[0]).strip():
+        return str(row[0]).strip()
+    secret = secrets.token_hex(32)
+    now = datetime.now().isoformat(timespec="seconds")
+    con.execute(
+        """INSERT OR REPLACE INTO app_settings(setting_key, setting_value, updated_at)
+           VALUES ('mobile_token_hmac_secret', ?, ?)""",
+        (secret, now),
+    )
+    con.commit()
+    return secret
+
+
+def _hash_token(token: str, secret: str) -> str:
+    return hmac.new(secret.encode("utf-8"), token.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _create_mobile_token_row(
+    con: sqlite3.Connection,
+    *,
+    user: dict[str, Any],
+    device_label: str = "Mobile Browser",
+    ttl_days: int = _TOKEN_TTL_DAYS,
+    impersonated_by_user_id: int | None = None,
+    audit_action: str = "mobile_login",
+    audit_actor: str | None = None,
+) -> dict[str, Any]:
+    secret = _get_or_init_token_secret(con)
+    token_id = secrets.token_hex(12)
+    raw_secret = secrets.token_urlsafe(24)
+    full_token = f"{token_id}.{raw_secret}"
+    token_hash = _hash_token(full_token, secret)
+    now_dt = datetime.now()
+    exp_dt = now_dt + timedelta(days=max(1, int(ttl_days)))
+    now_s = now_dt.isoformat(timespec="seconds")
+    exp_s = exp_dt.isoformat(timespec="seconds")
+
+    con.execute(
+        """INSERT INTO mobile_sessions
+           (token_id, user_id, username, device_label, token_hash, expires_at, revoked,
+            created_at, last_seen_at, impersonated_by_user_id)
+           VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)""",
+        (
+            token_id,
+            int(user["user_id"]),
+            user["username"],
+            device_label.strip()[:80],
+            token_hash,
+            exp_s,
+            now_s,
+            now_s,
+            int(impersonated_by_user_id) if impersonated_by_user_id is not None else None,
+        ),
+    )
+    log_audit_event(
+        con,
+        actor=audit_actor or user["username"],
+        action=audit_action,
+        entity_type="mobile_session",
+        entity_id=token_id,
+        details={"device": device_label.strip()[:80], "target_user": user["username"]},
+    )
+    con.commit()
+    return {
+        "token": full_token,
+        "token_id": token_id,
+        "expires_at": exp_s,
+        "user": user,
+    }
+
+
+def issue_mobile_session_token(
+    con: sqlite3.Connection,
+    *,
+    username: str,
+    password: str,
+    device_label: str = "Mobile Browser",
+    ttl_days: int = _TOKEN_TTL_DAYS,
+) -> dict[str, Any] | None:
+    """Authenticate an active user and issue a revocable signed session token."""
+    user = authenticate_user(con, username, password)
+    if user is None:
+        return None
+    return _create_mobile_token_row(
+        con,
+        user=user,
+        device_label=device_label,
+        ttl_days=ttl_days,
+    )
+
+
+def validate_mobile_token(con: sqlite3.Connection, bearer_token: str | None) -> dict[str, Any] | None:
+    """Verify signed token against mobile_sessions AND live SQLite user/impersonator active state."""
+    if not bearer_token or "." not in bearer_token:
+        return None
+    token_id = bearer_token.split(".", 1)[0].strip()
+    if not token_id:
+        return None
+    row = con.execute(
+        "SELECT user_id, token_hash, expires_at, revoked, impersonated_by_user_id FROM mobile_sessions WHERE token_id=?",
+        (token_id,),
+    ).fetchone()
+    if not row or int(row[3]) != 0:
+        return None
+    secret = _get_or_init_token_secret(con)
+    expected_hash = str(row[1])
+    actual_hash = _hash_token(bearer_token.strip(), secret)
+    if not hmac.compare_digest(actual_hash, expected_hash):
+        return None
+    try:
+        if datetime.fromisoformat(str(row[2])) < datetime.now():
+            return None
+    except Exception:
+        return None
+
+    user = get_user_by_id(con, int(row[0]))
+    if user is None:
+        return None
+
+    imp_uid = row[4]
+    if imp_uid is not None:
+        impersonator = get_user_by_id(con, int(imp_uid))
+        if impersonator is None or impersonator["role"] != "Administrator":
+            return None
+        user = {
+            **user,
+            "impersonated_by_user_id": impersonator["user_id"],
+            "impersonated_by_username": impersonator["username"],
+            "impersonated_by_display_name": impersonator["display_name"],
+        }
+
+    con.execute(
+        "UPDATE mobile_sessions SET last_seen_at=? WHERE token_id=?",
+        (datetime.now().isoformat(timespec="seconds"), token_id),
+    )
+    con.commit()
+    return user
+
+
+def issue_mobile_impersonation_token(
+    con: sqlite3.Connection,
+    *,
+    bearer_token: str | None,
+    target_username: str,
+    device_label: str = "Mobile Impersonation",
+) -> dict[str, Any]:
+    """Switch an authenticated Administrator mobile session into an impersonated target user token."""
+    current = validate_mobile_token(con, bearer_token)
+    if current is None:
+        raise PermissionError("Unauthorized or expired mobile session.")
+    admin_uid = current.get("impersonated_by_user_id") or current["user_id"]
+    imp_user = impersonate_user(
+        con, acting_user_id=int(admin_uid), target_username=target_username
+    )
+    # Revoke old token cleanly
+    if bearer_token and "." in bearer_token:
+        old_tid = bearer_token.split(".", 1)[0].strip()
+        con.execute("UPDATE mobile_sessions SET revoked=1 WHERE token_id=?", (old_tid,))
+    return _create_mobile_token_row(
+        con,
+        user=imp_user,
+        device_label=device_label,
+        ttl_days=2,
+        impersonated_by_user_id=int(admin_uid),
+        audit_action="mobile_impersonation_login",
+        audit_actor=imp_user["impersonated_by_username"],
+    )
+
+
+def stop_mobile_impersonation_token(
+    con: sqlite3.Connection,
+    *,
+    bearer_token: str | None,
+    device_label: str = "Mobile Admin Restored",
+) -> dict[str, Any]:
+    """Exit mobile impersonation and restore a standard Administrator bearer token."""
+    current = validate_mobile_token(con, bearer_token)
+    if current is None:
+        raise PermissionError("Unauthorized or expired mobile session.")
+    admin_user = stop_impersonation(con, session_user=current)
+    if bearer_token and "." in bearer_token:
+        old_tid = bearer_token.split(".", 1)[0].strip()
+        con.execute("UPDATE mobile_sessions SET revoked=1 WHERE token_id=?", (old_tid,))
+    return _create_mobile_token_row(
+        con,
+        user=admin_user,
+        device_label=device_label,
+        ttl_days=_TOKEN_TTL_DAYS,
+        impersonated_by_user_id=None,
+        audit_action="mobile_impersonation_stopped",
+        audit_actor=admin_user["username"],
+    )
+
+
+def revoke_mobile_token(con: sqlite3.Connection, bearer_token: str | None, *, actor: str = "mobile") -> bool:
+    """Revoke a mobile session token."""
+    if not bearer_token or "." not in bearer_token:
+        return False
+    token_id = bearer_token.split(".", 1)[0].strip()
+    cur = con.execute("UPDATE mobile_sessions SET revoked=1 WHERE token_id=?", (token_id,))
+    if cur.rowcount:
+        log_audit_event(
+            con,
+            actor=actor,
+            action="mobile_logout",
+            entity_type="mobile_session",
+            entity_id=token_id,
+        )
+        con.commit()
+        return True
+    return False
+
+
+def get_rep_identity_names(user: dict) -> set[str]:
+    """Return normalized matching rep names for a user (username and display_name)."""
+    return {
+        str(user.get("username", "")).strip().lower(),
+        str(user.get("display_name", "")).strip().lower(),
+    } - {""}
+
+
+def get_rep_assigned_customer_codes(con: sqlite3.Connection, user: dict) -> set[str]:
+    """Return customer codes assigned to the rep (None semantics handled by caller when non-rep)."""
+    assign_df = load_customer_assignments(con)
+    if assign_df.empty:
+        return set()
+    rep_names = get_rep_identity_names(user)
+    mask = assign_df["assigned_rep"].fillna("").astype(str).str.strip().str.lower().isin(rep_names)
+    return set(assign_df.loc[mask, "customer_code"].astype(str).str.strip().str.upper().tolist())
+
+
+def _canonical_rep_label(con: sqlite3.Connection, user: dict) -> str:
+    """Resolve canonical representative label matching customer_assignments when present."""
+    assign_df = load_customer_assignments(con)
+    rep_names = get_rep_identity_names(user)
+    if not assign_df.empty:
+        matches = assign_df[
+            assign_df["assigned_rep"].fillna("").astype(str).str.strip().str.lower().isin(rep_names)
+        ]["assigned_rep"].dropna().tolist()
+        if matches:
+            return str(matches[0]).strip()
+    return str(user.get("display_name") or user.get("username") or "").strip()
+
+
+def build_mobile_bootstrap_payload(
+    con: sqlite3.Connection,
+    *,
+    user: dict,
+    snapshot_key: str | None = None,
+    cfg: dict | None = None,
+    archive_dir: Path | None = None,
+) -> dict[str, Any]:
+    """
+    Build scoped offline Field Pack JSON payload for the signed-in mobile user.
+    Enforces Sales Representative scoping & Reconciled-only financial disclosures.
+    Automatically materializes Phase 2 inventory batches from the snapshot ZIP if missing.
+    """
+    snaps = load_snapshots(con)
+    if snaps.empty:
+        return {
+            "synced_at": datetime.now().isoformat(timespec="seconds"),
+            "snapshot": None,
+            "user": user,
+            "customers": [],
+            "open_followups": [],
+            "recent_visits": [],
+            "open_commitments": [],
+            "rep_scorecard": [],
+            "priority_expiry_batches": [],
+            "party_ledgers": [],
+        }
+
+    if snapshot_key and snapshot_key in set(snaps["snapshot_key"]):
+        sel = snaps[snaps["snapshot_key"] == snapshot_key].iloc[0]
+    else:
+        sel = snaps.iloc[0]
+    key = str(sel["snapshot_key"])
+
+    cust_df = load_customers(con, key)
+    assign_df = load_customer_assignments(con)
+    visits_df = load_field_visits(con)
+    fups_df = load_visit_followups(con)
+    invdf = load_invoices(con, key)
+    targets_df = load_sales_targets(con)
+    comm_df = load_collection_commitments(con)
+    inv_bats = load_inventory_batches(con, key)
+
+    fin_runs = load_financial_reconciliation_runs(con)
+    latest_fin_id = int(fin_runs.iloc[0]["run_id"]) if not fin_runs.empty else None
+    latest_fin_date = str(fin_runs.iloc[0]["reporting_date"]) if not fin_runs.empty else ""
+    fin_m = (
+        load_financial_customer_metrics(con, latest_fin_id)
+        if latest_fin_id is not None
+        else pd.DataFrame()
+    )
+    fin_open = (
+        load_financial_open_items(con, latest_fin_id)
+        if latest_fin_id is not None
+        else pd.DataFrame()
+    )
+    fin_adj = (
+        pd.read_sql_query(
+            """SELECT account_code, voucher, vcn, tx_date, book_code, classification,
+                      signed_amount, unallocated_amount
+               FROM financial_adjustments
+               WHERE run_id=? AND unallocated_amount != 0
+               ORDER BY tx_date DESC""",
+            con,
+            params=(latest_fin_id,),
+        )
+        if latest_fin_id is not None
+        else pd.DataFrame()
+    )
+    fin_map: dict[str, dict] = {}
+    if not fin_m.empty:
+        for _, r in fin_m.iterrows():
+            fin_map[str(r["account_code"]).strip().upper()] = r.to_dict()
+
+    assign_map: dict[str, tuple[str, str]] = {}
+    if not assign_df.empty:
+        for _, r in assign_df.iterrows():
+            assign_map[str(r["customer_code"]).strip().upper()] = (
+                str(r.get("assigned_rep", "") or "").strip(),
+                str(r.get("territory", "") or "").strip(),
+            )
+
+    is_rep_only = str(user.get("role", "")) == "Sales Representative"
+    allowed_codes = get_rep_assigned_customer_codes(con, user) if is_rep_only else None
+    rep_names = get_rep_identity_names(user)
+
+    cust_records: list[dict[str, Any]] = []
+    if not cust_df.empty:
+        for _, r in cust_df.sort_values("days_since", ascending=False).iterrows():
+            code = str(r["code"]).strip()
+            code_u = code.upper()
+            if allowed_codes is not None and code_u not in allowed_codes:
+                continue
+            ass_rep, terr = assign_map.get(code_u, ("", ""))
+            finfo = fin_map.get(code_u)
+            if finfo and str(finfo.get("reconciliation_status")) == "Reconciled":
+                ov_tot = float(
+                    float(finfo.get("bucket_1_30", 0) or 0)
+                    + float(finfo.get("bucket_31_60", 0) or 0)
+                    + float(finfo.get("bucket_61_90", 0) or 0)
+                    + float(finfo.get("bucket_90_plus", 0) or 0)
+                )
+                rec_status = "Reconciled"
+                b90 = float(finfo.get("bucket_90_plus", 0) or 0)
+                rband = str(finfo.get("financial_risk_band") or "")
+            else:
+                ov_tot = None
+                rec_status = str(finfo.get("reconciliation_status")) if finfo else "Unavailable"
+                b90 = None
+                rband = "Scoring Disabled"
+
+            cust_records.append(
+                {
+                    "code": code,
+                    "customer_name": str(r.get("customer_name", "")),
+                    "city": str(r.get("city", "") or ""),
+                    "area": str(r.get("area", "") or ""),
+                    "assigned_rep": ass_rep or "Unassigned",
+                    "territory": terr,
+                    "days_since": int(r.get("days_since", 0) or 0),
+                    "last_purchase": str(r.get("last_purchase", "") or ""),
+                    "segment": str(r.get("segment", "") or ""),
+                    "total_sales": round(float(r.get("total_sales", 0) or 0), 2),
+                    "reconciliation_status": rec_status,
+                    "verified_overdue": round(ov_tot, 2) if ov_tot is not None else None,
+                    "bucket_90_plus": round(b90, 2) if b90 is not None else None,
+                    "financial_risk_band": rband,
+                }
+            )
+
+    # Filter followups, visits, and commitments for rep scope
+    open_fups: list[dict[str, Any]] = []
+    if not fups_df.empty:
+        pend = fups_df[fups_df["status"] == "Pending"].copy()
+        if is_rep_only:
+            pend = pend[
+                pend["customer_code"].astype(str).str.upper().isin(allowed_codes or set())
+                | pend["assigned_to"].fillna("").astype(str).str.strip().str.lower().isin(rep_names)
+            ]
+        for _, r in pend.head(100).iterrows():
+            open_fups.append(
+                {
+                    "followup_id": int(r["followup_id"]),
+                    "visit_id": int(r["visit_id"]),
+                    "customer_code": str(r["customer_code"]),
+                    "customer_name": str(r["customer_name"]),
+                    "followup_date": str(r["followup_date"]),
+                    "priority": str(r["priority"]),
+                    "assigned_to": str(r["assigned_to"]),
+                    "status": str(r["status"]),
+                    "notes": str(r.get("notes") or ""),
+                }
+            )
+
+    recent_visits: list[dict[str, Any]] = []
+    if not visits_df.empty:
+        vsub = visits_df.copy()
+        if is_rep_only:
+            vsub = vsub[
+                vsub["customer_code"].astype(str).str.upper().isin(allowed_codes or set())
+                | vsub["representative"].fillna("").astype(str).str.strip().str.lower().isin(rep_names)
+            ]
+        for _, r in vsub.head(50).iterrows():
+            recent_visits.append(
+                {
+                    "visit_id": int(r["visit_id"]),
+                    "visit_date": str(r["visit_date"]),
+                    "representative": str(r["representative"]),
+                    "customer_code": str(r["customer_code"]),
+                    "customer_name": str(r["customer_name"]),
+                    "purpose": str(r["purpose"]),
+                    "status": str(r["status"]),
+                    "outcome": str(r["outcome"]),
+                    "order_value": float(r["order_value"] or 0),
+                    "next_followup": str(r.get("next_followup") or ""),
+                    "notes": str(r.get("notes") or ""),
+                }
+            )
+
+    open_comms: list[dict[str, Any]] = []
+    if not comm_df.empty:
+        csub = comm_df[comm_df["status"] == "Open"].copy()
+        if is_rep_only:
+            csub = csub[
+                csub["account_code"].astype(str).str.upper().isin(allowed_codes or set())
+                | csub["assigned_rep"].fillna("").astype(str).str.strip().str.lower().isin(rep_names)
+            ]
+        for _, r in csub.head(50).iterrows():
+            open_comms.append(
+                {
+                    "commitment_id": int(r["commitment_id"]),
+                    "account_code": str(r["account_code"]),
+                    "account_name": str(r["account_name"]),
+                    "promised_date": str(r["promised_date"]),
+                    "promised_amount": float(r["promised_amount"] or 0),
+                    "status": str(r["status"]),
+                    "assigned_rep": str(r.get("assigned_rep") or ""),
+                }
+            )
+
+    rep_df = compute_rep_scorecard(
+        cust_df=cust_df,
+        invdf=invdf,
+        visits_df=visits_df,
+        followups_df=fups_df,
+        assignments_df=assign_df,
+        targets_df=targets_df,
+        fin_metrics_df=fin_m,
+        cutoff_date=str(sel["cutoff_date"]),
+        cfg=cfg,
+    )
+    scoped_rep = filter_dataframe_for_rep_role(rep_df, current_user=user, rep_col="salesman_code")
+    rep_records = json.loads(scoped_rep.to_json(orient="records")) if not scoped_rep.empty else []
+
+    # Materialize inventory batches on demand for this snapshot when not yet persisted
+    if inv_bats.empty:
+        eff_arch = archive_dir or get_app_paths()["archive_dir"]
+        raw_zip = load_snapshot_zip_bytes(eff_arch, str(sel["source_file"]), str(sel["sha256"]))
+        if raw_zip is not None:
+            try:
+                convs = load_unit_conversions(con, active_only=True)
+                inv_res = analyze_marg_inventory_zip(
+                    raw_zip,
+                    reference_date=str(sel["cutoff_date"]),
+                    cfg=cfg,
+                    conversions_df=convs,
+                )
+                if inv_res.get("available"):
+                    save_inventory_for_snapshot(
+                        con,
+                        snapshot_key=key,
+                        inv_result=inv_res,
+                        run_by=str(user.get("username") or "mobile"),
+                    )
+                    inv_bats = load_inventory_batches(con, key)
+            except Exception:
+                pass
+    if inv_bats.empty:
+        row_prev = con.execute(
+            """SELECT s.snapshot_key FROM inventory_batches b
+               JOIN snapshots s ON s.snapshot_key = b.snapshot_key
+               ORDER BY s.id DESC LIMIT 1"""
+        ).fetchone()
+        if row_prev:
+            inv_bats = load_inventory_batches(con, str(row_prev[0]))
+
+    near_exp: list[dict[str, Any]] = []
+    if not inv_bats.empty:
+        pos_b = inv_bats[
+            (inv_bats["quantity"] > 0)
+            & (inv_bats["expiry_bucket"].isin(["0-30 days", "31-60 days", "61-90 days"]))
+        ].copy()
+        if not pos_b.empty:
+            pos_b = pos_b.sort_values(
+                ["days_to_expiry", "quantity"], ascending=[True, False], na_position="last"
+            )
+        for _, r in pos_b.head(250).iterrows():
+            near_exp.append(
+                {
+                    "product_code": str(r["product_code"]),
+                    "product_name": str(r["product_name"]),
+                    "batch_number": str(r["batch_number"]),
+                    "expiry_date": str(r.get("expiry_date") or ""),
+                    "days_to_expiry": None if pd.isna(r.get("days_to_expiry")) else int(r["days_to_expiry"]),
+                    "expiry_bucket": str(r["expiry_bucket"]),
+                    "quantity": float(r["quantity"]),
+                    "unit": str(r.get("unit") or ""),
+                }
+            )
+
+    # Build party ledgers (reconciled ledger summary + open bills + unallocated credits/advances)
+    bills_by_acc: dict[str, list[dict[str, Any]]] = {}
+    if not fin_open.empty:
+        open_nz = fin_open[
+            (fin_open["outstanding_balance"].fillna(0.0) != 0.0)
+            & (fin_open["item_classification"] != "Quarantined")
+        ]
+        for _, br in open_nz.iterrows():
+            ac = str(br["account_code"]).strip().upper()
+            lst = bills_by_acc.setdefault(ac, [])
+            if len(lst) < 40:
+                lst.append(
+                    {
+                        "vcn": str(br.get("vcn") or ""),
+                        "voucher": str(br.get("voucher") or ""),
+                        "invtype": str(br.get("invtype") or ""),
+                        "invoice_date": str(br.get("invoice_date") or ""),
+                        "due_date": str(br.get("due_date") or ""),
+                        "original_amount": round(float(br.get("original_amount") or 0.0), 2),
+                        "outstanding_balance": round(float(br.get("outstanding_balance") or 0.0), 2),
+                        "overdue_days": int(br.get("overdue_days") or 0),
+                        "ageing_bucket": str(br.get("ageing_bucket") or ""),
+                    }
+                )
+
+    adj_by_acc: dict[str, list[dict[str, Any]]] = {}
+    if not fin_adj.empty:
+        for _, ar in fin_adj.iterrows():
+            ac = str(ar["account_code"]).strip().upper()
+            adj_by_acc.setdefault(ac, []).append(
+                {
+                    "voucher": str(ar.get("voucher") or ""),
+                    "tx_date": str(ar.get("tx_date") or ""),
+                    "book_code": str(ar.get("book_code") or ""),
+                    "classification": str(ar.get("classification") or ""),
+                    "signed_amount": round(float(ar.get("signed_amount") or 0.0), 2),
+                    "unallocated_amount": round(float(ar.get("unallocated_amount") or 0.0), 2),
+                }
+            )
+
+    ref_ts = pd.Timestamp(str(sel["cutoff_date"])).normalize()
+
+    def _fmt_date_str(val: Any) -> str:
+        s = str(val or "").strip()
+        if not s:
+            return ""
+        try:
+            dt = pd.Timestamp(s)
+            if pd.isna(dt):
+                return ""
+            return dt.strftime("%Y-%m-%d")
+        except Exception:
+            return s[:10]
+
+    def _days_since_str(date_str: str) -> int | None:
+        if not date_str:
+            return None
+        try:
+            dt = pd.Timestamp(date_str).normalize()
+            if pd.isna(dt):
+                return None
+            return max(0, int((ref_ts - dt).days))
+        except Exception:
+            return None
+
+    # Last order (date, amount, bill_no, days) from validated sales invoices (preferring >0 bills) + open item fallback
+    last_order_by_acc: dict[str, dict[str, Any]] = {}
+    if not invdf.empty:
+        inv_work = invdf.copy()
+        inv_work["_pos"] = (inv_work["final_amount"].fillna(0.0) > 0).astype(int)
+        inv_sorted = inv_work.sort_values(
+            ["_pos", "invoice_date", "invoice_key"], ascending=[False, False, False]
+        )
+        for _, ir in inv_sorted.iterrows():
+            ac = str(ir.get("customer_code") or "").strip().upper()
+            if not ac or ac in last_order_by_acc:
+                continue
+            idt = _fmt_date_str(ir.get("invoice_date"))
+            ikey = str(ir.get("invoice_key") or "")
+            bill_no = ikey.split("|")[-1] if "|" in ikey else ikey
+            last_order_by_acc[ac] = {
+                "date": idt,
+                "amount": round(float(ir.get("final_amount") or 0.0), 2),
+                "bill_no": bill_no,
+                "days": _days_since_str(idt),
+            }
+    if not fin_open.empty:
+        inv_open = fin_open[fin_open["invtype"].astype(str).str.upper() == "I"].sort_values(
+            ["invoice_date", "vcn"], ascending=[False, False]
+        )
+        for _, br in inv_open.iterrows():
+            ac = str(br.get("account_code") or "").strip().upper()
+            if not ac or ac in last_order_by_acc:
+                continue
+            idt = _fmt_date_str(br.get("invoice_date"))
+            if not idt:
+                continue
+            bill_no = str(br.get("vcn") or br.get("voucher") or "").strip()
+            last_order_by_acc[ac] = {
+                "date": idt,
+                "amount": round(float(br.get("original_amount") or 0.0), 2),
+                "bill_no": bill_no,
+                "days": _days_since_str(idt),
+            }
+
+    # Last payment received (date, amount, bill_no, voucher_no, days) from receipt allocations & receipts
+    last_payment_by_acc: dict[str, dict[str, Any]] = {}
+    if latest_fin_id is not None:
+        fin_allocs = load_financial_allocations(con, latest_fin_id)
+        if not fin_allocs.empty:
+            rec_allocs = fin_allocs[
+                (fin_allocs["is_reversed"].fillna(0).astype(int) == 0)
+                & (fin_allocs["allocation_type"] == "Receipt allocated to invoice")
+            ]
+            if not rec_allocs.empty:
+                grouped: dict[tuple[str, str, str], dict[str, Any]] = {}
+                for _, al in rec_allocs.iterrows():
+                    ac = str(al.get("account_code") or "").strip().upper()
+                    tx_d = _fmt_date_str(al.get("tx_date"))
+                    vch = str(al.get("voucher") or "").strip()
+                    if not ac or not tx_d:
+                        continue
+                    gk = (ac, tx_d, vch)
+                    rec = grouped.setdefault(gk, {"amount": 0.0, "bills": []})
+                    rec["amount"] += float(al.get("allocated_amount") or 0.0)
+                    vcn = str(al.get("vcn") or al.get("adj_voucher") or "").strip()
+                    if vcn and vcn not in rec["bills"]:
+                        rec["bills"].append(vcn)
+                for (ac, tx_d, vch), info in grouped.items():
+                    bills = info["bills"]
+                    bill_label = (
+                        f"{bills[0]} (+{len(bills) - 1})" if len(bills) > 1 else (bills[0] if bills else vch)
+                    )
+                    prev = last_payment_by_acc.get(ac)
+                    if prev is None or (tx_d, vch) > (prev["date"], prev.get("voucher_no", "")):
+                        last_payment_by_acc[ac] = {
+                            "date": tx_d,
+                            "amount": round(float(info["amount"]), 2),
+                            "bill_no": bill_label,
+                            "voucher_no": vch,
+                            "days": _days_since_str(tx_d),
+                        }
+        if not fin_adj.empty:
+            for _, ar in fin_adj.iterrows():
+                if str(ar.get("book_code") or "").strip().upper() != "R":
+                    continue
+                amt_raw = float(ar.get("signed_amount") or 0.0)
+                if amt_raw >= 0:
+                    continue
+                ac = str(ar.get("account_code") or "").strip().upper()
+                tx_d = _fmt_date_str(ar.get("tx_date"))
+                vch = str(ar.get("voucher") or "").strip()
+                vcn = str(ar.get("vcn") or "").strip()
+                if not ac or not tx_d:
+                    continue
+                prev = last_payment_by_acc.get(ac)
+                if prev is None or (tx_d, vch) > (prev["date"], prev.get("voucher_no", "")):
+                    last_payment_by_acc[ac] = {
+                        "date": tx_d,
+                        "amount": round(abs(amt_raw), 2),
+                        "bill_no": vcn or (f"Vch {vch}" if vch else "Advance"),
+                        "voucher_no": vch,
+                        "days": _days_since_str(tx_d),
+                    }
+
+    party_ledgers: list[dict[str, Any]] = []
+    if not fin_m.empty:
+        for _, lr in fin_m.iterrows():
+            ac_raw = str(lr["account_code"]).strip()
+            ac = ac_raw.upper()
+            if ac == "AKYK" or int(lr.get("excluded_from_customer_ci") or 0) == 1:
+                continue
+            if allowed_codes is not None and ac not in allowed_codes:
+                continue
+            rec_st = str(lr.get("reconciliation_status") or "Unavailable")
+            is_rec = rec_st == "Reconciled"
+            ass_rep, terr = assign_map.get(ac, ("", ""))
+            ov_tot = (
+                round(
+                    float(lr.get("bucket_1_30") or 0.0)
+                    + float(lr.get("bucket_31_60") or 0.0)
+                    + float(lr.get("bucket_61_90") or 0.0)
+                    + float(lr.get("bucket_90_plus") or 0.0),
+                    2,
+                )
+                if is_rec
+                else None
+            )
+            party_ledgers.append(
+                {
+                    "account_code": ac_raw,
+                    "account_name": str(lr.get("account_name") or ac_raw),
+                    "account_group": str(lr.get("account_group") or ""),
+                    "assigned_rep": ass_rep or "Unassigned",
+                    "territory": terr,
+                    "reporting_date": latest_fin_date,
+                    "reconciliation_status": rec_st,
+                    "ledger_opening": round(float(lr.get("ledger_opening") or 0.0), 2),
+                    "ledger_debits": round(float(lr.get("ledger_debits") or 0.0), 2),
+                    "ledger_credits": round(float(lr.get("ledger_credits") or 0.0), 2),
+                    "ledger_closing": round(float(lr.get("ledger_closing") or 0.0), 2),
+                    "open_bill_outstanding": round(float(lr.get("open_bill_outstanding") or 0.0), 2),
+                    "unallocated_advances": round(float(lr.get("unallocated_advances") or 0.0), 2),
+                    "unallocated_credits": round(float(lr.get("unallocated_credits") or 0.0), 2),
+                    "reconciliation_diff": round(float(lr.get("reconciliation_diff") or 0.0), 2),
+                    "verified_overdue": ov_tot,
+                    "financial_risk_band": str(lr.get("financial_risk_band") or "Scoring Disabled") if is_rec else "Scoring Disabled",
+                    "last_payment": last_payment_by_acc.get(ac),
+                    "last_order": last_order_by_acc.get(ac),
+                    "buckets": {
+                        "not_due": round(float(lr.get("bucket_not_due") or 0.0), 2),
+                        "current": round(float(lr.get("bucket_current") or 0.0), 2),
+                        "d1_30": round(float(lr.get("bucket_1_30") or 0.0), 2),
+                        "d31_60": round(float(lr.get("bucket_31_60") or 0.0), 2),
+                        "d61_90": round(float(lr.get("bucket_61_90") or 0.0), 2),
+                        "d90_plus": round(float(lr.get("bucket_90_plus") or 0.0), 2),
+                    },
+                    "open_bills": bills_by_acc.get(ac, []),
+                    "adjustments": adj_by_acc.get(ac, []),
+                }
+            )
+    elif not invdf.empty:
+        # Fallback when no financial accounting reconciliation run exists yet: show recent sales vouchers
+        for c_row in cust_records:
+            ac_raw = c_row["code"]
+            ac_u = ac_raw.upper()
+            sub_inv = invdf[invdf["customer_code"].astype(str).str.upper() == ac_u].sort_values(
+                ["invoice_date", "invoice_key"], ascending=[False, False]
+            )
+            ass_rep, terr = assign_map.get(ac_u, ("", ""))
+            party_ledgers.append(
+                {
+                    "account_code": ac_raw,
+                    "account_name": c_row["customer_name"],
+                    "account_group": "Sales Vouchers",
+                    "assigned_rep": ass_rep or "Unassigned",
+                    "territory": terr,
+                    "reporting_date": str(sel["cutoff_date"]),
+                    "reconciliation_status": "Sales Invoices Only",
+                    "ledger_opening": 0.0,
+                    "ledger_debits": round(float(c_row["total_sales"]), 2),
+                    "ledger_credits": 0.0,
+                    "ledger_closing": round(float(c_row["total_sales"]), 2),
+                    "open_bill_outstanding": 0.0,
+                    "unallocated_advances": 0.0,
+                    "unallocated_credits": 0.0,
+                    "reconciliation_diff": 0.0,
+                    "verified_overdue": None,
+                    "financial_risk_band": "Scoring Disabled",
+                    "last_payment": last_payment_by_acc.get(ac_u),
+                    "last_order": last_order_by_acc.get(ac_u),
+                    "buckets": {
+                        "not_due": 0.0,
+                        "current": 0.0,
+                        "d1_30": 0.0,
+                        "d31_60": 0.0,
+                        "d61_90": 0.0,
+                        "d90_plus": 0.0,
+                    },
+                    "open_bills": [
+                        {
+                            "vcn": str(ir.get("invoice_key") or "").split("|")[-1],
+                            "voucher": str(ir.get("invoice_key") or "").split("|")[-1],
+                            "invtype": "S",
+                            "invoice_date": str(ir.get("invoice_date") or ""),
+                            "due_date": "",
+                            "original_amount": round(float(ir.get("final_amount") or 0.0), 2),
+                            "outstanding_balance": round(float(ir.get("final_amount") or 0.0), 2),
+                            "overdue_days": 0,
+                            "ageing_bucket": "Sales Invoice",
+                        }
+                        for _, ir in sub_inv.head(20).iterrows()
+                    ],
+                    "adjustments": [],
+                }
+            )
+
+    impersonatable_users: list[dict[str, Any]] = []
+    if str(user.get("role", "")) == "Administrator" or user.get("impersonated_by_user_id") is not None:
+        udf = list_users(con)
+        if not udf.empty:
+            act_u = udf[udf["is_active"] == 1]
+            for _, ur in act_u.iterrows():
+                impersonatable_users.append(
+                    {
+                        "username": str(ur["username"]),
+                        "display_name": str(ur["display_name"]),
+                        "role": str(ur["role"]),
+                    }
+                )
+
+    return {
+        "synced_at": datetime.now().isoformat(timespec="seconds"),
+        "snapshot": {
+            "snapshot_key": key,
+            "source_file": str(sel["source_file"]),
+            "cutoff_date": str(sel["cutoff_date"]),
+        },
+        "user": user,
+        "impersonatable_users": impersonatable_users,
+        "customers": cust_records,
+        "open_followups": open_fups,
+        "recent_visits": recent_visits,
+        "open_commitments": open_comms,
+        "rep_scorecard": rep_records,
+        "priority_expiry_batches": near_exp,
+        "party_ledgers": party_ledgers,
+    }
+
+
+def process_mobile_sync_batch(
+    con: sqlite3.Connection,
+    *,
+    user: dict,
+    items: list[dict[str, Any]],
+    snapshot_key: str | None = None,
+) -> dict[str, Any]:
+    """
+    Idempotently flush offline-queued mobile operations (visit, followup_update, commitment)
+    into the SQLite BI database using client_uuid deduplication and server-side RBAC.
+    """
+    uid = int(user["user_id"])
+    uname = str(user["username"])
+    require_permission(con, uid, "manage_field_visits")
+    is_rep_only = str(user.get("role", "")) == "Sales Representative"
+    allowed_codes = get_rep_assigned_customer_codes(con, user) if is_rep_only else None
+    rep_label = _canonical_rep_label(con, user)
+
+    eff_snap = snapshot_key
+    if not eff_snap:
+        snaps = load_snapshots(con)
+        eff_snap = str(snaps.iloc[0]["snapshot_key"]) if not snaps.empty else ""
+
+    results: list[dict[str, Any]] = []
+    applied = 0
+    duplicates = 0
+    rejected = 0
+
+    for item in items:
+        cid = str(item.get("client_uuid", "")).strip()
+        etype = str(item.get("entity_type", "")).strip().lower()
+        payload = item.get("payload") or {}
+        if not cid:
+            rejected += 1
+            results.append({"client_uuid": "", "status": "rejected", "error": "Missing client_uuid"})
+            continue
+
+        existing = con.execute(
+            "SELECT entity_type, entity_id FROM mobile_sync_log WHERE client_uuid=?", (cid,)
+        ).fetchone()
+        if existing:
+            duplicates += 1
+            results.append(
+                {
+                    "client_uuid": cid,
+                    "status": "already_synced",
+                    "entity_type": str(existing[0]),
+                    "entity_id": str(existing[1]),
+                }
+            )
+            continue
+
+        try:
+            if etype == "visit":
+                ccode = str(payload.get("customer_code", "")).strip()
+                cname = str(payload.get("customer_name", "")).strip() or ccode
+                if not ccode:
+                    raise ValueError("customer_code is required.")
+                if allowed_codes is not None and ccode.upper() not in allowed_codes:
+                    raise PermissionError(f"Customer '{ccode}' is outside your assigned territory scope.")
+                eff_rep = rep_label if is_rep_only else (str(payload.get("representative") or rep_label).strip())
+                vid = insert_field_visit(
+                    con,
+                    visit_date=str(payload.get("visit_date") or datetime.now().strftime("%Y-%m-%d")),
+                    representative=eff_rep,
+                    customer_code=ccode,
+                    customer_name=cname,
+                    purpose=str(payload.get("purpose") or "Order collection"),
+                    status=str(payload.get("status") or "Completed"),
+                    outcome=str(payload.get("outcome") or "Order received"),
+                    order_value=float(payload.get("order_value") or 0.0),
+                    next_followup=str(payload["next_followup"]) if payload.get("next_followup") else None,
+                    notes=str(payload.get("notes") or ""),
+                    snapshot_key=str(payload.get("snapshot_key") or eff_snap),
+                    territory=str(payload.get("territory") or ""),
+                    priority=str(payload.get("priority") or "Medium"),
+                    acting_user_id=uid,
+                )
+                entity_id = str(vid)
+
+            elif etype == "followup_update":
+                fid = int(payload["followup_id"])
+                f_row = con.execute(
+                    "SELECT customer_code, assigned_to, followup_date, priority FROM visit_followups WHERE followup_id=?",
+                    (fid,),
+                ).fetchone()
+                if not f_row:
+                    raise ValueError(f"Follow-up #{fid} not found.")
+                if allowed_codes is not None and str(f_row[0]).upper() not in allowed_codes and str(f_row[1]).strip().lower() not in get_rep_identity_names(user):
+                    raise PermissionError("Follow-up belongs to another representative.")
+                update_visit_followup(
+                    con,
+                    followup_id=fid,
+                    status=str(payload.get("status") or "Completed"),
+                    assigned_to=str(payload.get("assigned_to") or f_row[1]),
+                    followup_date=str(payload.get("followup_date") or f_row[2]),
+                    priority=str(payload.get("priority") or f_row[3]),
+                    notes=str(payload.get("notes") or "Updated via mobile companion"),
+                    acting_user_id=uid,
+                )
+                entity_id = str(fid)
+
+            elif etype == "commitment":
+                acode = str(payload.get("account_code", "")).strip()
+                aname = str(payload.get("account_name", "")).strip() or acode
+                if not acode:
+                    raise ValueError("account_code is required.")
+                if allowed_codes is not None and acode.upper() not in allowed_codes:
+                    raise PermissionError(f"Account '{acode}' is outside your assigned territory scope.")
+                eff_rep = rep_label if is_rep_only else (str(payload.get("assigned_rep") or rep_label).strip())
+                cm_id = create_collection_commitment(
+                    con,
+                    account_code=acode,
+                    account_name=aname,
+                    promised_date=str(payload.get("promised_date") or datetime.now().strftime("%Y-%m-%d")),
+                    promised_amount=float(payload.get("promised_amount") or 0.0),
+                    assigned_rep=eff_rep,
+                    notes=str(payload.get("notes") or "Logged from mobile companion"),
+                    actor=uname,
+                    acting_user_id=uid,
+                )
+                entity_id = str(cm_id)
+
+            else:
+                raise ValueError(f"Unsupported sync entity_type: {etype}")
+
+            con.execute(
+                """INSERT INTO mobile_sync_log
+                   (client_uuid, user_id, username, entity_type, entity_id, payload_json, synced_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    cid,
+                    uid,
+                    uname,
+                    etype,
+                    entity_id,
+                    json.dumps(payload, ensure_ascii=False),
+                    datetime.now().isoformat(timespec="seconds"),
+                ),
+            )
+            con.commit()
+            applied += 1
+            results.append(
+                {
+                    "client_uuid": cid,
+                    "status": "synced",
+                    "entity_type": etype,
+                    "entity_id": entity_id,
+                }
+            )
+        except Exception as exc:
+            rejected += 1
+            results.append({"client_uuid": cid, "status": "rejected", "error": str(exc)})
+
+    return {
+        "applied": applied,
+        "duplicates": duplicates,
+        "rejected": rejected,
+        "results": results,
+    }

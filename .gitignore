@@ -16,3 +16,9 @@ snapshots/*.zip
 # OS / IDE clutter
 .DS_Store
 Thumbs.db
+
+# Android Gradle local caches & build outputs
+mobile_android/.gradle/
+mobile_android/build/
+mobile_android/app/build/
+mobile_android/local.properties

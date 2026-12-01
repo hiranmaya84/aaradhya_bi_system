@@ -1,0 +1,11 @@
+{
+  "name": "Aaradhya BI Field Companion",
+  "short_name": "Aaradhya Field",
+  "description": "Offline-first field sales companion for Aaradhya Continuous BI",
+  "start_url": "/mobile/",
+  "scope": "/mobile/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#0f4c81",
+  "orientation": "portrait"
+}

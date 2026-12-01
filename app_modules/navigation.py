@@ -13,6 +13,9 @@ from core.auth import (
     create_first_admin,
     get_allowed_sections,
     get_user_by_id,
+    impersonate_user,
+    list_users,
+    stop_impersonation,
     validate_session_user,
 )
 
@@ -112,18 +115,58 @@ def resolve_user_and_navigation(con, *, db_path: object | None = None) -> tuple[
     allowed = list(get_allowed_sections(valid_user["role"]))
 
     with st.sidebar:
-        st.info(
-            f"Signed in: **{valid_user['display_name']}** "
-            f"(`{valid_user['username']}` · {valid_user['role']})"
-        )
+        if valid_user.get("impersonated_by_username"):
+            st.warning(
+                f"Impersonating: **{valid_user['display_name']}** "
+                f"(`{valid_user['username']}` · {valid_user['role']})\n\n"
+                f"Administrator: `{valid_user['impersonated_by_username']}`"
+            )
+            if st.button(f"Exit impersonation ({valid_user['impersonated_by_username']})", type="primary"):
+                restored = stop_impersonation(con, session_user=valid_user)
+                st.session_state["current_user"] = restored
+                st.session_state.pop("main_nav_section", None)
+                st.rerun()
+        else:
+            st.info(
+                f"Signed in: **{valid_user['display_name']}** "
+                f"(`{valid_user['username']}` · {valid_user['role']})"
+            )
+
         if st.button("Sign out"):
             st.session_state.pop("current_user", None)
+            st.session_state.pop("main_nav_section", None)
             st.rerun()
+
+        if valid_user["role"] == "Administrator" and not valid_user.get("impersonated_by_username"):
+            udf = list_users(con)
+            others = udf[(udf["is_active"] == 1) & (udf["username"] != valid_user["username"])]
+            if not others.empty:
+                with st.expander("Impersonate user"):
+                    opts = {
+                        f"{r['display_name']} ({r['username']} · {r['role']})": str(r["username"])
+                        for _, r in others.iterrows()
+                    }
+                    chosen_lbl = st.selectbox("View app as", list(opts.keys()), key="sb_imp_select")
+                    if st.button("Switch to user", key="sb_imp_btn"):
+                        st.session_state["current_user"] = impersonate_user(
+                            con,
+                            acting_user_id=int(valid_user["user_id"]),
+                            target_username=opts[chosen_lbl],
+                        )
+                        st.session_state.pop("main_nav_section", None)
+                        st.rerun()
+
         st.header("Navigation")
+        default_idx = 0
+        if (
+            str(st.query_params.get("mode", "")).strip().lower() == "mobile"
+            and "Mobile Field App" in allowed
+        ):
+            default_idx = allowed.index("Mobile Field App")
         selected_section = st.radio(
             "Go to module",
             allowed,
-            index=0,
+            index=default_idx,
             key="main_nav_section",
         )
     return valid_user, selected_section

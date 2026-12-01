@@ -1,0 +1,174 @@
+package com.aaradhya.fieldcompanion.ui
+
+import android.content.res.ColorStateList
+import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.Fragment
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.ListAdapter
+import androidx.recyclerview.widget.RecyclerView
+import com.aaradhya.fieldcompanion.R
+import com.aaradhya.fieldcompanion.data.MobileDbHelper
+import com.aaradhya.fieldcompanion.databinding.FragmentLedgerBinding
+import com.aaradhya.fieldcompanion.databinding.ItemChemistBinding
+import com.aaradhya.fieldcompanion.model.PartyLedgerItem
+
+class LedgerFragment : Fragment() {
+    private var _binding: FragmentLedgerBinding? = null
+    private val binding get() = _binding!!
+    private lateinit var adapter: PartyLedgerAdapter
+    private var query: String = ""
+    private var filterMode: Int = 0 // 0=All, 1=Balance Due > 0, 2=90+ Days Due
+
+    private val repoListener: () -> Unit = { renderList() }
+
+    override fun onCreateView(
+        inflater: LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?
+    ): View {
+        _binding = FragmentLedgerBinding.inflate(inflater, container, false)
+        return binding.root
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        adapter = PartyLedgerAdapter { item ->
+            LedgerBottomSheetHelper.show(this, item)
+        }
+        binding.rvLedgers.layoutManager = LinearLayoutManager(requireContext())
+        binding.rvLedgers.adapter = adapter
+
+        binding.etLedgerSearch.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                query = s?.toString()?.trim()?.lowercase() ?: ""
+                renderList()
+            }
+        })
+
+        binding.chipsLedgerFilter.setOnCheckedStateChangeListener { _, checkedIds ->
+            filterMode = when (checkedIds.firstOrNull()) {
+                R.id.lchip_due -> 1
+                R.id.lchip_90plus -> 2
+                else -> 0
+            }
+            renderList()
+        }
+
+        binding.swipeLedger.setOnRefreshListener {
+            (activity as? MainActivity)?.repo?.syncNow {
+                _binding?.swipeLedger?.isRefreshing = false
+            }
+        }
+
+        (activity as? MainActivity)?.repo?.addListener(repoListener)
+        renderList()
+    }
+
+    override fun onDestroyView() {
+        (activity as? MainActivity)?.repo?.removeListener(repoListener)
+        _binding = null
+        super.onDestroyView()
+    }
+
+    private fun renderList() {
+        val b = _binding ?: return
+        val repo = (activity as? MainActivity)?.repo ?: return
+        val ledgers = repo.cachedPack?.partyLedgers ?: emptyList()
+        if (ledgers.isEmpty()) {
+            b.tvKpiLedCount.text = "0"
+            b.tvKpiLedClosing.text = "Pull to sync"
+            b.tvKpiLed90.text = "--"
+            adapter.submitList(emptyList())
+            return
+        }
+
+        val totalClosing = ledgers.sumOf { it.ledgerClosing }
+        val total90 = ledgers.sumOf { it.bucket90Plus }
+        b.tvKpiLedCount.text = "${ledgers.size}"
+        b.tvKpiLedClosing.text = MobileDbHelper.formatInr(totalClosing)
+        b.tvKpiLed90.text = MobileDbHelper.formatInr(total90)
+
+        val filtered = ledgers.filter { l ->
+            val matchQ = query.isEmpty() ||
+                l.accountName.lowercase().contains(query) ||
+                l.accountCode.lowercase().contains(query) ||
+                l.assignedRep.lowercase().contains(query)
+            val matchChip = when (filterMode) {
+                1 -> l.ledgerClosing > 0.0
+                2 -> l.bucket90Plus > 0.0
+                else -> true
+            }
+            matchQ && matchChip
+        }
+        adapter.submitList(filtered)
+    }
+
+    private class PartyLedgerAdapter(private val onClick: (PartyLedgerItem) -> Unit) :
+        ListAdapter<PartyLedgerItem, PartyLedgerAdapter.VH>(DIFF) {
+
+        class VH(val b: ItemChemistBinding) : RecyclerView.ViewHolder(b.root)
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH =
+            VH(ItemChemistBinding.inflate(LayoutInflater.from(parent.context), parent, false))
+
+        override fun onBindViewHolder(holder: VH, position: Int) {
+            val l = getItem(position)
+            val ctx = holder.b.root.context
+            holder.b.tvChemistName.text = l.accountName
+            holder.b.tvChemistMeta.text =
+                "${l.accountCode} • Rep: ${l.assignedRep} • ${l.openBills.size} open bills (${l.reportingDate})"
+
+            holder.b.tvTile1Lbl.text = "CLOSING BALANCE"
+            holder.b.tvTile1Val.text = MobileDbHelper.formatInr(l.ledgerClosing)
+            holder.b.tvTile1Val.setTextColor(ContextCompat.getColor(ctx, R.color.brand_primary))
+
+            holder.b.tvTile2Lbl.text = "90+ DAYS DUE"
+            holder.b.tvChemistDues.text = MobileDbHelper.formatInr(l.bucket90Plus)
+            holder.b.tvChemistDues.setTextColor(
+                ContextCompat.getColor(ctx, if (l.bucket90Plus > 0.0) R.color.status_bad else R.color.status_ok)
+            )
+
+            holder.b.tvChemistBadge.text = l.reconciliationStatus
+            val isRec = l.reconciliationStatus == "Reconciled"
+            val (bg, fg) = when {
+                !isRec -> R.color.status_warn_bg to R.color.status_warn
+                l.bucket90Plus > 0.0 -> R.color.status_bad_bg to R.color.status_bad
+                else -> R.color.status_ok_bg to R.color.status_ok
+            }
+            holder.b.tvChemistBadge.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(ctx, bg))
+            holder.b.tvChemistBadge.setTextColor(ContextCompat.getColor(ctx, fg))
+
+            val footerLines = mutableListOf<String>()
+            l.lastPayment?.let { p ->
+                val d = p.days?.let { "${it}d" } ?: "-"
+                footerLines.add("Last Pay: ${MobileDbHelper.formatInr(p.amount)} • ${p.date} ($d) • Bill ${p.billNo}")
+            }
+            l.lastOrder?.let { o ->
+                val d = o.days?.let { "${it}d" } ?: "-"
+                footerLines.add("Last Ord: ${MobileDbHelper.formatInr(o.amount)} • ${o.date} ($d) • Bill ${o.billNo}")
+            }
+            if (footerLines.isNotEmpty()) {
+                holder.b.tvCardFooter.visibility = View.VISIBLE
+                holder.b.tvCardFooter.text = footerLines.joinToString("\n")
+            } else {
+                holder.b.tvCardFooter.visibility = View.GONE
+            }
+            holder.b.root.setOnClickListener { onClick(l) }
+        }
+
+        companion object {
+            private val DIFF = object : DiffUtil.ItemCallback<PartyLedgerItem>() {
+                override fun areItemsTheSame(a: PartyLedgerItem, b: PartyLedgerItem) = a.accountCode == b.accountCode
+                override fun areContentsTheSame(a: PartyLedgerItem, b: PartyLedgerItem) = a == b
+            }
+        }
+    }
+}

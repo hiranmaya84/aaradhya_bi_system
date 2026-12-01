@@ -1,4 +1,4 @@
-# Database Schema & Migration Reference (v2.0.0)
+# Database Schema & Migration Reference (v2.1.0)
 
 SQLite database path: `data/aaradhya_intelligence.sqlite` (`PRAGMA foreign_keys = ON`).
 
@@ -18,6 +18,8 @@ SQLite database path: `data/aaradhya_intelligence.sqlite` (`PRAGMA foreign_keys 
 | **10** | v1.9.0 Phase 1 data governance, unit conversions & calculation audit | `product_unit_conversions` (`idx_unit_conv_prod_status`), `module_config`, `calculation_audit` (`idx_calc_audit_snap_mod`), `snapshot_data_quality` (`idx_snap_dq_key`) |
 | **11** | v2.0.0 Phase 2 inventory, batch expiry & movements | `inventory_products` (`idx_inv_prod_snap_class`), `inventory_batches` (`idx_inv_bat_snap_bucket`), `inventory_movements` (`idx_inv_mov_snap_prod`) |
 | **12** | v2.0.0 Phases 3–6 sales cycles, rep scorecard, collection & command centre | `sales_metrics` (`idx_sales_metrics_snap_period`), `customer_sales_cycles`, `rep_performance_metrics`, `bi_alerts` (`idx_bi_alerts_active_dedup`), `bi_action_log`, `bi_targets` |
+| **13** | v2.1.0 supporting mobile field companion & offline sync ledger | `mobile_sessions` (`idx_mobile_sessions_user`), `mobile_sync_log` (`client_uuid UNIQUE`, `idx_mobile_sync_user_time`) |
+| **14** | v2.1.0 administrator impersonation tracking on mobile sessions | `mobile_sessions.impersonated_by_user_id` |
 
 ## Table Summary
 

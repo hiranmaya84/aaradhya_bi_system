@@ -2,6 +2,16 @@
 
 All notable changes to **Aaradhya Continuous BI System** are documented in this file.
 
+## [2.1.0] - 2026-11-30
+
+### Supporting Mobile Field Companion & Offline Sync Engine
+- **Migration v13 (`core/migrations.py`):** Added `mobile_sessions` (`idx_mobile_sessions_user`, SHA-256 bearer tokens with expiry & revocation) and `mobile_sync_log` (`client_uuid UNIQUE`, `idx_mobile_sync_user_time`) cleanly over `v1–v12`.
+- **Mobile Sync & Auth Core (`core/mobile_sync.py`):** Added bearer token issuance/validation/revocation (live `users.is_active` check), role- & territory-scoped Field Pack bootstrap (`build_mobile_bootstrap_payload`), `Reconciled`-only overdue receivables guardrails, near-expiry 0–60d liquidation batches, and idempotent offline batch processing (`process_mobile_sync_batch`) for `visit`, `followup_update`, and `commitment`.
+- **Unified ASGI Server (`asgi_app.py`, `run_windows.bat`, `run_mac_linux.sh`):** Exposed `/mobile/` offline-first Field PWA and `/api/mobile/login`, `/api/mobile/logout`, `/api/mobile/bootstrap`, and `/api/mobile/sync` routes alongside the Streamlit UI on port `8501` via `st.App`.
+- **Offline-First Field PWA (`mobile_pwa/`):** Built zero-dependency HTML5/JS/CSS mobile web app with Service Worker caching (`sw.js`), IndexedDB offline pack & outbox queue (`app.js`), debounced search & filter chips, chunked list rendering, bottom navigation tabs, and automatic reconnect sync over LAN/Tailscale.
+- **Native Android Companion APK (`mobile_android/`, `scripts/build_apk.py`):** Built native Kotlin + Material 3 + SQLite Android app (`com.aaradhya.fieldcompanion`, minSdk 26 / targetSdk 35, R8 minified) with instant offline SQLite Field Pack cache, `ConnectivityManager` auto-sync, `RecyclerView` `DiffUtil` adapters, and direct APK serving at `/mobile/download/apk`.
+- **In-App Mobile Field Companion (`app_modules/mobile_field_view.py`, `app_modules/navigation.py`, `core/auth.py`):** Added **Mobile Field App** section (and `?mode=mobile` direct deep-link) plus token management and phone connection URLs.
+
 ## [2.0.0] - 2026-11-30
 
 ### Balanced BI Blueprint Completion (Phases 2–8)

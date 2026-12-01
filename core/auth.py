@@ -28,6 +28,7 @@ NAV_SECTIONS = (
     "Expiry & Batch Control",
     "Sales Team & Territory",
     "Action Centre",
+    "Mobile Field App",
     "Reports & Alerts",
     "Data & Audit Centre",
     "Settings & Administration",
@@ -45,6 +46,7 @@ ROLE_PERMISSIONS: dict[str, tuple[str, ...]] = {
         "Expiry & Batch Control",
         "Sales Team & Territory",
         "Action Centre",
+        "Mobile Field App",
         "Reports & Alerts",
         "Help & Report Guide",
     ),
@@ -55,6 +57,7 @@ ROLE_PERMISSIONS: dict[str, tuple[str, ...]] = {
         "Expiry & Batch Control",
         "Sales Team & Territory",
         "Action Centre",
+        "Mobile Field App",
         "Help & Report Guide",
     ),
     "Read-only": (
@@ -192,10 +195,100 @@ def count_active_admins(con: sqlite3.Connection) -> int:
 
 
 def validate_session_user(con: sqlite3.Connection, session_user: dict | None) -> dict | None:
-    """Refresh and validate session user from SQLite; return None if missing or inactive."""
+    """Refresh and validate session user (and any active Admin impersonator) from SQLite."""
     if not session_user or "user_id" not in session_user:
         return None
-    return get_user_by_id(con, int(session_user["user_id"]))
+    target = get_user_by_id(con, int(session_user["user_id"]))
+    if target is None:
+        return None
+    imp_id = session_user.get("impersonated_by_user_id")
+    if imp_id is not None:
+        impersonator = get_user_by_id(con, int(imp_id))
+        if impersonator is None or impersonator["role"] != "Administrator":
+            return None
+        return {
+            **target,
+            "impersonated_by_user_id": impersonator["user_id"],
+            "impersonated_by_username": impersonator["username"],
+            "impersonated_by_display_name": impersonator["display_name"],
+        }
+    return target
+
+
+def impersonate_user(
+    con: sqlite3.Connection,
+    *,
+    acting_user_id: int | None,
+    target_username: str,
+) -> dict:
+    """Allow an active Administrator to impersonate another active user account with audit logging."""
+    acting_user = require_permission(con, acting_user_id, "manage_users")
+    if acting_user["role"] != "Administrator":
+        raise PermissionError("Only active Administrators can impersonate another user.")
+    uname = target_username.strip().lower()
+    if not uname:
+        raise ValueError("Target username is required.")
+    row = con.execute(
+        "SELECT user_id, username, display_name, role, is_active FROM users WHERE username=?",
+        (uname,),
+    ).fetchone()
+    if not row:
+        raise ValueError(f"User '{uname}' not found.")
+    if int(row[4]) != 1:
+        raise ValueError(f"User '{uname}' is inactive and cannot be impersonated.")
+    target = {
+        "user_id": int(row[0]),
+        "username": str(row[1]),
+        "display_name": str(row[2]),
+        "role": str(row[3]),
+    }
+    now = datetime.now().isoformat(timespec="seconds")
+    con.execute(
+        """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
+           VALUES (?, ?, 'admin_impersonation_started', 'user', ?, ?)""",
+        (
+            now,
+            acting_user["username"],
+            target["username"],
+            json.dumps(
+                {
+                    "impersonated_by_user_id": acting_user["user_id"],
+                    "impersonated_by": acting_user["username"],
+                    "target_role": target["role"],
+                }
+            ),
+        ),
+    )
+    con.commit()
+    return {
+        **target,
+        "impersonated_by_user_id": acting_user["user_id"],
+        "impersonated_by_username": acting_user["username"],
+        "impersonated_by_display_name": acting_user["display_name"],
+    }
+
+
+def stop_impersonation(con: sqlite3.Connection, *, session_user: dict | None) -> dict:
+    """Exit an active impersonation session and restore the active Administrator user."""
+    if not session_user or session_user.get("impersonated_by_user_id") is None:
+        raise ValueError("Session is not currently impersonating another user.")
+    imp_uid = int(session_user["impersonated_by_user_id"])
+    impersonator = get_user_by_id(con, imp_uid)
+    if impersonator is None or impersonator["role"] != "Administrator":
+        raise PermissionError("Original Administrator account is inactive or no longer an Administrator.")
+    now = datetime.now().isoformat(timespec="seconds")
+    con.execute(
+        """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
+           VALUES (?, ?, 'admin_impersonation_stopped', 'user', ?, ?)""",
+        (
+            now,
+            impersonator["username"],
+            str(session_user.get("username", "")),
+            json.dumps({"restored_admin": impersonator["username"]}),
+        ),
+    )
+    con.commit()
+    return impersonator
 
 
 def has_permission(role: str | None, permission: str) -> bool:

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.AaradhyaField" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">#60A5FA</item>
+        <item name="colorOnPrimary">#0F172A</item>
+        <item name="colorPrimaryContainer">#1E3A5F</item>
+        <item name="colorOnPrimaryContainer">#DCEEFF</item>
+        <item name="colorSecondary">#2DD4BF</item>
+        <item name="android:statusBarColor">#0F172A</item>
+    </style>
+</resources>
