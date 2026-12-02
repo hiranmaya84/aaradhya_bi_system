@@ -17,6 +17,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from asgi_app import build_mobile_routes
+from core.action_engine import create_opportunity, load_actions, sync_actions_for_snapshot
 from core.auth import (
     create_first_admin,
     create_user,
@@ -29,11 +30,13 @@ from core.config import load_config
 from core.data_import import analyze_zip
 from core.database import (
     init_db,
+    load_customer_assignments,
     load_customers,
     load_field_visits,
     load_visit_followups,
     save_customer_assignment,
     save_snapshot,
+    update_customer_assignment_status,
 )
 from core.financial_reconciliation import load_collection_commitments
 from core.migrations import CURRENT_SCHEMA_VERSION, get_schema_version
@@ -69,17 +72,39 @@ def _seed_env(tmp_path: Path):
     return con, db_path, data_dir, archive_dir, backup_dir, admin_id, snap_key
 
 
-def test_migration_v14_and_token_lifecycle(tmp_path: Path):
+def test_migration_v15_and_token_lifecycle(tmp_path: Path):
     con, _, _, _, _, admin_id, _ = _seed_env(tmp_path)
     try:
-        assert get_schema_version(con) == CURRENT_SCHEMA_VERSION == 14
+        assert get_schema_version(con) == CURRENT_SCHEMA_VERSION == 17
         tables = {
             r[0]
             for r in con.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'"
             ).fetchall()
         }
-        assert {"mobile_sessions", "mobile_sync_log"}.issubset(tables)
+        assert {
+            "mobile_sessions",
+            "mobile_sync_log",
+            "message_templates",
+            "message_dispatch_log",
+            "visit_tickets",
+            "campaign_automation_rules",
+        }.issubset(tables)
+        asgn_cols = {
+            r[1] for r in con.execute("PRAGMA table_info(customer_assignments)").fetchall()
+        }
+        assert {
+            "assignment_status",
+            "assignment_notes",
+            "status_updated_at",
+            "status_updated_by",
+            "first_visit_date",
+            "visit_gap_days",
+            "next_visit_date",
+            "whatsapp_number",
+        }.issubset(asgn_cols)
+        fv_cols = {r[1] for r in con.execute("PRAGMA table_info(field_visits)").fetchall()}
+        assert "schedule_source" in fv_cols
 
         rep_id = create_user(
             con,
@@ -200,6 +225,8 @@ def test_rep_scoping_reconciled_guardrail_and_idempotent_sync(tmp_path: Path):
         )
         codes = {c["code"] for c in pack["customers"]}
         assert codes == {c1}
+        assert isinstance(pack["customers"][0].get("top_skus"), list)
+        assert "Fulfilled" in pack.get("commitment_status_options", [])
         assert pack["customers"][0]["reconciliation_status"] == "Reconciled"
         assert pack["customers"][0]["verified_overdue"] == 10000.0
         # Auto-materialized 0-90d near-expiry stock from seed snapshot ZIP + scoped party_ledgers
@@ -209,6 +236,9 @@ def test_rep_scoping_reconciled_guardrail_and_idempotent_sync(tmp_path: Path):
         )
         assert {l["account_code"] for l in pack["party_ledgers"]} == {c1}
         pl0 = pack["party_ledgers"][0]
+        assert "total_open_bills" in pl0
+        assert pl0["total_open_bills"] >= len(pl0["open_bills"])
+        assert str(con.execute("PRAGMA journal_mode").fetchone()[0]).lower() == "wal"
         assert pl0["ledger_closing"] == 12000.0
         assert pl0["buckets"]["d90_plus"] == 1000.0
         assert pl0["last_payment"] is not None
@@ -387,6 +417,9 @@ def test_asgi_mobile_pwa_and_api_end_to_end(tmp_path: Path, monkeypatch: pytest.
     assert _asgi_request(api_app, "GET", "/mobile/app.js")[0] == 200
     assert _asgi_request(api_app, "GET", "/mobile/sw.js")[0] == 200
     assert _asgi_request(api_app, "GET", "/mobile/manifest.webmanifest")[0] == 200
+    st_ping, _, ping_body = _asgi_request(api_app, "GET", "/api/mobile/ping")
+    assert st_ping == 200
+    assert json.loads(ping_body)["service"] == "aaradhya_bi"
 
     # Login
     st_login, _, login_body = _asgi_request(
@@ -399,12 +432,39 @@ def test_asgi_mobile_pwa_and_api_end_to_end(tmp_path: Path, monkeypatch: pytest.
     token = json.loads(login_body)["token"]
     headers = {"Authorization": f"Bearer {token}"}
 
-    # Bootstrap pack
-    st_boot, _, boot_body = _asgi_request(api_app, "GET", "/api/mobile/bootstrap", headers=headers)
+    # Bootstrap pack + ETag 304 conditional check + GZip compression + single-ledger endpoint
+    st_boot, boot_hdrs, boot_body = _asgi_request(
+        api_app,
+        "GET",
+        "/api/mobile/bootstrap",
+        headers={**headers, "Accept-Encoding": "gzip"},
+    )
     assert st_boot == 200
-    boot = json.loads(boot_body)
+    assert boot_hdrs.get("content-encoding") == "gzip"
+    etag = boot_hdrs.get("etag")
+    assert etag
+    import gzip as _gzip
+    boot = json.loads(_gzip.decompress(boot_body).decode("utf-8"))
     assert boot["snapshot"]["snapshot_key"] == snap_key
     assert len(boot["customers"]) == len(cust_df)
+
+    st_304, _, body_304 = _asgi_request(
+        api_app,
+        "GET",
+        "/api/mobile/bootstrap",
+        headers={**headers, "If-None-Match": etag},
+    )
+    assert st_304 == 304
+    assert body_304 == b""
+
+    st_ld, _, ld_body = _asgi_request(
+        api_app,
+        "GET",
+        f"/api/mobile/ledger/{c1}",
+        headers=headers,
+    )
+    assert st_ld == 200
+    assert json.loads(ld_body)["account_code"] == c1
 
     # Sync visit + duplicate check
     sync_payload = {
@@ -444,10 +504,11 @@ def test_asgi_mobile_pwa_and_api_end_to_end(tmp_path: Path, monkeypatch: pytest.
     assert _asgi_request(api_app, "GET", "/api/mobile/bootstrap", headers=headers)[0] == 401
 
     # Native Android APK route & project structure
+    from core.config import APK_FILENAME
     assert (PROJECT_ROOT / "mobile_android" / "app" / "build.gradle.kts").exists()
     assert (PROJECT_ROOT / "mobile_android" / "app" / "src" / "main" / "AndroidManifest.xml").exists()
     st_apk, apk_hdrs, _ = _asgi_request(api_app, "GET", "/mobile/download/apk")
-    apk_file = PROJECT_ROOT / "dist" / "AaradhyaFieldCompanion-v2.1.0.apk"
+    apk_file = PROJECT_ROOT / "dist" / APK_FILENAME
     if apk_file.exists():
         assert st_apk == 200
         assert "application/vnd.android.package-archive" in apk_hdrs.get("content-type", "")
@@ -595,3 +656,772 @@ def test_admin_impersonation_web_and_mobile(tmp_path: Path, monkeypatch: pytest.
     )
     assert st_boot_adm == 200
     assert len(json.loads(b_boot_adm)["customers"]) == len(cust_df)
+
+
+def test_executive_assigned_party_status_and_action_updates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """When a party/action is assigned to an executive, executive login sees it and can update status."""
+    con, db_path, data_dir, archive_dir, backup_dir, admin_id, snap_key = _seed_env(tmp_path)
+    cfg = load_config()
+    cust_df = load_customers(con, snap_key)
+    sync_actions_for_snapshot(
+        con, snap_key, cust_df, load_field_visits(con), cfg, include_normal=True, acting_user_id=admin_id
+    )
+    acts_df = load_actions(con)
+    assert not acts_df.empty
+    target_aid = int(acts_df.iloc[0]["action_id"])
+    c1 = str(acts_df.iloc[0]["customer_code"])
+    c2 = str(cust_df.loc[cust_df["code"] != c1, "code"].iloc[0])
+
+    create_user(
+        con,
+        username="exec_rahul",
+        display_name="Exec Rahul",
+        role="Sales Representative",
+        password="ExecRahul#2026",
+        password_confirmation="ExecRahul#2026",
+        acting_user_id=admin_id,
+    )
+    save_customer_assignment(
+        con,
+        customer_code=c1,
+        assigned_rep="Exec Rahul",
+        territory="Main Road",
+        assignment_status="Pending",
+        assignment_notes="Follow up on overdue balance",
+        acting_user_id=admin_id,
+    )
+    save_customer_assignment(
+        con,
+        customer_code=c2,
+        assigned_rep="Other Rep",
+        territory="East Zone",
+        acting_user_id=admin_id,
+    )
+    con.execute("UPDATE actions SET assigned_to='Exec Rahul', status='Assigned' WHERE action_id=?", (target_aid,))
+    con.commit()
+    con.close()
+
+    monkeypatch.setenv("AARADHYA_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("AARADHYA_ARCHIVE_DIR", str(archive_dir))
+    monkeypatch.setenv("AARADHYA_BACKUP_DIR", str(backup_dir))
+    monkeypatch.setenv("AARADHYA_DB_PATH", str(db_path))
+
+    api_app = Starlette(routes=build_mobile_routes())
+    st_l, _, b_l = _asgi_request(
+        api_app,
+        "POST",
+        "/api/mobile/login",
+        json_body={"username": "exec_rahul", "password": "ExecRahul#2026"},
+    )
+    assert st_l == 200
+    tok = json.loads(b_l)["token"]
+    hdrs = {"Authorization": f"Bearer {tok}"}
+
+    st_b1, _, b1 = _asgi_request(api_app, "GET", "/api/mobile/bootstrap", headers=hdrs)
+    assert st_b1 == 200
+    boot1 = json.loads(b1)
+    assert [c["code"] for c in boot1["customers"]] == [c1]
+    assert boot1["customers"][0]["assignment_status"] == "Pending"
+    assert boot1["customers"][0]["assignment_notes"] == "Follow up on overdue balance"
+    assert any(a["action_id"] == target_aid for a in boot1["assigned_actions"])
+
+    # Update assigned party status & assigned action, while unauthorized c2 status update is rejected
+    st_s, _, bs = _asgi_request(
+        api_app,
+        "POST",
+        "/api/mobile/sync",
+        headers=hdrs,
+        json_body={
+            "snapshot_key": snap_key,
+            "items": [
+                {
+                    "client_uuid": "exec-party-status-1",
+                    "entity_type": "party_status",
+                    "payload": {
+                        "customer_code": c1,
+                        "status": "Order Received",
+                        "notes": "Confirmed replenishment order via phone",
+                    },
+                },
+                {
+                    "client_uuid": "exec-party-status-unauth",
+                    "entity_type": "party_status",
+                    "payload": {
+                        "customer_code": c2,
+                        "status": "Completed",
+                        "notes": "Should fail RBAC",
+                    },
+                },
+                {
+                    "client_uuid": "exec-action-complete-1",
+                    "entity_type": "action_update",
+                    "payload": {
+                        "action_id": target_aid,
+                        "status": "Completed",
+                        "outcome": "Order booked",
+                        "notes": "Closed by executive",
+                    },
+                },
+            ],
+        },
+    )
+    assert st_s == 200
+    sync_res = json.loads(bs)
+    assert sync_res["applied"] == 2
+    assert sync_res["rejected"] == 1
+
+    st_b2, _, b2 = _asgi_request(api_app, "GET", "/api/mobile/bootstrap", headers=hdrs)
+    assert st_b2 == 200
+    boot2 = json.loads(b2)
+    assert boot2["customers"][0]["assignment_status"] == "Order Received"
+    assert boot2["customers"][0]["assignment_notes"] == "Confirmed replenishment order via phone"
+    assert boot2["customers"][0]["status_updated_by"] == "exec_rahul"
+    assert not any(a["action_id"] == target_aid for a in boot2["assigned_actions"])
+
+    # Create + update commitment and verify cross-rep rejection
+    con_check = init_db(db_path, data_dir=data_dir, archive_dir=archive_dir, backup_dir=backup_dir)
+    from core.financial_reconciliation import create_collection_commitment
+    c2_comm_id = create_collection_commitment(
+        con_check,
+        account_code=c2,
+        account_name="Other Rep Chemist",
+        promised_date="2026-12-10",
+        promised_amount=3000.0,
+        assigned_rep="Other Rep",
+        actor="admin1",
+        acting_user_id=admin_id,
+    )
+    con_check.close()
+
+    st_c1, _, _ = _asgi_request(
+        api_app,
+        "POST",
+        "/api/mobile/sync",
+        headers=hdrs,
+        json_body={
+            "snapshot_key": snap_key,
+            "items": [
+                {
+                    "client_uuid": "exec-comm-create-1",
+                    "entity_type": "commitment",
+                    "payload": {
+                        "account_code": c1,
+                        "account_name": boot1["customers"][0]["customer_name"],
+                        "promised_date": "2026-12-08",
+                        "promised_amount": 7500.0,
+                        "notes": "NEFT promised",
+                    },
+                }
+            ],
+        },
+    )
+    assert st_c1 == 200
+    st_bc, _, bc = _asgi_request(api_app, "GET", "/api/mobile/bootstrap", headers=hdrs)
+    assert st_bc == 200
+    c1_comm_id = json.loads(bc)["open_commitments"][0]["commitment_id"]
+
+    st_cu, _, bcu = _asgi_request(
+        api_app,
+        "POST",
+        "/api/mobile/sync",
+        headers=hdrs,
+        json_body={
+            "snapshot_key": snap_key,
+            "items": [
+                {
+                    "client_uuid": "exec-comm-fulfill-1",
+                    "entity_type": "commitment_update",
+                    "payload": {
+                        "commitment_id": c1_comm_id,
+                        "status": "Fulfilled",
+                        "actual_received_amount": 7500.0,
+                        "actual_received_date": "2026-12-01",
+                        "notes": "Received via NEFT",
+                    },
+                },
+                {
+                    "client_uuid": "exec-comm-unauth-1",
+                    "entity_type": "commitment_update",
+                    "payload": {
+                        "commitment_id": c2_comm_id,
+                        "status": "Broken",
+                    },
+                },
+            ],
+        },
+    )
+    assert st_cu == 200
+    res_cu = json.loads(bcu)
+    assert res_cu["applied"] == 1
+    assert res_cu["rejected"] == 1
+
+    # Verify Streamlit executive login sees assigned party status & update form even with 0 visits
+    st.cache_resource.clear()
+    try:
+        at = AppTest.from_file(str(APP_PATH), default_timeout=45).run()
+        at.text_input[0].set_value("exec_rahul")
+        at.text_input[1].set_value("ExecRahul#2026")
+        at.form_submit_button[0].click().run()
+        assert not at.exception
+        at.radio(key="main_nav_section").set_value("Sales Team & Territory").run()
+        assert not at.exception
+        assert not at.error
+        at.radio(key="main_nav_section").set_value("Mobile Field App").run()
+        assert not at.exception
+        assert not at.error
+        at.radio(key="main_nav_section").set_value("Messaging & Campaigns").run()
+        assert not at.exception
+        assert not at.error
+    finally:
+        st.cache_resource.clear()
+
+
+def test_recurring_visit_schedule_and_offline_visit_update_sync(tmp_path: Path, monkeypatch):
+    from datetime import date, timedelta
+    from core.database import compute_recurring_visit_dates, load_customer_assignments, load_field_visits
+
+    d0 = date.today().isoformat()
+    d1 = (date.today() + timedelta(days=10)).isoformat()
+    d2 = (date.today() + timedelta(days=20)).isoformat()
+    d3 = (date.today() + timedelta(days=30)).isoformat()
+
+    assert compute_recurring_visit_dates("2026-12-01", 7, count=3) == [
+        "2026-12-01",
+        "2026-12-08",
+        "2026-12-15",
+    ]
+
+    con, db_path, data_dir, archive_dir, backup_dir, admin_id, snap_key = _seed_env(tmp_path)
+    cust = load_customers(con, snap_key)
+    c1, c2 = str(cust.iloc[0]["code"]), str(cust.iloc[1]["code"])
+    n1, n2 = str(cust.iloc[0]["customer_name"]), str(cust.iloc[1]["customer_name"])
+
+    create_user(
+        con,
+        username="beat_rep",
+        display_name="Beat Rep",
+        role="Sales Representative",
+        password="BeatPass#2026",
+        password_confirmation="BeatPass#2026",
+        acting_user_id=admin_id,
+    )
+    created_dates = save_customer_assignment(
+        con,
+        customer_code=c1,
+        assigned_rep="Beat Rep",
+        territory="Beat A",
+        first_visit_date=d0,
+        visit_gap_days=10,
+        whatsapp_number="9876543210",
+        customer_name=n1,
+        snapshot_key=snap_key,
+        schedule_count=4,
+        acting_user_id=admin_id,
+    )
+    assert created_dates == [d0, d1, d2, d3]
+
+    save_customer_assignment(
+        con,
+        customer_code=c2,
+        assigned_rep="Other Rep",
+        territory="Beat B",
+        first_visit_date=d0,
+        visit_gap_days=7,
+        customer_name=n2,
+        snapshot_key=snap_key,
+        schedule_count=2,
+        acting_user_id=admin_id,
+    )
+    fv_df = load_field_visits(con)
+    c1_first_vid = int(
+        fv_df[(fv_df["customer_code"] == c1) & (fv_df["visit_date"] == d0)].iloc[0]["visit_id"]
+    )
+    c2_vid = int(fv_df[fv_df["customer_code"] == c2].iloc[0]["visit_id"])
+    con.close()
+
+    monkeypatch.setenv("AARADHYA_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("AARADHYA_ARCHIVE_DIR", str(archive_dir))
+    monkeypatch.setenv("AARADHYA_BACKUP_DIR", str(backup_dir))
+    monkeypatch.setenv("AARADHYA_DB_PATH", str(db_path))
+
+    api_app = Starlette(routes=build_mobile_routes())
+    _, _, b_l = _asgi_request(
+        api_app,
+        "POST",
+        "/api/mobile/login",
+        json_body={"username": "beat_rep", "password": "BeatPass#2026"},
+    )
+    tok = json.loads(b_l)["token"]
+    hdrs = {"Authorization": f"Bearer {tok}"}
+
+    st_b, _, b_raw = _asgi_request(api_app, "GET", "/api/mobile/bootstrap", headers=hdrs)
+    assert st_b == 200
+    boot = json.loads(b_raw)
+    assert boot["customers"][0]["visit_gap_days"] == 10
+    assert boot["customers"][0]["next_visit_date"] == d0
+    assert boot["customers"][0]["whatsapp_number"] == "9876543210"
+    assert len(boot["scheduled_visits"]) == 4
+    assert len(boot["message_templates"]) >= 5
+
+    # Offline visit_update marks d0 Completed and rejects cross-rep visit
+    st_s, _, bs = _asgi_request(
+        api_app,
+        "POST",
+        "/api/mobile/sync",
+        headers=hdrs,
+        json_body={
+            "snapshot_key": snap_key,
+            "items": [
+                {
+                    "client_uuid": "offline-vu-1",
+                    "entity_type": "visit_update",
+                    "payload": {
+                        "visit_id": c1_first_vid,
+                        "status": "Completed",
+                        "outcome": "Order received",
+                        "order_value": 4850.0,
+                        "notes": "Booked anti-infective replenishment",
+                    },
+                },
+                {
+                    "client_uuid": "offline-vu-unauth",
+                    "entity_type": "visit_update",
+                    "payload": {
+                        "visit_id": c2_vid,
+                        "status": "Completed",
+                        "outcome": "No order",
+                    },
+                },
+            ],
+        },
+    )
+    assert st_s == 200
+    s_res = json.loads(bs)
+    assert s_res["applied"] == 1
+    assert s_res["rejected"] == 1
+
+    # Duplicate replay is deduplicated
+    _, _, bs_dup = _asgi_request(
+        api_app,
+        "POST",
+        "/api/mobile/sync",
+        headers=hdrs,
+        json_body={
+            "snapshot_key": snap_key,
+            "items": [
+                {
+                    "client_uuid": "offline-vu-1",
+                    "entity_type": "visit_update",
+                    "payload": {"visit_id": c1_first_vid, "status": "Completed", "outcome": "Order received"},
+                }
+            ],
+        },
+    )
+    assert json.loads(bs_dup)["duplicates"] == 1
+
+    # Verify next_visit_date advanced to d1
+    con2 = init_db(db_path, data_dir=data_dir, archive_dir=archive_dir, backup_dir=backup_dir)
+    asg = load_customer_assignments(con2)
+    row_c1 = asg[asg["customer_code"] == c1].iloc[0]
+    assert row_c1["next_visit_date"] == d1
+    con2.close()
+
+
+def test_segment_messaging_automation_and_whatsapp_sync(tmp_path: Path, monkeypatch):
+    import pandas as pd
+    from core.messaging_engine import (
+        build_campaign_audience,
+        import_customer_whatsapp_numbers,
+        load_message_dispatch_log,
+        upsert_message_template,
+    )
+
+    con, db_path, data_dir, archive_dir, backup_dir, admin_id, snap_key = _seed_env(tmp_path)
+    cust = load_customers(con, snap_key)
+    c1 = str(cust.iloc[0]["code"])
+    seg1 = str(cust.iloc[0]["segment"])
+
+    create_user(
+        con,
+        username="msg_rep",
+        display_name="Msg Rep",
+        role="Sales Representative",
+        password="MsgPass#2026",
+        password_confirmation="MsgPass#2026",
+        acting_user_id=admin_id,
+    )
+    save_customer_assignment(
+        con,
+        customer_code=c1,
+        assigned_rep="Msg Rep",
+        territory="Zone X",
+        first_visit_date="2026-12-03",
+        visit_gap_days=7,
+        acting_user_id=admin_id,
+    )
+    updated, errs = import_customer_whatsapp_numbers(
+        con,
+        pd.DataFrame([{"customer_code": c1, "whatsapp_number": "9988776655"}]),
+        acting_user_id=admin_id,
+    )
+    assert updated == 1 and not errs
+
+    upsert_message_template(
+        con,
+        name=f"Offer Scheme · {seg1}",
+        campaign_type="Offer Scheme",
+        target_segment=seg1,
+        message_body="VIP {segment} offer for {customer_name}: {scheme_details} (Bal {closing_balance})",
+        acting_user_id=admin_id,
+        actor="admin1",
+    )
+    aud = build_campaign_audience(
+        con,
+        snap_key,
+        cust,
+        campaign_type="Offer Scheme",
+        segment_filter=[seg1],
+        scheme_details="10+2 Bonus",
+    )
+    assert not aud.empty
+    r1 = aud[aud["customer_code"] == c1].iloc[0]
+    assert r1["whatsapp_number"] == "919988776655"
+    assert "10+2 Bonus" in r1["rendered_message"]
+    assert r1["whatsapp_url"].startswith("https://wa.me/919988776655?text=")
+    con.close()
+
+    monkeypatch.setenv("AARADHYA_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("AARADHYA_ARCHIVE_DIR", str(archive_dir))
+    monkeypatch.setenv("AARADHYA_BACKUP_DIR", str(backup_dir))
+    monkeypatch.setenv("AARADHYA_DB_PATH", str(db_path))
+
+    api_app = Starlette(routes=build_mobile_routes())
+    _, _, b_l = _asgi_request(
+        api_app,
+        "POST",
+        "/api/mobile/login",
+        json_body={"username": "msg_rep", "password": "MsgPass#2026"},
+    )
+    tok = json.loads(b_l)["token"]
+    hdrs = {"Authorization": f"Bearer {tok}"}
+    st_m, _, bm = _asgi_request(
+        api_app,
+        "POST",
+        "/api/mobile/sync",
+        headers=hdrs,
+        json_body={
+            "snapshot_key": snap_key,
+            "items": [
+                {
+                    "client_uuid": "offline-wa-log-1",
+                    "entity_type": "message_log",
+                    "payload": {
+                        "customer_code": c1,
+                        "recipient_phone": "9988776655",
+                        "segment": seg1,
+                        "campaign_type": "Offer Scheme",
+                        "message_text": str(r1["rendered_message"]),
+                        "channel": "WhatsApp Android",
+                        "status": "Sent",
+                    },
+                }
+            ],
+        },
+    )
+    assert st_m == 200 and json.loads(bm)["applied"] == 1
+
+    con2 = init_db(db_path, data_dir=data_dir, archive_dir=archive_dir, backup_dir=backup_dir)
+    logs = load_message_dispatch_log(con2)
+    assert len(logs) == 1
+    assert logs.iloc[0]["recipient_phone"] == "919988776655"
+    con2.close()
+
+
+def test_scenario1_recurring_visit_tickets_offline_sync(tmp_path: Path, monkeypatch):
+    from core.database import load_visit_tickets
+
+    con, db_path, data_dir, archive_dir, backup_dir, admin_id, snap_key = _seed_env(tmp_path)
+    cust = load_customers(con, snap_key)
+    c1, c2 = str(cust.iloc[0]["code"]), str(cust.iloc[1]["code"])
+    n1, n2 = str(cust.iloc[0]["customer_name"]), str(cust.iloc[1]["customer_name"])
+
+    create_user(
+        con,
+        username="tushar",
+        display_name="Tushar Mohanty",
+        role="Sales Representative",
+        password="TusharPass#2026",
+        password_confirmation="TusharPass#2026",
+        acting_user_id=admin_id,
+    )
+    save_customer_assignment(
+        con,
+        customer_code=c1,
+        assigned_rep="Tushar Mohanty",
+        territory="Beat East",
+        first_visit_date="2026-12-09",
+        visit_gap_days=7,
+        customer_name=n1,
+        snapshot_key=snap_key,
+        acting_user_id=admin_id,
+    )
+    save_customer_assignment(
+        con,
+        customer_code=c2,
+        assigned_rep="Other Associate",
+        territory="Beat West",
+        first_visit_date="2026-12-09",
+        visit_gap_days=7,
+        customer_name=n2,
+        snapshot_key=snap_key,
+        acting_user_id=admin_id,
+    )
+    tks = load_visit_tickets(con, associate_filter={"Tushar Mohanty"}, status_filter=("Open",))
+    assert len(tks) == 1
+    t1_id = int(tks.iloc[0]["ticket_id"])
+    assert str(tks.iloc[0]["scheduled_date"]) == "2026-12-09"
+    assert int(tks.iloc[0]["gap_days"]) == 7
+
+    other_tks = load_visit_tickets(con, associate_filter={"Other Associate"}, status_filter=("Open",))
+    t2_unauth_id = int(other_tks.iloc[0]["ticket_id"])
+    con.close()
+
+    monkeypatch.setenv("AARADHYA_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("AARADHYA_ARCHIVE_DIR", str(archive_dir))
+    monkeypatch.setenv("AARADHYA_BACKUP_DIR", str(backup_dir))
+    monkeypatch.setenv("AARADHYA_DB_PATH", str(db_path))
+
+    api_app = Starlette(routes=build_mobile_routes())
+    _, _, b_l = _asgi_request(
+        api_app,
+        "POST",
+        "/api/mobile/login",
+        json_body={"username": "tushar", "password": "TusharPass#2026"},
+    )
+    tok = json.loads(b_l)["token"]
+    hdrs = {"Authorization": f"Bearer {tok}"}
+
+    st_b, _, b_raw = _asgi_request(api_app, "GET", "/api/mobile/bootstrap", headers=hdrs)
+    assert st_b == 200
+    boot = json.loads(b_raw)
+    assert len(boot["visit_tickets"]) == 1
+    assert boot["visit_tickets"][0]["ticket_id"] == t1_id
+    assert boot["visit_tickets"][0]["scheduled_date"] == "2026-12-09"
+
+    # Offline ticket outcome update closes t1 and auto-spawns next week's ticket (2026-12-16)
+    st_s, _, bs = _asgi_request(
+        api_app,
+        "POST",
+        "/api/mobile/sync",
+        headers=hdrs,
+        json_body={
+            "snapshot_key": snap_key,
+            "items": [
+                {
+                    "client_uuid": "offline-ticket-1",
+                    "entity_type": "ticket_update",
+                    "payload": {
+                        "ticket_id": t1_id,
+                        "status": "Completed",
+                        "visit_outcome": "Order received",
+                        "order_value": 9200.0,
+                        "notes": "Booked weekly stock indent",
+                    },
+                },
+                {
+                    "client_uuid": "offline-ticket-unauth",
+                    "entity_type": "ticket_update",
+                    "payload": {
+                        "ticket_id": t2_unauth_id,
+                        "status": "Completed",
+                        "visit_outcome": "No order",
+                    },
+                },
+            ],
+        },
+    )
+    assert st_s == 200
+    res_s = json.loads(bs)
+    assert res_s["applied"] == 1
+    assert res_s["rejected"] == 1
+
+    # Duplicate offline replay must deduplicate without creating extra tickets
+    _, _, bs_dup = _asgi_request(
+        api_app,
+        "POST",
+        "/api/mobile/sync",
+        headers=hdrs,
+        json_body={
+            "snapshot_key": snap_key,
+            "items": [
+                {
+                    "client_uuid": "offline-ticket-1",
+                    "entity_type": "ticket_update",
+                    "payload": {"ticket_id": t1_id, "status": "Completed", "visit_outcome": "Order received"},
+                }
+            ],
+        },
+    )
+    assert json.loads(bs_dup)["duplicates"] == 1
+
+    con2 = init_db(db_path, data_dir=data_dir, archive_dir=archive_dir, backup_dir=backup_dir)
+    all_tks = load_visit_tickets(con2, associate_filter={"Tushar Mohanty"})
+    open_tks = all_tks[all_tks["status"] == "Open"]
+    done_tks = all_tks[all_tks["ticket_id"] == t1_id]
+    assert len(open_tks) == 1
+    assert str(open_tks.iloc[0]["scheduled_date"]) == "2026-12-16"
+    assert str(open_tks.iloc[0]["associate_name"]) == "Tushar Mohanty"
+    assert str(done_tks.iloc[0]["status"]) == "Completed"
+    assert int(done_tks.iloc[0]["next_ticket_id"]) == int(open_tks.iloc[0]["ticket_id"])
+    con2.close()
+
+
+def test_scenario2_area_growth_segmentation_and_server_automation(tmp_path: Path):
+    from datetime import datetime
+    from core.action_engine import load_actions
+    from core.messaging_engine import (
+        build_campaign_audience,
+        load_campaign_automation_rules,
+        load_message_dispatch_log,
+        run_due_server_campaign_automations,
+        upsert_campaign_automation_rule,
+    )
+
+    con, _, _, _, _, admin_id, snap_key = _seed_env(tmp_path)
+    cust = load_customers(con, snap_key)
+    areas = sorted([str(a).strip() for a in cust["area"].dropna().unique().tolist() if str(a).strip()])
+    target_area = areas[0] if areas else str(cust.iloc[0]["city"]).strip()
+
+    aud = build_campaign_audience(
+        con,
+        snap_key,
+        cust,
+        campaign_type="Offer Scheme",
+        area_filter=[target_area] if target_area else None,
+        min_growth_pct=-500.0,
+        max_growth_pct=500.0,
+    )
+    assert not aud.empty
+    if target_area:
+        assert all(aud["area"].str.lower().str.contains(target_area.lower()) | (aud["area"] != ""))
+
+    rid = upsert_campaign_automation_rule(
+        con,
+        name="Weekly Area Growth Offer",
+        campaign_type="Offer Scheme",
+        area_filter=target_area,
+        min_growth_pct=-500.0,
+        max_growth_pct=500.0,
+        scheme_details="Flat 10+2 Deal",
+        schedule_type="Daily",
+        run_day="ALL",
+        run_time="08:00",
+        create_followup_task=True,
+        acting_user_id=admin_id,
+        actor="admin1",
+    )
+    assert rid > 0
+    assert len(load_campaign_automation_rules(con, active_only=True)) == 1
+
+    # Morning before run_time -> skips; afternoon >= 08:00 -> executes once
+    morning = datetime(2026, 12, 2, 7, 30)
+    assert run_due_server_campaign_automations(con, snapshot_key=snap_key, cust_df=cust, now_dt=morning) == []
+
+    noon = datetime(2026, 12, 2, 12, 0)
+    res1 = run_due_server_campaign_automations(con, snapshot_key=snap_key, cust_df=cust, now_dt=noon)
+    assert len(res1) == 1
+    assert res1[0]["matched"] == len(aud)
+    assert res1[0]["queued"] == min(len(aud), 150)
+    assert res1[0]["tasks_created"] == min(len(aud), 150)
+    assert len(load_message_dispatch_log(con)) == min(len(aud), 150)
+    assert len(load_actions(con)) >= min(len(aud), 150)
+
+    # Same calendar date re-tick -> deduplicated
+    res2 = run_due_server_campaign_automations(con, snapshot_key=snap_key, cust_df=cust, now_dt=noon)
+    assert res2 == []
+    con.close()
+
+
+def test_scenario3_saturday_evening_management_status_report(tmp_path: Path):
+    from datetime import datetime
+    from core.alert_engine import load_alerts
+    from core.config import load_config
+    from core.messaging_engine import load_message_dispatch_log
+    from core.report_engine import (
+        REPORT_CATALOG,
+        load_report_history,
+        run_saturday_management_digest,
+        save_saturday_digest_settings,
+    )
+
+    assert "Saturday evening management status report" in dict(REPORT_CATALOG)
+    con, _, _, archive_dir, _, _, _ = _seed_env(tmp_path)
+    cfg = load_config()
+    save_saturday_digest_settings(
+        con,
+        {
+            "enabled": True,
+            "run_time": "18:00",
+            "whatsapp_recipients": "9876543210",
+            "email_recipients": "",
+        },
+        actor="admin1",
+    )
+
+    # Wednesday -> skipped
+    wed = run_saturday_management_digest(
+        con, archive_dir=archive_dir, cfg=cfg, now_dt=datetime(2026, 12, 2, 19, 0)
+    )
+    assert not wed["ran"] and wed["reason"] == "Not Saturday"
+
+    # Saturday 15:00 -> skipped before 18:00
+    sat_early = run_saturday_management_digest(
+        con, archive_dir=archive_dir, cfg=cfg, now_dt=datetime(2026, 12, 5, 15, 0)
+    )
+    assert not sat_early["ran"]
+
+    # Saturday 18:15 -> runs, compiles Business + Credit + Product Expiry digest, logs history/alert/WA
+    sat_eve = run_saturday_management_digest(
+        con, archive_dir=archive_dir, cfg=cfg, now_dt=datetime(2026, 12, 5, 18, 15)
+    )
+    assert sat_eve["ran"]
+    txt = sat_eve["digest_text"]
+    assert "1. BUSINESS HEALTH" in txt
+    assert "2. CREDIT HEALTH" in txt
+    assert "3. PRODUCT EXPIRY STATUS" in txt
+
+    rhist = load_report_history(con)
+    assert any(rhist["report_name"] == "Saturday evening management status report")
+    alerts = load_alerts(con, active_only=False)
+    assert any(alerts["alert_type"] == "Saturday Evening Management Status Report")
+    wa_logs = load_message_dispatch_log(con)
+    assert len(wa_logs) == 1 and wa_logs.iloc[0]["recipient_phone"] == "919876543210"
+
+    # Second tick same Saturday evening -> already sent for that ISO week
+    sat_again = run_saturday_management_digest(
+        con, archive_dir=archive_dir, cfg=cfg, now_dt=datetime(2026, 12, 5, 19, 30)
+    )
+    assert not sat_again["ran"] and "Already sent" in sat_again["reason"]
+    con.close()
+
+
+def test_pwa_contract_and_version_consistency():
+    from core.config import APK_FILENAME, APP_VERSION, RELEASE_ROOT_NAME
+
+    assert APP_VERSION == "2.5.0"
+    assert APK_FILENAME == "AaradhyaFieldCompanion-v2.5.0.apk"
+    assert RELEASE_ROOT_NAME == "aaradhya_bi_system_v2.5.0"
+
+    pwa_dir = PROJECT_ROOT / "mobile_pwa"
+    sw_txt = (pwa_dir / "sw.js").read_text(encoding="utf-8")
+    idx_txt = (pwa_dir / "index.html").read_text(encoding="utf-8")
+    app_js = (pwa_dir / "app.js").read_text(encoding="utf-8")
+
+    assert f"v{APP_VERSION}" in sw_txt
+    assert f"v{APP_VERSION}" in idx_txt
+    for hook in ("visit-tickets-list", "scheduled-visits-list", "whatsapp-campaign-modal"):
+        assert hook in idx_txt and hook in app_js
+    for etype in ("ticket_update", "visit_update", "message_log"):
+        assert etype in app_js

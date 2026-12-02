@@ -37,8 +37,12 @@
 
                 <TextView
                     android:id="@+id/tv_kpi_led_count"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:autoSizeMaxTextSize="17sp"
+                    android:autoSizeMinTextSize="11sp"
+                    android:autoSizeTextType="uniform"
+                    android:maxLines="1"
                     android:text="--"
                     android:textColor="@color/text_primary"
                     android:textSize="17sp"
@@ -64,8 +68,12 @@
 
                 <TextView
                     android:id="@+id/tv_kpi_led_closing"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:autoSizeMaxTextSize="15sp"
+                    android:autoSizeMinTextSize="10.5sp"
+                    android:autoSizeTextType="uniform"
+                    android:maxLines="1"
                     android:text="--"
                     android:textColor="@color/brand_primary"
                     android:textSize="15sp"
@@ -91,8 +99,12 @@
 
                 <TextView
                     android:id="@+id/tv_kpi_led_90"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:autoSizeMaxTextSize="15sp"
+                    android:autoSizeMinTextSize="10.5sp"
+                    android:autoSizeTextType="uniform"
+                    android:maxLines="1"
                     android:text="--"
                     android:textColor="@color/status_bad"
                     android:textSize="15sp"

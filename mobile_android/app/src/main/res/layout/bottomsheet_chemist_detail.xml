@@ -24,11 +24,29 @@
         android:textSize="14sp" />
 
     <com.google.android.material.button.MaterialButton
+        android:id="@+id/bs_btn_status"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:layout_marginTop="14dp"
+        android:backgroundTint="@color/status_ok"
+        android:text="Update Assigned Party Status"
+        app:cornerRadius="10dp" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/bs_btn_whatsapp"
+        style="@style/Widget.Material3.Button.TonalButton"
+        android:layout_width="match_parent"
+        android:layout_height="46dp"
+        android:layout_marginTop="8dp"
+        android:text="Send Payment / Offer WhatsApp"
+        app:cornerRadius="10dp" />
+
+    <com.google.android.material.button.MaterialButton
         android:id="@+id/bs_btn_ledger"
         style="@style/Widget.Material3.Button.TonalButton"
         android:layout_width="match_parent"
         android:layout_height="46dp"
-        android:layout_marginTop="14dp"
+        android:layout_marginTop="8dp"
         android:text="View Full Party Ledger &amp; Open Bills"
         app:cornerRadius="10dp" />
 

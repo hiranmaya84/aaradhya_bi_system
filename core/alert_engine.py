@@ -395,6 +395,40 @@ def sync_alerts(
     return {"created": created, "skipped": skipped}
 
 
+def record_alert_if_missing(
+    con: sqlite3.Connection,
+    *,
+    dedup_key: str,
+    snapshot_key: str,
+    alert_type: str,
+    severity: str = "Info",
+    customer_code: str | None = None,
+    customer_name: str | None = None,
+    message: str,
+) -> int | None:
+    """Persist an idempotent alert via canonical schema; returns alert_id if inserted."""
+    if con.execute("SELECT 1 FROM alerts WHERE dedup_key=?", (dedup_key,)).fetchone():
+        return None
+    now = datetime.now().isoformat(timespec="seconds")
+    cur = con.execute(
+        """INSERT INTO alerts
+           (dedup_key, snapshot_key, alert_type, severity, customer_code, customer_name,
+            message, status, created_at, acknowledged_by, acknowledged_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'Active', ?, NULL, NULL)""",
+        (
+            dedup_key,
+            snapshot_key,
+            alert_type.strip(),
+            severity.strip() or "Info",
+            customer_code,
+            customer_name,
+            message.strip(),
+            now,
+        ),
+    )
+    return int(cur.lastrowid)
+
+
 def load_alerts(con: sqlite3.Connection, active_only: bool = False) -> pd.DataFrame:
     """Load persisted alerts sorted by severity and recency."""
     sql = (

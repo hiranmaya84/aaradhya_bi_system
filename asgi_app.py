@@ -2,6 +2,13 @@
 
 from __future__ import annotations
 
+import gzip
+import hashlib
+import json
+import logging
+import os
+import socket
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -10,10 +17,12 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
-from core.config import load_config
+from core.config import APK_FILENAME, load_config
 from core.database import get_app_paths, init_db
+from core.server_scheduler import start_background_scheduler
 from core.mobile_sync import (
     build_mobile_bootstrap_payload,
+    get_single_party_ledger,
     issue_mobile_impersonation_token,
     issue_mobile_session_token,
     process_mobile_sync_batch,
@@ -24,16 +33,29 @@ from core.mobile_sync import (
 
 ROOT_DIR = Path(__file__).resolve().parent
 PWA_DIR = ROOT_DIR / "mobile_pwa"
+_LOGGER = logging.getLogger("aaradhya_asgi")
+
+
+_MIGRATED_DB_KEYS: set[str] = set()
+_MIGRATE_LOCK = threading.Lock()
 
 
 def _open_db():
     paths = get_app_paths(ROOT_DIR)
-    return init_db(
+    db_key = str(paths["db_path"].resolve())
+    with _MIGRATE_LOCK:
+        already_migrated = db_key in _MIGRATED_DB_KEYS and paths["db_path"].exists()
+    con = init_db(
         paths["db_path"],
         data_dir=paths["data_dir"],
         archive_dir=paths["archive_dir"],
         backup_dir=paths["backup_dir"],
+        skip_migrations=already_migrated,
     )
+    if not already_migrated:
+        with _MIGRATE_LOCK:
+            _MIGRATED_DB_KEYS.add(db_key)
+    return con
 
 
 def _extract_bearer(request: Request) -> str | None:
@@ -83,7 +105,7 @@ async def mobile_manifest(request: Request):
 
 
 async def mobile_download_apk(request: Request):
-    apk_path = ROOT_DIR / "dist" / "AaradhyaFieldCompanion-v2.1.0.apk"
+    apk_path = ROOT_DIR / "dist" / APK_FILENAME
     if not apk_path.exists():
         return JSONResponse(
             {"error": "Android APK has not been built yet. Run python scripts/build_apk.py."},
@@ -93,7 +115,7 @@ async def mobile_download_apk(request: Request):
         content=apk_path.read_bytes(),
         media_type="application/vnd.android.package-archive",
         headers={
-            "Content-Disposition": 'attachment; filename="AaradhyaFieldCompanion-v2.1.0.apk"',
+            "Content-Disposition": f'attachment; filename="{APK_FILENAME}"',
             "Cache-Control": "no-cache",
         },
     )
@@ -149,7 +171,52 @@ async def api_mobile_bootstrap(request: Request):
         snapshot_key = request.query_params.get("snapshot_key") or None
         cfg = load_config(ROOT_DIR / "config.yaml")
         payload = build_mobile_bootstrap_payload(con, user=user, snapshot_key=snapshot_key, cfg=cfg)
-        return JSONResponse(payload, status_code=200)
+        stable_json = json.dumps(
+            {k: v for k, v in payload.items() if k != "synced_at"},
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+        etag = f'W/"{hashlib.sha256(stable_json).hexdigest()[:16]}"'
+        inm = request.headers.get("If-None-Match", "").strip()
+        if inm and inm == etag:
+            return Response(
+                status_code=304,
+                headers={"ETag": etag, "Cache-Control": "no-cache"},
+            )
+        raw_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        hdrs = {"ETag": etag, "Vary": "Accept-Encoding", "Cache-Control": "no-cache"}
+        if "gzip" in request.headers.get("Accept-Encoding", "").lower() and len(raw_bytes) >= 512:
+            hdrs["Content-Encoding"] = "gzip"
+            return Response(
+                content=gzip.compress(raw_bytes, compresslevel=6),
+                status_code=200,
+                media_type="application/json",
+                headers=hdrs,
+            )
+        return Response(content=raw_bytes, status_code=200, media_type="application/json", headers=hdrs)
+    finally:
+        con.close()
+
+
+async def api_mobile_ledger_detail(request: Request):
+    token = _extract_bearer(request)
+    account_code = str(request.path_params.get("account_code", "")).strip()
+    con = _open_db()
+    try:
+        user = validate_mobile_token(con, token)
+        if not user:
+            return JSONResponse({"error": "Unauthorized or expired session token."}, status_code=401)
+        snapshot_key = request.query_params.get("snapshot_key") or None
+        cfg = load_config(ROOT_DIR / "config.yaml")
+        ledger = get_single_party_ledger(
+            con, user=user, account_code=account_code, snapshot_key=snapshot_key, cfg=cfg
+        )
+        if ledger is None:
+            return JSONResponse({"error": f"Ledger for '{account_code}' not found."}, status_code=404)
+        return JSONResponse(ledger, status_code=200)
+    except PermissionError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
     finally:
         con.close()
 
@@ -219,6 +286,77 @@ async def api_mobile_stop_impersonate(request: Request):
         con.close()
 
 
+def _local_ipv4s() -> list[str]:
+    ips: list[str] = []
+    try:
+        host = socket.gethostname()
+        for info in socket.getaddrinfo(host, None, family=socket.AF_INET):
+            ip = str(info[4][0])
+            if ip and not ip.startswith("127.") and not ip.startswith("169.254.") and ip not in ips:
+                ips.append(ip)
+    except Exception:
+        pass
+    return ips
+
+
+def _mdns_hostname() -> str:
+    try:
+        raw = socket.gethostname().strip().lower()
+        if raw:
+            return raw if raw.endswith(".local") else f"{raw}.local"
+    except Exception:
+        pass
+    return "aaradhya-pharma.local"
+
+
+def _start_udp_discovery_responder(port: int = 8502, http_port: int = 8501) -> None:
+    """Start a singleton daemon UDP listener so Android apps auto-discover live LAN IP across Wi-Fi changes."""
+    if getattr(_start_udp_discovery_responder, "_started", False):
+        return
+    _start_udp_discovery_responder._started = True
+
+    def _serve() -> None:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(("0.0.0.0", port))
+        except OSError:
+            sock.close()
+            return
+        while True:
+            try:
+                data, addr = sock.recvfrom(1024)
+                if b"AARADHYA_BI_DISCOVER" not in data:
+                    continue
+                payload = json.dumps(
+                    {
+                        "service": "aaradhya_bi",
+                        "port": http_port,
+                        "hostname": _mdns_hostname(),
+                        "ips": _local_ipv4s(),
+                    }
+                ).encode("utf-8")
+                sock.sendto(payload, addr)
+            except Exception as exc:
+                _LOGGER.warning("UDP discovery responder error: %s", exc)
+                continue
+
+    t = threading.Thread(target=_serve, name="aaradhya-udp-discovery", daemon=True)
+    t.start()
+
+
+async def api_mobile_ping(request: Request):
+    return JSONResponse(
+        {
+            "ok": True,
+            "service": "aaradhya_bi",
+            "hostname": _mdns_hostname(),
+            "ips": _local_ipv4s(),
+        },
+        status_code=200,
+    )
+
+
 def build_mobile_routes() -> list[Route]:
     return [
         Route("/mobile", mobile_redirect, methods=["GET"]),
@@ -228,13 +366,18 @@ def build_mobile_routes() -> list[Route]:
         Route("/mobile/sw.js", mobile_sw_js, methods=["GET"]),
         Route("/mobile/manifest.webmanifest", mobile_manifest, methods=["GET"]),
         Route("/mobile/download/apk", mobile_download_apk, methods=["GET"]),
+        Route("/api/mobile/ping", api_mobile_ping, methods=["GET"]),
         Route("/api/mobile/login", api_mobile_login, methods=["POST"]),
         Route("/api/mobile/logout", api_mobile_logout, methods=["POST"]),
         Route("/api/mobile/bootstrap", api_mobile_bootstrap, methods=["GET"]),
+        Route("/api/mobile/ledger/{account_code}", api_mobile_ledger_detail, methods=["GET"]),
         Route("/api/mobile/sync", api_mobile_sync, methods=["POST"]),
         Route("/api/mobile/impersonate", api_mobile_impersonate, methods=["POST"]),
         Route("/api/mobile/stop_impersonate", api_mobile_stop_impersonate, methods=["POST"]),
     ]
 
 
+_start_udp_discovery_responder()
+if not os.environ.get("PYTEST_CURRENT_TEST"):
+    start_background_scheduler(ROOT_DIR, interval_seconds=60)
 app = st.App(str(ROOT_DIR / "app.py"), routes=build_mobile_routes())

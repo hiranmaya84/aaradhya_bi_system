@@ -2,6 +2,8 @@ package com.aaradhya.fieldcompanion.ui
 
 import android.content.res.ColorStateList
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.LayoutInflater
@@ -17,20 +19,23 @@ import androidx.recyclerview.widget.RecyclerView
 import com.aaradhya.fieldcompanion.R
 import com.aaradhya.fieldcompanion.databinding.FragmentSyncKpiBinding
 import com.aaradhya.fieldcompanion.databinding.ItemExpiryBinding
+import com.aaradhya.fieldcompanion.databinding.ItemSimpleRowBinding
 import com.aaradhya.fieldcompanion.model.ExpiryBatchItem
 import com.aaradhya.fieldcompanion.model.ImpersonatableUser
-import com.aaradhya.fieldcompanion.model.SimpleRowItem
+import com.aaradhya.fieldcompanion.model.OutboxItem
 import com.google.android.material.snackbar.Snackbar
 
 class SyncKpiFragment : Fragment() {
     private var _binding: FragmentSyncKpiBinding? = null
     private val binding get() = _binding!!
-    private lateinit var outboxAdapter: SimpleRowAdapter
+    private lateinit var outboxAdapter: OutboxAdapter
     private lateinit var expiryAdapter: ExpiryAdapter
     private var expiryQuery: String = ""
     private var expiryBucketFilter: String? = null
     private var impCandidates: List<ImpersonatableUser> = emptyList()
     private var selectedImpUsername: String? = null
+    private val searchHandler = Handler(Looper.getMainLooper())
+    private var pendingSearch: Runnable? = null
 
     private val repoListener: () -> Unit = { renderAll() }
 
@@ -44,7 +49,15 @@ class SyncKpiFragment : Fragment() {
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        outboxAdapter = SimpleRowAdapter()
+        outboxAdapter = OutboxAdapter(
+            onRetry = { (activity as? MainActivity)?.repo?.syncNow() },
+            onDiscard = { item ->
+                (activity as? MainActivity)?.repo?.discardOutboxItem(item.clientUuid)
+                _binding?.root?.let { root ->
+                    Snackbar.make(root, "Discarded queued item.", Snackbar.LENGTH_SHORT).show()
+                }
+            }
+        )
         expiryAdapter = ExpiryAdapter()
         binding.rvOutbox.layoutManager = LinearLayoutManager(requireContext())
         binding.rvOutbox.adapter = outboxAdapter
@@ -55,8 +68,12 @@ class SyncKpiFragment : Fragment() {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: Editable?) {
-                expiryQuery = s?.toString()?.trim()?.lowercase() ?: ""
-                renderExpiry()
+                val nextQ = s?.toString()?.trim()?.lowercase() ?: ""
+                pendingSearch?.let { searchHandler.removeCallbacks(it) }
+                pendingSearch = Runnable {
+                    expiryQuery = nextQ
+                    renderExpiry()
+                }.also { searchHandler.postDelayed(it, 200) }
             }
         })
 
@@ -80,7 +97,9 @@ class SyncKpiFragment : Fragment() {
                 Snackbar.make(binding.root, "Select a target user account first.", Snackbar.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
+            binding.btnStartImpersonate.isEnabled = false
             (activity as? MainActivity)?.repo?.startImpersonation(target) { ok, err ->
+                _binding?.btnStartImpersonate?.isEnabled = true
                 _binding?.root?.let { root ->
                     Snackbar.make(root, if (ok) "Switched to $target" else (err ?: "Failed"), Snackbar.LENGTH_SHORT).show()
                 }
@@ -88,7 +107,9 @@ class SyncKpiFragment : Fragment() {
         }
 
         binding.btnStopImpersonateCard.setOnClickListener {
+            binding.btnStopImpersonateCard.isEnabled = false
             (activity as? MainActivity)?.repo?.stopImpersonation { ok, err ->
+                _binding?.btnStopImpersonateCard?.isEnabled = true
                 _binding?.root?.let { root ->
                     Snackbar.make(root, if (ok) "Restored Administrator session" else (err ?: "Failed"), Snackbar.LENGTH_SHORT).show()
                 }
@@ -107,6 +128,7 @@ class SyncKpiFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        pendingSearch?.let { searchHandler.removeCallbacks(it) }
         (activity as? MainActivity)?.repo?.removeListener(repoListener)
         _binding = null
         super.onDestroyView()
@@ -161,14 +183,7 @@ class SyncKpiFragment : Fragment() {
 
         renderExpiry()
 
-        val outboxRows = repo.getOutbox().map {
-            SimpleRowItem(
-                id = it.clientUuid,
-                title = "${it.entityType.uppercase()} · Queued",
-                subtitle = "${it.queuedAt}\n${it.payloadJson.take(120)}"
-            )
-        }
-        outboxAdapter.submitList(outboxRows)
+        outboxAdapter.submitList(repo.getOutbox())
 
         val sc = pack?.scorecardRows ?: emptyList()
         b.tvScorecardBody.text = if (sc.isEmpty()) {
@@ -209,6 +224,40 @@ class SyncKpiFragment : Fragment() {
                 override fun areItemsTheSame(a: ExpiryBatchItem, b: ExpiryBatchItem) =
                     a.productCode == b.productCode && a.batchNumber == b.batchNumber && a.expiryDate == b.expiryDate
                 override fun areContentsTheSame(a: ExpiryBatchItem, b: ExpiryBatchItem) = a == b
+            }
+        }
+    }
+
+    private class OutboxAdapter(
+        private val onRetry: () -> Unit,
+        private val onDiscard: (OutboxItem) -> Unit
+    ) : ListAdapter<OutboxItem, OutboxAdapter.VH>(DIFF) {
+
+        class VH(val b: ItemSimpleRowBinding) : RecyclerView.ViewHolder(b.root)
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH =
+            VH(ItemSimpleRowBinding.inflate(LayoutInflater.from(parent.context), parent, false))
+
+        override fun onBindViewHolder(holder: VH, position: Int) {
+            val item = getItem(position)
+            val hasErr = item.lastError.isNotBlank()
+            holder.b.tvRowTitle.text = "${item.entityType.uppercase()} · ${if (hasErr) "Rejected" else "Queued"}"
+            holder.b.tvRowSub.text = "${item.queuedAt}\n${item.payloadJson.take(120)}"
+            if (hasErr) {
+                holder.b.tvRowErr.text = item.lastError
+                holder.b.tvRowErr.visibility = View.VISIBLE
+            } else {
+                holder.b.tvRowErr.visibility = View.GONE
+            }
+            holder.b.rowActions.visibility = View.VISIBLE
+            holder.b.btnRowRetry.setOnClickListener { onRetry() }
+            holder.b.btnRowDiscard.setOnClickListener { onDiscard(item) }
+        }
+
+        companion object {
+            private val DIFF = object : DiffUtil.ItemCallback<OutboxItem>() {
+                override fun areItemsTheSame(a: OutboxItem, b: OutboxItem) = a.clientUuid == b.clientUuid
+                override fun areContentsTheSame(a: OutboxItem, b: OutboxItem) = a == b
             }
         }
     }

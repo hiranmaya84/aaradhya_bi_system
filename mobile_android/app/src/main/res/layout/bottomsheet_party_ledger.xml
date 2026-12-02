@@ -220,41 +220,87 @@
             android:textSize="15sp"
             android:textStyle="bold" />
 
-        <TextView
-            android:id="@+id/pl_ageing"
+        <TableLayout
+            android:id="@+id/pl_ageing_table"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
+            android:layout_marginTop="6dp"
             android:background="@drawable/bg_metric_tile"
-            android:lineSpacingExtra="4dp"
-            android:padding="10dp"
-            android:textColor="@color/text_primary"
-            android:textSize="13sp" />
+            android:stretchColumns="0" />
 
         <TextView
             android:id="@+id/pl_bills_header"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:text="Pending Bills &amp; Receipts"
+            android:layout_marginTop="16dp"
+            android:text="Pending Bills"
             android:textColor="@color/text_primary"
             android:textSize="15sp"
             android:textStyle="bold" />
 
         <TextView
-            android:id="@+id/pl_bills_body"
+            android:id="@+id/pl_no_bills"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:lineSpacingExtra="5dp"
+            android:text="No pending open bills recorded for this party."
+            android:textColor="@color/text_muted"
+            android:textSize="13sp"
+            android:visibility="gone" />
+
+        <HorizontalScrollView
+            android:id="@+id/pl_bills_scroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp">
+
+            <TableLayout
+                android:id="@+id/pl_bills_table"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_metric_tile" />
+        </HorizontalScrollView>
+
+        <TextView
+            android:id="@+id/pl_adj_header"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="Unallocated Receipts &amp; Adjustments"
             android:textColor="@color/text_primary"
-            android:textSize="13sp" />
+            android:textSize="15sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+        <HorizontalScrollView
+            android:id="@+id/pl_adj_scroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:visibility="gone">
+
+            <TableLayout
+                android:id="@+id/pl_adj_table"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_metric_tile" />
+        </HorizontalScrollView>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/pl_btn_share"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:layout_marginTop="16dp"
+            android:text="Share Statement (WhatsApp / Text)"
+            app:cornerRadius="12dp" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/pl_btn_promise"
             android:layout_width="match_parent"
             android:layout_height="50dp"
-            android:layout_marginTop="14dp"
+            android:layout_marginTop="8dp"
+            android:layout_marginBottom="16dp"
             android:text="Promise Payment Collection"
             app:cornerRadius="12dp" />
     </LinearLayout>

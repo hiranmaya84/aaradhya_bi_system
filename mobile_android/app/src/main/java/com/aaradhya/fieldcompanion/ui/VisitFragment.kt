@@ -2,15 +2,28 @@ package com.aaradhya.fieldcompanion.ui
 
 import android.app.DatePickerDialog
 import android.os.Bundle
+import android.text.InputType
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.Spinner
 import androidx.fragment.app.Fragment
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.ListAdapter
+import androidx.recyclerview.widget.RecyclerView
+import com.aaradhya.fieldcompanion.R
+import com.aaradhya.fieldcompanion.data.MobileDbHelper
 import com.aaradhya.fieldcompanion.databinding.FragmentVisitBinding
+import com.aaradhya.fieldcompanion.databinding.ItemScheduledVisitBinding
 import com.aaradhya.fieldcompanion.model.ChemistItem
+import com.aaradhya.fieldcompanion.model.ScheduledVisitItem
+import com.aaradhya.fieldcompanion.model.VisitTicketItem
 import com.google.android.material.chip.Chip
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import org.json.JSONObject
 import java.time.LocalDate
@@ -20,6 +33,8 @@ class VisitFragment : Fragment() {
     private var _binding: FragmentVisitBinding? = null
     private val binding get() = _binding!!
     private lateinit var visitsAdapter: SimpleRowAdapter
+    private lateinit var schedAdapter: ScheduledVisitAdapter
+    private lateinit var ticketAdapter: VisitTicketAdapter
     private var chemists: List<ChemistItem> = emptyList()
     private var selectedChemistCode: String? = null
 
@@ -35,6 +50,14 @@ class VisitFragment : Fragment() {
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        ticketAdapter = VisitTicketAdapter { item -> showUpdateTicketDialog(item) }
+        binding.rvVisitTickets.layoutManager = LinearLayoutManager(requireContext())
+        binding.rvVisitTickets.adapter = ticketAdapter
+
+        schedAdapter = ScheduledVisitAdapter { item -> showUpdateOutcomeDialog(item) }
+        binding.rvScheduledVisits.layoutManager = LinearLayoutManager(requireContext())
+        binding.rvScheduledVisits.adapter = schedAdapter
+
         visitsAdapter = SimpleRowAdapter()
         binding.rvRecentVisits.layoutManager = LinearLayoutManager(requireContext())
         binding.rvRecentVisits.adapter = visitsAdapter
@@ -55,6 +78,7 @@ class VisitFragment : Fragment() {
         binding.actvVisitChemist.setOnItemClickListener { _, _, position, _ ->
             val label = binding.actvVisitChemist.adapter.getItem(position)?.toString() ?: ""
             selectedChemistCode = chemists.firstOrNull { "${it.customerName} (${it.code})" == label }?.code
+            updateVisitContextBanner()
         }
 
         binding.btnSaveVisit.setOnClickListener { saveVisit() }
@@ -86,8 +110,180 @@ class VisitFragment : Fragment() {
             selectedChemistCode = match.code
             b.actvVisitChemist.setText("${match.customerName} (${match.code})", false)
         }
+        updateVisitContextBanner()
 
+        val ticketList = repo.cachedPack?.visitTickets ?: emptyList()
+        b.tvNoVisitTickets.visibility = if (ticketList.isEmpty()) View.VISIBLE else View.GONE
+        ticketAdapter.submitList(ticketList)
+
+        val schedList = repo.cachedPack?.scheduledVisits ?: emptyList()
+        b.tvNoSchedVisits.visibility = if (schedList.isEmpty()) View.VISIBLE else View.GONE
+        schedAdapter.submitList(schedList)
         visitsAdapter.submitList(repo.cachedPack?.recentVisits ?: emptyList())
+    }
+
+    private fun showUpdateTicketDialog(item: VisitTicketItem) {
+        val repo = (activity as? MainActivity)?.repo ?: return
+        val statusOpts = listOf("Completed", "In Progress", "Missed", "Rescheduled")
+        val outcomeOpts = listOf(
+            "Order received",
+            "Payment promised",
+            "Follow-up required",
+            "Owner unavailable",
+            "No order"
+        )
+        val density = resources.displayMetrics.density
+        val pad = (18 * density).toInt()
+        val container = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, (10 * density).toInt(), pad, (4 * density).toInt())
+        }
+        val spStatus = Spinner(requireContext()).apply {
+            adapter = ArrayAdapter(requireContext(), android.R.layout.simple_spinner_dropdown_item, statusOpts)
+        }
+        val spOutcome = Spinner(requireContext()).apply {
+            adapter = ArrayAdapter(requireContext(), android.R.layout.simple_spinner_dropdown_item, outcomeOpts)
+        }
+        val etVal = EditText(requireContext()).apply {
+            hint = "Order Value (INR)"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(item.orderValue.toString())
+        }
+        val etNotes = EditText(requireContext()).apply {
+            hint = "Ticket outcome notes / order details"
+            setText(item.notes)
+        }
+        container.addView(spStatus)
+        container.addView(spOutcome)
+        container.addView(etVal)
+        container.addView(etNotes)
+
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle("Ticket #${item.ticketId}: ${item.customerName}")
+            .setMessage("Visit Date: ${item.scheduledDate} • Gap: ${item.gapDays}d • Associate: ${item.associateName}")
+            .setView(container)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Update Ticket (Offline)") { _, _ ->
+                val st = spStatus.selectedItem?.toString() ?: "Completed"
+                val out = spOutcome.selectedItem?.toString() ?: "Order received"
+                val ordVal = etVal.text?.toString()?.toDoubleOrNull() ?: 0.0
+                val notes = etNotes.text?.toString()?.trim() ?: ""
+                val payload = JSONObject()
+                    .put("ticket_id", item.ticketId)
+                    .put("status", st)
+                    .put("visit_outcome", out)
+                    .put("order_value", ordVal)
+                    .put("notes", notes)
+                repo.queueOperation("ticket_update", payload)
+                _binding?.root?.let {
+                    Snackbar.make(
+                        it,
+                        "Ticket #${item.ticketId} saved locally; next ticket spawns on sync.",
+                        Snackbar.LENGTH_SHORT
+                    ).show()
+                }
+                if ((activity as? MainActivity)?.isDeviceOnline() == true) {
+                    repo.syncNow()
+                }
+            }
+            .show()
+    }
+
+    private fun showUpdateOutcomeDialog(item: ScheduledVisitItem) {
+        val repo = (activity as? MainActivity)?.repo ?: return
+        val statusOpts = listOf("Completed", "Attempted", "Cancelled", "No-show")
+        val outcomeOpts = listOf(
+            "Order received",
+            "Payment promised",
+            "Follow-up required",
+            "Owner unavailable",
+            "No order"
+        )
+        val density = resources.displayMetrics.density
+        val pad = (18 * density).toInt()
+        val container = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, (10 * density).toInt(), pad, (4 * density).toInt())
+        }
+        val spStatus = Spinner(requireContext()).apply {
+            adapter = ArrayAdapter(requireContext(), android.R.layout.simple_spinner_dropdown_item, statusOpts)
+        }
+        val spOutcome = Spinner(requireContext()).apply {
+            adapter = ArrayAdapter(requireContext(), android.R.layout.simple_spinner_dropdown_item, outcomeOpts)
+        }
+        val etVal = EditText(requireContext()).apply {
+            hint = "Order Value (INR)"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(item.orderValue.toString())
+        }
+        val etNotes = EditText(requireContext()).apply {
+            hint = "Visit outcome notes / order details"
+            setText(item.notes)
+        }
+        container.addView(spStatus)
+        container.addView(spOutcome)
+        container.addView(etVal)
+        container.addView(etNotes)
+
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle("Visit Outcome: ${item.customerName}")
+            .setMessage("Scheduled: ${item.visitDate} • ${item.purpose} (${item.scheduleSource})")
+            .setView(container)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save Outcome (Offline)") { _, _ ->
+                val st = spStatus.selectedItem?.toString() ?: "Completed"
+                val out = spOutcome.selectedItem?.toString() ?: "Order received"
+                val ordVal = etVal.text?.toString()?.toDoubleOrNull() ?: 0.0
+                val notes = etNotes.text?.toString()?.trim() ?: ""
+                val payload = JSONObject()
+                    .put("visit_id", item.visitId)
+                    .put("status", st)
+                    .put("outcome", out)
+                    .put("order_value", ordVal)
+                    .put("notes", notes)
+                repo.queueOperation("visit_update", payload)
+                _binding?.root?.let {
+                    Snackbar.make(
+                        it,
+                        "Visit #${item.visitId} outcome ($out) saved offline & queued.",
+                        Snackbar.LENGTH_SHORT
+                    ).show()
+                }
+                if ((activity as? MainActivity)?.isDeviceOnline() == true) {
+                    repo.syncNow()
+                }
+            }
+            .show()
+    }
+
+    private fun updateVisitContextBanner() {
+        val b = _binding ?: return
+        val repo = (activity as? MainActivity)?.repo ?: return
+        val match = chemists.firstOrNull { it.code == selectedChemistCode }
+        if (match == null) {
+            b.tvVisitContext.visibility = View.GONE
+            return
+        }
+        val dueTxt = if (match.reconciliationStatus == "Reconciled") {
+            MobileDbHelper.formatInr(match.verifiedOverdue)
+        } else {
+            "Disabled (${match.reconciliationStatus})"
+        }
+        val urgentExp = (repo.cachedPack?.expiryBatches ?: emptyList())
+            .filter { it.expiryBucket == "0-30 days" }
+            .take(3)
+            .joinToString(", ") { "${it.productName} (${it.daysToExpiry ?: "-"}d)" }
+        b.tvVisitContext.text = buildString {
+            append("${match.area.ifBlank { match.city.ifBlank { "Beat" } }} • Last order: ${match.daysSince}d ago • Verified dues: $dueTxt\n")
+            append("Party Status: ${match.assignmentStatus}")
+            if (match.topSkus.isNotEmpty()) {
+                append("\nTop SKUs bought: ${match.topSkus.take(4).joinToString(", ")}")
+            }
+            if (urgentExp.isNotBlank()) {
+                append("\nUrgent 0–30d Pitch: $urgentExp")
+            }
+        }
+        b.tvVisitContext.visibility = View.VISIBLE
     }
 
     private fun selectedChipText(group: com.google.android.material.chip.ChipGroup, fallback: String): String {
@@ -135,6 +331,55 @@ class VisitFragment : Fragment() {
 
         if ((activity as? MainActivity)?.isDeviceOnline() == true) {
             repo.syncNow()
+        }
+    }
+
+    private class ScheduledVisitAdapter(private val onUpdate: (ScheduledVisitItem) -> Unit) :
+        ListAdapter<ScheduledVisitItem, ScheduledVisitAdapter.VH>(DIFF) {
+
+        class VH(val b: ItemScheduledVisitBinding) : RecyclerView.ViewHolder(b.root)
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH =
+            VH(ItemScheduledVisitBinding.inflate(LayoutInflater.from(parent.context), parent, false))
+
+        override fun onBindViewHolder(holder: VH, position: Int) {
+            val v = getItem(position)
+            holder.b.tvSvStore.text = "${v.customerName} (${v.customerCode})"
+            holder.b.tvSvBadge.text = "${v.visitDate} · ${v.status}"
+            holder.b.tvSvMeta.text = "${v.purpose} • ${v.scheduleSource} • Rep: ${v.representative}"
+            holder.b.btnSvUpdate.setOnClickListener { onUpdate(v) }
+        }
+
+        companion object {
+            private val DIFF = object : DiffUtil.ItemCallback<ScheduledVisitItem>() {
+                override fun areItemsTheSame(a: ScheduledVisitItem, b: ScheduledVisitItem) = a.visitId == b.visitId
+                override fun areContentsTheSame(a: ScheduledVisitItem, b: ScheduledVisitItem) = a == b
+            }
+        }
+    }
+
+    private class VisitTicketAdapter(private val onUpdate: (VisitTicketItem) -> Unit) :
+        ListAdapter<VisitTicketItem, VisitTicketAdapter.VH>(DIFF) {
+
+        class VH(val b: ItemScheduledVisitBinding) : RecyclerView.ViewHolder(b.root)
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH =
+            VH(ItemScheduledVisitBinding.inflate(LayoutInflater.from(parent.context), parent, false))
+
+        override fun onBindViewHolder(holder: VH, position: Int) {
+            val t = getItem(position)
+            holder.b.tvSvStore.text = "Ticket #${t.ticketId} · ${t.customerName}"
+            holder.b.tvSvBadge.text = "${t.scheduledDate} · Gap ${t.gapDays}d"
+            holder.b.tvSvMeta.text = "${t.customerCode} • Associate: ${t.associateName} • ${t.status}"
+            holder.b.btnSvUpdate.text = "Update Outcome"
+            holder.b.btnSvUpdate.setOnClickListener { onUpdate(t) }
+        }
+
+        companion object {
+            private val DIFF = object : DiffUtil.ItemCallback<VisitTicketItem>() {
+                override fun areItemsTheSame(a: VisitTicketItem, b: VisitTicketItem) = a.ticketId == b.ticketId
+                override fun areContentsTheSame(a: VisitTicketItem, b: VisitTicketItem) = a == b
+            }
         }
     }
 }

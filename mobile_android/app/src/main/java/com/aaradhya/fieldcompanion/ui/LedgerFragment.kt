@@ -2,6 +2,8 @@ package com.aaradhya.fieldcompanion.ui
 
 import android.content.res.ColorStateList
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.LayoutInflater
@@ -25,6 +27,8 @@ class LedgerFragment : Fragment() {
     private lateinit var adapter: PartyLedgerAdapter
     private var query: String = ""
     private var filterMode: Int = 0 // 0=All, 1=Balance Due > 0, 2=90+ Days Due
+    private val searchHandler = Handler(Looper.getMainLooper())
+    private var pendingSearch: Runnable? = null
 
     private val repoListener: () -> Unit = { renderList() }
 
@@ -48,8 +52,12 @@ class LedgerFragment : Fragment() {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: Editable?) {
-                query = s?.toString()?.trim()?.lowercase() ?: ""
-                renderList()
+                val nextQ = s?.toString()?.trim()?.lowercase() ?: ""
+                pendingSearch?.let { searchHandler.removeCallbacks(it) }
+                pendingSearch = Runnable {
+                    query = nextQ
+                    renderList()
+                }.also { searchHandler.postDelayed(it, 200) }
             }
         })
 
@@ -73,6 +81,7 @@ class LedgerFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        pendingSearch?.let { searchHandler.removeCallbacks(it) }
         (activity as? MainActivity)?.repo?.removeListener(repoListener)
         _binding = null
         super.onDestroyView()
@@ -123,8 +132,13 @@ class LedgerFragment : Fragment() {
             val l = getItem(position)
             val ctx = holder.b.root.context
             holder.b.tvChemistName.text = l.accountName
+            val billCntStr = if (l.totalOpenBills > l.openBills.size) {
+                "${l.openBills.size}/${l.totalOpenBills} open bills"
+            } else {
+                "${l.openBills.size} open bills"
+            }
             holder.b.tvChemistMeta.text =
-                "${l.accountCode} • Rep: ${l.assignedRep} • ${l.openBills.size} open bills (${l.reportingDate})"
+                "${l.accountCode} • Rep: ${l.assignedRep} • $billCntStr (${l.reportingDate})"
 
             holder.b.tvTile1Lbl.text = "CLOSING BALANCE"
             holder.b.tvTile1Val.text = MobileDbHelper.formatInr(l.ledgerClosing)

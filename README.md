@@ -1,10 +1,10 @@
-# Aaradhya Continuous BI System — v2.1.0
+# Aaradhya Continuous BI System — v2.5.0
 
-Standalone local business intelligence, operational action centre, field-visit management, quota tracking, ledger reconciliation, and offline-first Mobile Field Companion system for **Aaradhya Pharmaceuticals** (College Road, Padampur, Bargarh, Odisha).
+Standalone local business intelligence, operational action centre, recurring store visit ticket system, quota tracking, ledger reconciliation, automated WhatsApp/Saturday digest workflows, and offline-first Mobile Field Companion system for **Aaradhya Pharmaceuticals** (College Road, Padampur, Bargarh, Odisha).
 
 - **Desktop BI App:** `http://localhost:8501/` (or `http://localhost:8501/?mode=mobile` for streamlined mobile Streamlit mode)
 - **Offline-First Mobile Field PWA:** `http://<LAN-or-Tailscale-IP>:8501/mobile/` (launched automatically via `streamlit run asgi_app.py`)
-- **Native Android APK (`mobile_android/`):** Signed, R8-minified Material 3 Kotlin APK built into `dist/AaradhyaFieldCompanion-v2.1.0.apk` via `python scripts/build_apk.py` and downloadable directly at `http://<LAN-or-Tailscale-IP>:8501/mobile/download/apk`.
+- **Native Android APK (`mobile_android/`):** Signed, R8-minified Material 3 Kotlin APK built into `dist/AaradhyaFieldCompanion-v2.5.0.apk` via `python scripts/build_apk.py` and downloadable directly at `http://<LAN-or-Tailscale-IP>:8501/mobile/download/apk`.
 
 Analyses Marg ERP9 ZIP exports independently without connecting to, modifying, or interfering with Marg ERP9 or Aaradhya ERP.
 
@@ -23,13 +23,13 @@ Analyses Marg ERP9 ZIP exports independently without connecting to, modifying, o
 ## Fresh Installation
 
 ### Windows
-1. Extract the v1.7 distribution ZIP to a local folder (e.g., `C:\aaradhya_bi_system`).
+1. Extract the release distribution ZIP (`aaradhya_bi_system_v2.5.0.zip`) to a local folder (e.g., `C:\aaradhya_bi_system`).
 2. Install **Python 3.10 or newer** (ensure "Add Python to PATH" is checked).
-3. Double-click `run_windows.bat` (creates `.venv`, installs `requirements.txt`, and launches Streamlit).
+3. Double-click `run_windows.bat` (creates `.venv`, installs `requirements.txt`, and launches `streamlit run asgi_app.py`).
 4. Open `http://localhost:8501`, create the initial **Administrator** account (`12–128` character password), and sign in. On first Administrator sign-in with an empty snapshot database, the app automatically imports `seed/MARG-EXPORT021126.zip` if present.
 
 ### macOS / Linux
-1. Extract the v1.7 distribution ZIP and `cd` into the folder.
+1. Extract the distribution ZIP and `cd` into the folder.
 2. Run:
    ```bash
    chmod +x run_mac_linux.sh
@@ -39,13 +39,13 @@ Analyses Marg ERP9 ZIP exports independently without connecting to, modifying, o
 
 ---
 
-## Upgrading Safely from v1.5 / v1.6 to v1.7
+## Upgrading Safely from Previous Releases
 
 **Do not delete `data/` or `snapshots/`.**
 1. Stop any running Streamlit instance.
 2. Take a verified backup of `data/aaradhya_intelligence.sqlite` and `snapshots/`.
-3. Replace application source files (`app.py`, `app_modules/`, `core/`, `exports/`, `scripts/`, `docs/`, `config.yaml`, `requirements.txt`, `run_windows.bat`, `run_mac_linux.sh`) while keeping `data/` and `snapshots/` intact.
-4. Run `run_windows.bat` (or `./run_mac_linux.sh`). On startup, `core/migrations.py` takes an automatic pre-migration SQLite backup in `backups/` and applies pending migrations up to **schema v7** while preserving all existing users, password hashes, snapshots, visits, actions, and alerts.
+3. Replace application source files (`app.py`, `asgi_app.py`, `app_modules/`, `core/`, `exports/`, `mobile_pwa/`, `mobile_android/`, `scripts/`, `docs/`, `config.yaml`, `requirements.txt`, `run_windows.bat`, `run_mac_linux.sh`) while keeping `data/` and `snapshots/` intact.
+4. Run `run_windows.bat` (or `./run_mac_linux.sh`). On startup, `core/migrations.py` takes an automatic pre-migration SQLite backup in `backups/` and applies pending migrations up to **schema v17** while preserving all existing users, password hashes, snapshots, visits, actions, and alerts.
 
 ---
 

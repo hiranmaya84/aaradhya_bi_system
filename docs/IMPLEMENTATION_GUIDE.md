@@ -79,3 +79,14 @@ aaradhya_bi_system/
 3. **v1.7.0 (Cadence, Basket Affinity, Quotas & Ledger Reconciliation):** Schema `v7`, reorder cycle churn detection, SKU stability & market-basket cross-sell leads, Rep/Territory `mdis.FINAL` quota tracking, and Marg Outstanding/Ledger CSV reconciliation unlocking receivables ageing.
 4. **v1.7.1 (Accounting Reconciliation Specification — Schema `v8`):** Added `core/financial_reconciliation.py` and `app_modules/financial_reconciliation_view.py` implementing two-stage Decimal ledger control (`acgroup.csv` + `order.csv` + `gledger.csv`) and bill-wise ageing/quarantine (`pendings.csv` + `pend.csv`), immutable reconciliation runs, receipt/credit allocations with reversible audit trail, and Section 10 financial risk scoring gate (`FIN-01..FIN-15`).
 5. **v1.8.0 (Phase 6 Verified Risk Scoring, Interactive Allocations, Commitments & EOD Exception Resolution — Schema `v9`):** Classified `gledger.BOOK='R'` blank-VCN receipt vouchers, added `STAPKZ`/`AKYH-OGN` diagnostics, implemented `collection_commitments`, `compute_customer_financial_risk_score` (strictly gated on `Reconciled` accounts and sales-independent), interactive UI allocation/commitment controls, accounting/commitment alerts, and the 9th **Accounting & receivables reconciliation report** (Excel/PDF).
+6. **v2.1.0–v2.5.0 (Mobile Companion, Visit Tickets, Server Campaigns & Saturday Management Digest — Schema `v17`):** Unified ASGI (`st.App`) serving `/mobile/` offline PWA and `/api/mobile/*` for native Android (`v2.5.0`), automatic recurring store `visit_tickets` + offline outcome sync (`core/visit_tickets.py`), multi-criteria Area/Growth/Segment campaign rules (`core/messaging_engine.py`), background scheduler (`core/server_scheduler.py`), and weekly Saturday evening Business/Credit/Expiry status digests (`core/report_engine.py`).
+
+---
+
+## 4. Production Security, APK Signing & HTTPS Termination
+
+- **Release Keystore Signing (`scripts/build_apk.py`):** Local convenience builds fall back to `dist/keystore/aaradhya_field.jks` with a printed warning. For external distribution or CI, export `AARADHYA_KEYSTORE_PATH`, `AARADHYA_KEYSTORE_PASS`, `AARADHYA_KEY_ALIAS`, `AARADHYA_KEY_PASS`, and set `AARADHYA_REQUIRE_ENV_SIGNING=1`.
+- **HTTPS Outside Office Wi-Fi:** Cleartext `http://` in `ApiClient.kt` is restricted at runtime to RFC1918 LAN IPs, Tailscale CGNAT (`100.64.0.0/10`), `.local`, and `localhost`. For field representatives accessing the server remotely over internet domains, terminate TLS in front of `localhost:8501` using either:
+  - **Tailscale HTTPS:** `tailscale serve --bg https / http://127.0.0.1:8501`
+  - **Caddy Reverse Proxy:** `bi.yourdomain.com { reverse_proxy 127.0.0.1:8501 }`
+  and enter `https://<your-https-host>` as the BI Server URL in Android/PWA.

@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 import sqlite3
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -15,6 +15,13 @@ from core.auth import require_permission
 from core.data_import import analyze_zip
 from core.marg_parser import METHOD_VERSION
 from core.migrations import run_migrations
+from core.visit_tickets import (
+    _advance_recurring_schedule_on_visit,
+    _ensure_open_visit_ticket,
+    compute_recurring_visit_dates,
+    load_visit_tickets,
+    update_visit_ticket_outcome,
+)
 
 
 def get_app_paths(app_dir: Path | None = None) -> dict[str, Path]:
@@ -42,8 +49,10 @@ def init_db(
     data_dir: Path | str | None = None,
     archive_dir: Path | str | None = None,
     backup_dir: Path | str | None = None,
+    *,
+    skip_migrations: bool = False,
 ) -> sqlite3.Connection:
-    """Create directories, run pending SQLite schema migrations, and return connection."""
+    """Create directories, enable WAL concurrency pragmas, run pending migrations, and return connection."""
     db_file = Path(db_path)
     if data_dir is not None:
         Path(data_dir).mkdir(parents=True, exist_ok=True)
@@ -54,7 +63,13 @@ def init_db(
     db_file.parent.mkdir(parents=True, exist_ok=True)
 
     con = sqlite3.connect(str(db_file), check_same_thread=False, timeout=30.0)
-    run_migrations(con, db_path=db_file, backup_dir=Path(backup_dir) if backup_dir else None)
+    try:
+        con.execute("PRAGMA busy_timeout=5000")
+        con.execute("PRAGMA journal_mode=WAL")
+    except sqlite3.Error:
+        pass
+    if not skip_migrations:
+        run_migrations(con, db_path=db_file, backup_dir=Path(backup_dir) if backup_dir else None)
     return con
 
 
@@ -626,6 +641,16 @@ def insert_field_visit(
                 now,
             ),
         )
+    if status == "Completed":
+        _advance_recurring_schedule_on_visit(
+            con,
+            customer_code=customer_code,
+            customer_name=customer_name,
+            completed_visit_date=visit_date,
+            representative=representative,
+            snapshot_key=snapshot_key,
+            territory=territory,
+        )
     con.commit()
     return visit_id
 
@@ -638,16 +663,52 @@ def update_field_visit(
     outcome: str,
     order_value: float,
     notes: str,
+    next_followup: str | None = None,
     acting_user_id: int | None = None,
 ) -> None:
     """Update status, outcome, order value, and notes on an existing field visit."""
     require_permission(con, acting_user_id, "manage_field_visits")
+    row = con.execute(
+        """SELECT customer_code, customer_name, visit_date, representative, snapshot_key, territory, priority
+           FROM field_visits WHERE visit_id=?""",
+        (int(visit_id),),
+    ).fetchone()
+    if not row:
+        raise ValueError(f"Visit #{visit_id} not found.")
+    ccode, cname, vdate, rep, snap_k, terr, prio = row
+    nf_clean = str(next_followup).strip() if next_followup else None
     con.execute(
         """UPDATE field_visits
-           SET status=?, outcome=?, order_value=?, notes=?
+           SET status=?, outcome=?, order_value=?, notes=?,
+               next_followup=COALESCE(?, next_followup),
+               followup_status=CASE WHEN ? IS NOT NULL THEN 'Open' ELSE followup_status END
            WHERE visit_id=?""",
-        (status, outcome, float(order_value), notes.strip(), int(visit_id)),
+        (status, outcome, float(order_value), notes.strip(), nf_clean, nf_clean, int(visit_id)),
     )
+    if nf_clean:
+        has_fup = con.execute(
+            "SELECT 1 FROM visit_followups WHERE visit_id=? AND followup_date=?",
+            (int(visit_id), nf_clean),
+        ).fetchone()
+        if not has_fup:
+            now = datetime.now().isoformat(timespec="seconds")
+            con.execute(
+                """INSERT INTO visit_followups
+                   (visit_id, customer_code, customer_name, followup_date, priority, assigned_to,
+                    status, closure_date, notes, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, 'Pending', NULL, ?, ?, ?)""",
+                (int(visit_id), ccode, cname, nf_clean, prio or "Medium", rep, notes.strip(), now, now),
+            )
+    if status == "Completed":
+        _advance_recurring_schedule_on_visit(
+            con,
+            customer_code=str(ccode),
+            customer_name=str(cname),
+            completed_visit_date=str(vdate),
+            representative=str(rep),
+            snapshot_key=str(snap_k or ""),
+            territory=str(terr or ""),
+        )
     con.commit()
 
 
@@ -707,31 +768,273 @@ def update_visit_followup(
     con.commit()
 
 
+PARTY_ASSIGNMENT_STATUSES = (
+    "Pending",
+    "In Progress",
+    "Contacted",
+    "Order Received",
+    "Payment Promised",
+    "Completed",
+    "Deferred",
+)
+
+
 def save_customer_assignment(
     con: sqlite3.Connection,
     *,
     customer_code: str,
     assigned_rep: str,
     territory: str,
+    assignment_status: str | None = None,
+    assignment_notes: str | None = None,
+    first_visit_date: str | None = None,
+    visit_gap_days: int | None = None,
+    whatsapp_number: str | None = None,
+    customer_name: str = "",
+    snapshot_key: str = "",
+    schedule_count: int = 6,
     acting_user_id: int | None = None,
-) -> None:
-    """Assign a customer to a sales representative and territory."""
-    require_permission(con, acting_user_id, "manage_field_visits")
+) -> list[str]:
+    """Assign a store/party to an executive, optionally auto-calculating & scheduling recurring visits."""
+    acting_user = require_permission(con, acting_user_id, "manage_field_visits")
+    if assignment_status is not None and assignment_status not in PARTY_ASSIGNMENT_STATUSES:
+        raise ValueError(f"Unsupported party assignment status: {assignment_status}")
     now = datetime.now().isoformat(timespec="seconds")
+    rep_clean = assigned_rep.strip()
+    terr_clean = territory.strip()
+    eff_status = assignment_status or "Pending"
+    eff_notes = assignment_notes.strip() if assignment_notes is not None else ""
+    actor = str(acting_user["username"])
+    fvd_clean = str(first_visit_date).strip()[:10] if first_visit_date else None
+    gap_val = max(0, int(visit_gap_days or 0)) if visit_gap_days is not None else None
+    wa_clean = whatsapp_number.strip() if whatsapp_number is not None else None
+
+    scheduled_dates: list[str] = []
+    next_vd: str | None = None
+    if fvd_clean:
+        eff_gap = gap_val if gap_val is not None else 0
+        scheduled_dates = compute_recurring_visit_dates(fvd_clean, eff_gap, count=schedule_count)
+        today_iso = date.today().isoformat()
+        next_vd = next((d for d in scheduled_dates if d >= today_iso), scheduled_dates[0] if scheduled_dates else fvd_clean)
+
     con.execute(
-        """INSERT INTO customer_assignments(customer_code, assigned_rep, territory, updated_at)
-           VALUES (?, ?, ?, ?)
+        """INSERT INTO customer_assignments
+               (customer_code, assigned_rep, territory, updated_at,
+                assignment_status, assignment_notes, status_updated_at, status_updated_by,
+                first_visit_date, visit_gap_days, next_visit_date, whatsapp_number)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(customer_code) DO UPDATE SET
                assigned_rep=excluded.assigned_rep,
                territory=excluded.territory,
-               updated_at=excluded.updated_at""",
-        (customer_code, assigned_rep.strip(), territory.strip(), now),
+               updated_at=excluded.updated_at,
+               assignment_status=CASE
+                   WHEN ? IS NOT NULL THEN excluded.assignment_status
+                   WHEN LOWER(TRIM(customer_assignments.assigned_rep)) != LOWER(TRIM(excluded.assigned_rep)) THEN 'Pending'
+                   ELSE customer_assignments.assignment_status
+               END,
+               assignment_notes=CASE
+                   WHEN ? IS NOT NULL THEN excluded.assignment_notes
+                   ELSE customer_assignments.assignment_notes
+               END,
+               status_updated_at=CASE
+                   WHEN ? IS NOT NULL OR LOWER(TRIM(customer_assignments.assigned_rep)) != LOWER(TRIM(excluded.assigned_rep))
+                       THEN excluded.status_updated_at
+                   ELSE customer_assignments.status_updated_at
+               END,
+               status_updated_by=CASE
+                   WHEN ? IS NOT NULL OR LOWER(TRIM(customer_assignments.assigned_rep)) != LOWER(TRIM(excluded.assigned_rep))
+                       THEN excluded.status_updated_by
+                   ELSE customer_assignments.status_updated_by
+               END,
+               first_visit_date=COALESCE(?, customer_assignments.first_visit_date),
+               visit_gap_days=COALESCE(?, customer_assignments.visit_gap_days),
+               next_visit_date=COALESCE(?, customer_assignments.next_visit_date),
+               whatsapp_number=COALESCE(?, customer_assignments.whatsapp_number)""",
+        (
+            customer_code,
+            rep_clean,
+            terr_clean,
+            now,
+            eff_status,
+            eff_notes,
+            now,
+            actor,
+            fvd_clean,
+            gap_val if gap_val is not None else 0,
+            next_vd,
+            wa_clean or "",
+            assignment_status,
+            assignment_notes,
+            assignment_status,
+            assignment_status,
+            fvd_clean,
+            gap_val,
+            next_vd,
+            wa_clean,
+        ),
+    )
+
+    if scheduled_dates and rep_clean:
+        cname = customer_name.strip()
+        if not cname:
+            crow = con.execute(
+                "SELECT customer_name FROM customers WHERE code=? ORDER BY rowid DESC LIMIT 1",
+                (customer_code,),
+            ).fetchone()
+            cname = str(crow[0]) if crow else customer_code
+        eff_gap = gap_val if gap_val is not None else 0
+        # Replace future unvisited AutoBeat schedule rows for this party so rescheduling stays clean
+        con.execute(
+            """DELETE FROM field_visits
+               WHERE UPPER(TRIM(customer_code)) = UPPER(?)
+                 AND schedule_source = 'AutoBeat'
+                 AND status = 'Planned'
+                 AND visit_date >= ?""",
+            (customer_code.strip(), fvd_clean),
+        )
+        first_visit_id: int | None = None
+        for idx, sd in enumerate(scheduled_dates):
+            vrow = con.execute(
+                """SELECT visit_id FROM field_visits
+                   WHERE UPPER(TRIM(customer_code)) = UPPER(?) AND visit_date = ? AND status != 'Cancelled'""",
+                (customer_code.strip(), sd),
+            ).fetchone()
+            if vrow:
+                vid_here = int(vrow[0])
+            else:
+                cur_v = con.execute(
+                    """INSERT INTO field_visits
+                       (created_at,visit_date,representative,customer_code,customer_name,purpose,status,outcome,
+                        order_value,next_followup,notes,snapshot_key,territory,priority,followup_status,schedule_source)
+                       VALUES(?,?,?,?,?,?,?,?,0,NULL,?,?,?, 'Medium', 'None', 'AutoBeat')""",
+                    (
+                        now,
+                        sd,
+                        rep_clean,
+                        customer_code.strip(),
+                        cname,
+                        "Routine relationship visit",
+                        "Planned",
+                        "Pending",
+                        f"Auto-scheduled beat (every {eff_gap}d)" if eff_gap > 0 else "Assigned store visit date",
+                        snapshot_key or "",
+                        terr_clean,
+                    ),
+                )
+                vid_here = int(cur_v.lastrowid)
+            if idx == 0:
+                first_visit_id = vid_here
+
+        # Cancel stale unvisited open tickets for future dates when rescheduling, then create primary active Visit Ticket
+        con.execute(
+            """UPDATE visit_tickets
+               SET status='Cancelled', updated_at=?, updated_by=?
+               WHERE UPPER(TRIM(customer_code)) = UPPER(?) AND status = 'Open' AND scheduled_date != ?""",
+            (now, actor, customer_code.strip(), scheduled_dates[0]),
+        )
+        _ensure_open_visit_ticket(
+            con,
+            customer_code=customer_code.strip(),
+            customer_name=cname,
+            associate_name=rep_clean,
+            territory=terr_clean,
+            scheduled_date=scheduled_dates[0],
+            gap_days=eff_gap,
+            visit_id=first_visit_id,
+        )
+
+    con.execute(
+        """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
+           VALUES (?, ?, 'customer_assigned', 'customer_assignment', ?, ?)""",
+        (
+            now,
+            actor,
+            customer_code,
+            json.dumps(
+                {
+                    "assigned_rep": rep_clean,
+                    "territory": terr_clean,
+                    "assignment_status": eff_status,
+                    "first_visit_date": fvd_clean,
+                    "visit_gap_days": gap_val,
+                    "scheduled_visits": len(scheduled_dates),
+                }
+            ),
+        ),
+    )
+    con.commit()
+    return scheduled_dates
+
+
+def update_customer_assignment_status(
+    con: sqlite3.Connection,
+    *,
+    customer_code: str,
+    status: str,
+    notes: str = "",
+    acting_user_id: int | None = None,
+    actor: str | None = None,
+) -> None:
+    """Update an executive's status and remark for an assigned party."""
+    acting_user = require_permission(con, acting_user_id, "manage_field_visits")
+    if status not in PARTY_ASSIGNMENT_STATUSES:
+        raise ValueError(f"Unsupported party assignment status: {status}")
+    ccode = customer_code.strip()
+    if not ccode:
+        raise ValueError("customer_code is required.")
+
+    row = con.execute(
+        "SELECT customer_code, assigned_rep, assignment_status FROM customer_assignments WHERE UPPER(TRIM(customer_code)) = UPPER(?)",
+        (ccode,),
+    ).fetchone()
+    if not row:
+        raise ValueError(f"Party '{ccode}' is not currently assigned to an executive.")
+
+    stored_code = str(row[0])
+    assigned_rep = str(row[1] or "").strip()
+    old_status = str(row[2] or "Pending")
+
+    if acting_user["role"] == "Sales Representative":
+        identities = {
+            str(acting_user.get("username", "")).strip().lower(),
+            str(acting_user.get("display_name", "")).strip().lower(),
+        } - {""}
+        if assigned_rep.lower() not in identities:
+            raise PermissionError(
+                f"Party '{stored_code}' is assigned to '{assigned_rep or 'Unassigned'}', not to your account."
+            )
+
+    now = datetime.now().isoformat(timespec="seconds")
+    eff_actor = actor or str(acting_user["username"])
+    notes_clean = notes.strip()
+    con.execute(
+        """UPDATE customer_assignments
+           SET assignment_status=?, assignment_notes=?, status_updated_at=?, status_updated_by=?
+           WHERE customer_code=?""",
+        (status, notes_clean, now, eff_actor, stored_code),
+    )
+    con.execute(
+        """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
+           VALUES (?, ?, 'party_assignment_status_updated', 'customer_assignment', ?, ?)""",
+        (
+            now,
+            eff_actor,
+            stored_code,
+            json.dumps(
+                {
+                    "old_status": old_status,
+                    "new_status": status,
+                    "assigned_rep": assigned_rep,
+                    "notes": notes_clean,
+                }
+            ),
+        ),
     )
     con.commit()
 
 
 def load_customer_assignments(con: sqlite3.Connection) -> pd.DataFrame:
-    """Load customer-to-representative/territory assignments."""
+    """Load customer-to-representative/territory assignments and executive status."""
     return pd.read_sql_query("SELECT * FROM customer_assignments", con)
 
 

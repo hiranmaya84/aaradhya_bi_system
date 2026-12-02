@@ -1,13 +1,18 @@
-"""Build signed release Android APK (dist/AaradhyaFieldCompanion-v2.1.0.apk)."""
+"""Build signed release Android APK (dist/AaradhyaFieldCompanion-v2.5.0.apk)."""
 
 from __future__ import annotations
 
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from core.config import APK_FILENAME
 ANDROID_DIR = ROOT_DIR / "mobile_android"
 TOOLS_DIR = Path(r"C:\Users\Admin\rea-work\tools")
 
@@ -48,6 +53,13 @@ def build_apk() -> Path:
     ks_dir = ROOT_DIR / "dist" / "keystore"
     ks_dir.mkdir(parents=True, exist_ok=True)
     ks_path = Path(os.environ.get("AARADHYA_KEYSTORE_PATH", ks_dir / "aaradhya_field.jks"))
+    require_env = os.environ.get("AARADHYA_REQUIRE_ENV_SIGNING", "").strip() == "1"
+    if require_env and (not os.environ.get("AARADHYA_KEYSTORE_PASS") or not os.environ.get("AARADHYA_KEY_PASS")):
+        raise RuntimeError(
+            "AARADHYA_REQUIRE_ENV_SIGNING=1 is set; export AARADHYA_KEYSTORE_PASS and AARADHYA_KEY_PASS explicitly."
+        )
+    if not os.environ.get("AARADHYA_KEYSTORE_PASS"):
+        print("[WARNING] Using local development fallback keystore credentials; set AARADHYA_KEYSTORE_PASS/AARADHYA_KEY_PASS for production signing.")
     ks_pass = os.environ.get("AARADHYA_KEYSTORE_PASS", "aaradhya210")
     ks_alias = os.environ.get("AARADHYA_KEY_ALIAS", "aaradhya_field")
     ks_key_pass = os.environ.get("AARADHYA_KEY_PASS", "aaradhya210")
@@ -110,7 +122,7 @@ def build_apk() -> Path:
     if not apk_src.exists():
         raise FileNotFoundError(f"Expected release APK missing at {apk_src}")
 
-    dest = ROOT_DIR / "dist" / "AaradhyaFieldCompanion-v2.1.0.apk"
+    dest = ROOT_DIR / "dist" / APK_FILENAME
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(apk_src, dest)
     return dest

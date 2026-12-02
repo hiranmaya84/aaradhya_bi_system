@@ -6,12 +6,19 @@
     token: null,
     user: null,
     pack: null,
+    etag: null,
     outbox: [],
     filterMode: "all",
     ledgerFilterMode: "all",
     expiryFilterMode: "all",
     selectedLedgerCode: null,
-    showAllChemists: false
+    selectedStatusPartyCode: null,
+    selectedCampaignPartyCode: null,
+    selectedScheduledVisitId: null,
+    selectedVisitTicketId: null,
+    chemistSortMode: "priority",
+    showAllChemists: false,
+    showAllLedgers: false
   };
 
   function makeUuid() {
@@ -142,6 +149,32 @@
     });
   }
 
+  function renderVisitContext() {
+    const box = document.getElementById("visit-context-box");
+    const sel = document.getElementById("v-customer");
+    if (!box || !sel) return;
+    const cust = ((state.pack && state.pack.customers) || []).find((c) => c.code === sel.value);
+    if (!cust) {
+      box.classList.add("hidden");
+      return;
+    }
+    const dues = cust.reconciliation_status === "Reconciled"
+      ? fmtInr(cust.verified_overdue)
+      : `Disabled (${cust.reconciliation_status})`;
+    const skus = (cust.top_skus || []).slice(0, 4);
+    const urgentExp = ((state.pack && state.pack.priority_expiry_batches) || [])
+      .filter((b) => b.expiry_bucket === "0-30 days")
+      .slice(0, 3)
+      .map((b) => `${b.product_name} (${b.days_to_expiry ?? "-"}d)`);
+    box.classList.remove("hidden");
+    box.innerHTML = `
+      <strong>${esc(cust.customer_name)}</strong> (${esc(cust.area || cust.city || "-")})<br/>
+      Last Order: <strong>${esc(cust.days_since)}d ago</strong> &bull; Verified Dues: <strong>${dues}</strong> &bull; Status: <strong>${esc(cust.assignment_status || "Pending")}</strong>
+      ${skus.length ? `<br/>Top SKUs bought: ${esc(skus.join(", "))}` : ""}
+      ${urgentExp.length ? `<br/>Urgent 0-30d pitch: ${esc(urgentExp.join(", "))}` : ""}
+    `;
+  }
+
   function populateCustomerSelects() {
     const custs = (state.pack && state.pack.customers) || [];
     const options = custs
@@ -151,14 +184,177 @@
       const sel = document.getElementById(id);
       if (sel) sel.innerHTML = options || `<option value="">No assigned chemists in pack</option>`;
     });
+    renderVisitContext();
+  }
+
+  function renderPartyStatusModal(custs) {
+    const box = document.getElementById("party-status-modal");
+    if (!box) return;
+    const chosen = state.selectedStatusPartyCode
+      ? custs.find((c) => c.code === state.selectedStatusPartyCode)
+      : null;
+    if (!chosen) {
+      box.classList.add("hidden");
+      box.innerHTML = "";
+      return;
+    }
+    const opts = (state.pack && state.pack.party_status_options) || [
+      "Pending",
+      "In Progress",
+      "Contacted",
+      "Order Received",
+      "Payment Promised",
+      "Completed",
+      "Deferred"
+    ];
+    const curSt = chosen.assignment_status || "Pending";
+    box.classList.remove("hidden");
+    box.innerHTML = `
+      <div class="between">
+        <div>
+          <strong>Update Assigned Party Status</strong>
+          <div class="muted">${esc(chosen.customer_name)} (${esc(chosen.code)}) &bull; Rep: ${esc(chosen.assigned_rep)}</div>
+        </div>
+        <button type="button" class="btn-secondary btn-sm" id="btn-close-pstatus">Close</button>
+      </div>
+      <form id="party-status-form" style="margin-top:8px;">
+        <label for="ps-select">Status</label>
+        <select id="ps-select">
+          ${opts.map((s) => `<option value="${esc(s)}" ${s === curSt ? "selected" : ""}>${esc(s)}</option>`).join("")}
+        </select>
+        <label for="ps-notes">Executive Remark / Outcome</label>
+        <textarea id="ps-notes" placeholder="Customer spoken to, order expected, payment follow-up...">${esc(chosen.assignment_notes || "")}</textarea>
+        <button type="submit" class="btn-ok btn-block">Save Party Status</button>
+      </form>
+    `;
+    document.getElementById("btn-close-pstatus").addEventListener("click", () => {
+      state.selectedStatusPartyCode = null;
+      renderChemists();
+    });
+    document.getElementById("party-status-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const newStatus = document.getElementById("ps-select").value;
+      const newNotes = document.getElementById("ps-notes").value.trim();
+      await queueOperation("party_status", {
+        customer_code: chosen.code,
+        status: newStatus,
+        notes: newNotes
+      });
+      chosen.assignment_status = newStatus;
+      chosen.assignment_notes = newNotes;
+      chosen.status_updated_at = new Date().toISOString().slice(0, 19);
+      await kvSet("pack", state.pack);
+      state.selectedStatusPartyCode = null;
+      renderChemists();
+      showBanner(`Party status for ${chosen.customer_name} updated to ${newStatus}.`, "");
+      if (navigator.onLine) await syncOutbox();
+    });
+  }
+
+  function renderWhatsappCampaignModal(custs) {
+    const box = document.getElementById("whatsapp-campaign-modal");
+    if (!box) return;
+    const chosen = state.selectedCampaignPartyCode
+      ? custs.find((c) => c.code === state.selectedCampaignPartyCode)
+      : null;
+    if (!chosen) {
+      box.classList.add("hidden");
+      box.innerHTML = "";
+      return;
+    }
+    const tpls = (state.pack && state.pack.message_templates) || [];
+    const renderBody = (tpl) => {
+      const ov = chosen.verified_overdue != null ? fmtInr(chosen.verified_overdue) : "N/A";
+      const led = ((state.pack && state.pack.party_ledgers) || []).find(
+        (l) => l.account_code.toUpperCase() === chosen.code.toUpperCase()
+      );
+      const cb = led ? fmtInr(led.ledger_closing) : ov;
+      const body = (tpl && tpl.message_body) || "Namaste {customer_name}, reminder from Aaradhya Pharma. Next visit: {next_visit_date}. Balance: {closing_balance}.";
+      return body
+        .replace(/\{customer_name\}/g, chosen.customer_name || "")
+        .replace(/\{customer_code\}/g, chosen.code || "")
+        .replace(/\{segment\}/g, chosen.segment || "Regular")
+        .replace(/\{closing_balance\}/g, cb)
+        .replace(/\{overdue_amount\}/g, ov)
+        .replace(/\{last_order_date\}/g, chosen.last_purchase || "N/A")
+        .replace(/\{next_visit_date\}/g, chosen.next_visit_date || "upcoming beat")
+        .replace(/\{rep_name\}/g, chosen.assigned_rep || "our representative")
+        .replace(/\{top_skus\}/g, (chosen.top_skus || []).join(", ") || "regular items")
+        .replace(/\{offer_skus\}/g, (chosen.top_skus || []).slice(0, 3).join(", ") || "seasonal packs")
+        .replace(/\{scheme_details\}/g, "10+2 Free Scheme + Cash Discount");
+    };
+    const defaultTpl = tpls[0] || { name: "Quick WhatsApp", campaign_type: "Offer Scheme", message_body: "" };
+    box.classList.remove("hidden");
+    box.innerHTML = `
+      <div class="between">
+        <div>
+          <strong>Send Segment WhatsApp Message</strong>
+          <div class="muted">${esc(chosen.customer_name)} &bull; ${esc(chosen.segment || "Regular")} ${chosen.whatsapp_number ? `&bull; ${esc(chosen.whatsapp_number)}` : "(pick contact in WhatsApp)"}</div>
+        </div>
+        <button type="button" class="btn-secondary btn-sm" id="btn-close-wa">Close</button>
+      </div>
+      <label for="wa-tpl-sel">Campaign / Segment Template</label>
+      <select id="wa-tpl-sel">
+        ${tpls.length ? tpls.map((t, idx) => `<option value="${idx}">${esc(t.campaign_type)} · ${esc(t.name)} (${esc(t.target_segment)})</option>`).join("") : `<option value="0">Standard Reminder</option>`}
+      </select>
+      <label for="wa-phone-in">WhatsApp Number</label>
+      <input id="wa-phone-in" value="${esc(chosen.whatsapp_number || "")}" placeholder="10-digit mobile (e.g. 9876543210)" />
+      <label for="wa-msg-text">Customized Message</label>
+      <textarea id="wa-msg-text" rows="5">${esc(renderBody(defaultTpl))}</textarea>
+      <div class="row" style="margin-top:10px;">
+        <button type="button" class="btn-ok btn-sm" id="btn-wa-send">Open WhatsApp &amp; Log Offline/Sync</button>
+      </div>
+    `;
+    document.getElementById("btn-close-wa").addEventListener("click", () => {
+      state.selectedCampaignPartyCode = null;
+      renderChemists();
+    });
+    document.getElementById("wa-tpl-sel").addEventListener("change", (e) => {
+      const idx = Number(e.target.value || 0);
+      document.getElementById("wa-msg-text").value = renderBody(tpls[idx] || defaultTpl);
+    });
+    document.getElementById("btn-wa-send").addEventListener("click", async () => {
+      const idx = Number(document.getElementById("wa-tpl-sel").value || 0);
+      const tpl = tpls[idx] || defaultTpl;
+      const digits = (document.getElementById("wa-phone-in").value || "").replace(/\D+/g, "");
+      const normPhone = digits.length === 10 ? "91" + digits : digits;
+      const text = document.getElementById("wa-msg-text").value.trim();
+      if (!text) return;
+      const waUrl = normPhone
+        ? `https://wa.me/${normPhone}?text=${encodeURIComponent(text)}`
+        : `https://wa.me/?text=${encodeURIComponent(text)}`;
+      window.open(waUrl, "_blank", "noopener");
+      await queueOperation("message_log", {
+        customer_code: chosen.code,
+        customer_name: chosen.customer_name,
+        recipient_phone: normPhone,
+        segment: chosen.segment || "",
+        campaign_type: tpl.campaign_type || "Offer Scheme",
+        template_name: tpl.name || "",
+        message_text: text,
+        channel: "WhatsApp Mobile PWA",
+        status: "Sent"
+      });
+      state.selectedCampaignPartyCode = null;
+      renderChemists();
+      showBanner(`WhatsApp message queued & logged for ${chosen.customer_name}.`, "");
+      if (navigator.onLine) await syncOutbox();
+    });
   }
 
   function renderChemists() {
     const q = (document.getElementById("chemist-search").value || "").trim().toLowerCase();
     const custs = (state.pack && state.pack.customers) || [];
+    renderPartyStatusModal(custs);
+    renderWhatsappCampaignModal(custs);
+    const today = todayIso();
     const filtered = custs.filter((c) => {
+      const pStatus = c.assignment_status || "Pending";
+      const isAssigned = Boolean(c.assigned_rep && c.assigned_rep !== "Unassigned");
       const matchesMode =
         state.filterMode === "all" ||
+        (state.filterMode === "beat_due" && Boolean(c.next_visit_date) && c.next_visit_date <= today) ||
+        (state.filterMode === "pending_status" && isAssigned && pStatus !== "Completed") ||
         (state.filterMode === "dues" && c.reconciliation_status === "Reconciled" && Number(c.verified_overdue || 0) > 0) ||
         (state.filterMode === "quiet" && Number(c.days_since || 0) >= 60);
       if (!matchesMode) return false;
@@ -167,8 +363,29 @@
         c.customer_name.toLowerCase().includes(q) ||
         c.code.toLowerCase().includes(q) ||
         (c.city || "").toLowerCase().includes(q) ||
-        (c.area || "").toLowerCase().includes(q)
+        (c.area || "").toLowerCase().includes(q) ||
+        pStatus.toLowerCase().includes(q)
       );
+    });
+
+    filtered.sort((a, b) => {
+      if (state.chemistSortMode === "overdue") {
+        return Number(b.verified_overdue || 0) - Number(a.verified_overdue || 0);
+      }
+      if (state.chemistSortMode === "dormant") {
+        return Number(b.days_since || 0) - Number(a.days_since || 0);
+      }
+      if (state.chemistSortMode === "area") {
+        const aa = `${a.area || a.city || ""} ${a.customer_name}`.toLowerCase();
+        const bb = `${b.area || b.city || ""} ${b.customer_name}`.toLowerCase();
+        return aa.localeCompare(bb);
+      }
+      const aPend = a.assigned_rep && a.assigned_rep !== "Unassigned" && (a.assignment_status || "Pending") === "Pending" ? 0 : 1;
+      const bPend = b.assigned_rep && b.assigned_rep !== "Unassigned" && (b.assignment_status || "Pending") === "Pending" ? 0 : 1;
+      if (aPend !== bPend) return aPend - bPend;
+      const dDiff = Number(b.verified_overdue || 0) - Number(a.verified_overdue || 0);
+      if (dDiff !== 0) return dDiff;
+      return Number(b.days_since || 0) - Number(a.days_since || 0);
     });
 
     const box = document.getElementById("chemist-list");
@@ -186,6 +403,11 @@
           ? fmtInr(c.verified_overdue)
           : `Disabled (${esc(c.reconciliation_status)})`;
         const riskClass = !reconciled ? "warn" : (c.verified_overdue > 0 ? "bad" : "ok");
+        const isAssigned = Boolean(c.assigned_rep && c.assigned_rep !== "Unassigned");
+        const pStatus = c.assignment_status || (isAssigned ? "Pending" : "Unassigned");
+        const pBadgeCls = pStatus === "Completed" || pStatus === "Order Received"
+          ? "ok"
+          : (pStatus === "Deferred" ? "bad" : "warn");
         return `
           <div class="card">
             <div class="between">
@@ -195,12 +417,20 @@
             <div class="muted" style="margin:4px 0;">
               ${esc(c.code)} &bull; ${esc(c.city || "-")} / ${esc(c.area || "-")} &bull; Rep: ${esc(c.assigned_rep)}
             </div>
+            ${isAssigned ? `
+            <div class="row" style="margin:6px 0 4px;">
+              <span class="badge ${pBadgeCls}">Party Status: ${esc(pStatus)}</span>
+              ${c.next_visit_date ? `<span class="badge">Next Visit: ${esc(c.next_visit_date)}${Number(c.visit_gap_days || 0) > 0 ? ` (Every ${c.visit_gap_days}d)` : ""}</span>` : ""}
+              ${c.assignment_notes ? `<span class="muted">${esc(c.assignment_notes)}</span>` : ""}
+            </div>` : ""}
             <div class="metric-pair">
               <div class="tile"><div class="lbl">Last Order</div><div class="val">${esc(c.days_since)}d ago</div></div>
               <div class="tile"><div class="lbl">Verified Overdue</div><div class="val ${riskClass}">${overdueTxt}</div></div>
             </div>
             <div class="row" style="margin-top:10px;">
+              ${isAssigned ? `<button type="button" class="btn-ok btn-sm" data-update-status="${esc(c.code)}">Update Status</button>` : ""}
               <button type="button" class="btn-primary btn-sm" data-log-visit="${esc(c.code)}">Log Visit</button>
+              <button type="button" class="btn-secondary btn-sm" data-wa-campaign="${esc(c.code)}">WhatsApp</button>
               <button type="button" class="btn-secondary btn-sm" data-view-ledger="${esc(c.code)}">Ledger</button>
               <button type="button" class="btn-secondary btn-sm" data-log-comm="${esc(c.code)}">Promise Dues</button>
             </div>
@@ -222,9 +452,26 @@
       });
     }
 
+    box.querySelectorAll("[data-update-status]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.selectedStatusPartyCode = btn.dataset.updateStatus;
+        renderChemists();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      });
+    });
+
+    box.querySelectorAll("[data-wa-campaign]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.selectedCampaignPartyCode = btn.dataset.waCampaign;
+        renderChemists();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      });
+    });
+
     box.querySelectorAll("[data-log-visit]").forEach((btn) => {
       btn.addEventListener("click", () => {
         document.getElementById("v-customer").value = btn.dataset.logVisit;
+        renderVisitContext();
         switchTab("tab-visit");
       });
     });
@@ -261,14 +508,68 @@
       detailBox.innerHTML = "";
     } else {
       const bk = chosen.buckets || {};
+      const bucketRows = [
+        ["Not Due", Number(bk.not_due || 0)],
+        ["Current", Number(bk.current || 0)],
+        ["1–30 Days", Number(bk.d1_30 || 0)],
+        ["31–60 Days", Number(bk.d31_60 || 0)],
+        ["61–90 Days", Number(bk.d61_90 || 0)],
+        ["90+ Days", Number(bk.d90_plus || 0)]
+      ];
+      const bucketTotal = bucketRows.reduce((acc, r) => acc + Math.max(0, r[1]), 0);
+      const ageingTableHtml = `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Ageing Bucket</th><th class="num">Amount (INR)</th><th class="num">Share</th></tr></thead>
+            <tbody>
+              ${bucketRows.map(([lbl, amt]) => {
+                const pct = bucketTotal > 0 ? `${((amt * 100) / bucketTotal).toFixed(1)}%` : "-";
+                const cls = lbl === "90+ Days" && amt > 0 ? "urg" : "";
+                return `<tr><td class="${cls}">${esc(lbl)}</td><td class="num ${cls}">${fmtInr(amt)}</td><td class="num ${cls}">${pct}</td></tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>`;
+
       const billsHtml = (chosen.open_bills || []).length
-        ? chosen.open_bills.map((b) =>
-            `<div style="padding:5px 0;border-bottom:1px solid var(--border);">
-               <strong>${esc(b.vcn || b.voucher)}</strong> &bull; ${esc(b.ageing_bucket)} (${esc(b.overdue_days)}d)<br/>
-               <span class="muted">Inv ${esc(b.invoice_date)} &rarr; Due ${esc(b.due_date || "-")} &bull; Bal <strong>${fmtInr(b.outstanding_balance)}</strong> / Orig ${fmtInr(b.original_amount)}</span>
-             </div>`
-          ).join("")
+        ? `<div class="table-wrap">
+             <table class="data-table">
+               <thead><tr><th>Bill / VCN</th><th>Inv Date</th><th>Due Date</th><th class="num">Days</th><th class="num">Orig</th><th class="num">Bal Due</th></tr></thead>
+               <tbody>
+                 ${chosen.open_bills.map((b) => {
+                   const urg = Number(b.overdue_days || 0) >= 90 ? "urg" : "";
+                   return `<tr>
+                     <td><strong>${esc(b.vcn || b.voucher)}</strong></td>
+                     <td>${esc(b.invoice_date || "-")}</td>
+                     <td>${esc(b.due_date || "-")}</td>
+                     <td class="num ${urg}">${esc(b.overdue_days)}d</td>
+                     <td class="num">${fmtInr(b.original_amount)}</td>
+                     <td class="num ${urg}"><strong>${fmtInr(b.outstanding_balance)}</strong></td>
+                   </tr>`;
+                 }).join("")}
+               </tbody>
+             </table>
+           </div>`
         : `<div class="muted">No pending bills recorded.</div>`;
+
+      const adjs = chosen.adjustments || [];
+      const adjHtml = adjs.length
+        ? `<h3 style="margin-top:10px;">Unallocated Receipts &amp; Adjustments (${adjs.length})</h3>
+           <div class="table-wrap">
+             <table class="data-table">
+               <thead><tr><th>Voucher</th><th>Date</th><th>Book</th><th>Classification</th><th class="num">Unalloc</th></tr></thead>
+               <tbody>
+                 ${adjs.map((a) => `<tr>
+                   <td><strong>${esc(a.voucher)}</strong></td>
+                   <td>${esc(a.tx_date)}</td>
+                   <td>${esc(a.book_code)}</td>
+                   <td>${esc(a.classification)}</td>
+                   <td class="num"><strong>${fmtInr(a.unallocated_amount)}</strong></td>
+                 </tr>`).join("")}
+               </tbody>
+             </table>
+           </div>`
+        : "";
 
       detailBox.classList.remove("hidden");
       detailBox.innerHTML = `
@@ -277,7 +578,10 @@
             <strong>${esc(chosen.account_name)} (${esc(chosen.account_code)})</strong>
             <div class="muted">${esc(chosen.reconciliation_status)} &bull; As of ${esc(chosen.reporting_date)}</div>
           </div>
-          <button type="button" class="btn-secondary btn-sm" id="btn-close-ledger">Close</button>
+          <div class="row">
+            <button type="button" class="btn-ok btn-sm" id="btn-share-ledger">Share Statement</button>
+            <button type="button" class="btn-secondary btn-sm" id="btn-close-ledger">Close</button>
+          </div>
         </div>
         <div class="kpi-grid" style="margin-top:10px;">
           <div class="kpi"><div class="lbl">Opening</div><div class="val">${fmtInr(chosen.ledger_opening)}</div></div>
@@ -297,12 +601,121 @@
             <div class="muted">${chosen.last_order ? `${esc(chosen.last_order.date)} (${esc(chosen.last_order.days ?? "-")}d) &bull; Bill ${esc(chosen.last_order.bill_no)}` : "No order recorded"}</div>
           </div>
         </div>
-        <div class="muted" style="margin-bottom:8px;">
-          Ageing: Not Due ${fmtInr(bk.not_due)} &bull; Curr ${fmtInr(bk.current)} &bull; 1-30d ${fmtInr(bk.d1_30)} &bull; 31-60d ${fmtInr(bk.d31_60)} &bull; 61-90d ${fmtInr(bk.d61_90)} &bull; 90+d <strong>${fmtInr(bk.d90_plus)}</strong>
-        </div>
-        <h3 style="margin-top:8px;">Pending Bills (${(chosen.open_bills || []).length})</h3>
+        <h3 style="margin-top:8px;">Ageing Breakdown</h3>
+        ${ageingTableHtml}
+        <h3 style="margin-top:8px;">Pending Bills (${(chosen.open_bills || []).length}${Number(chosen.total_open_bills || 0) > (chosen.open_bills || []).length ? ` of ${chosen.total_open_bills}` : ""})</h3>
+        ${Number(chosen.total_open_bills || 0) > (chosen.open_bills || []).length ? `<button type="button" class="btn-secondary btn-sm" id="btn-load-all-bills" style="margin-bottom:6px;">Load all ${esc(chosen.total_open_bills)} pending bills</button>` : ""}
         ${billsHtml}
+        ${adjHtml}
       `;
+      document.getElementById("btn-share-ledger").addEventListener("click", async () => {
+        const rs = (v) => Math.round(Number(v || 0)).toLocaleString("en-IN");
+        const padR = (s, w) => String(s ?? "").slice(0, w).padEnd(w, " ");
+        const padL = (s, w) => {
+          const t = String(s ?? "");
+          return t.length >= w ? t : t.padStart(w, " ");
+        };
+        const lp = chosen.last_payment;
+        const lo = chosen.last_order;
+        const sumBox = [
+          "```",
+          "┌──────────────┬─────────────────┐",
+          `│ ${padR("Opening Bal", 12)} │ ${padL(rs(chosen.ledger_opening), 15)} │`,
+          `│ ${padR("Total Debits", 12)} │ ${padL(rs(chosen.ledger_debits), 15)} │`,
+          `│ ${padR("Total Credit", 12)} │ ${padL(rs(chosen.ledger_credits), 15)} │`,
+          "├──────────────┼─────────────────┤",
+          `│ ${padR("CLOSING BAL", 12)} │ ${padL("Rs " + rs(chosen.ledger_closing), 15)} │`,
+          "└──────────────┴─────────────────┘",
+          "```"
+        ].join("\n");
+        const actLines = [
+          "```",
+          "┌────────────────────────────────┐",
+          lp ? `│ ${padR("Last Pay: Rs " + rs(lp.amount), 30)} │` : `│ ${padR("Last Pay: None", 30)} │`,
+          ...(lp ? [`│ ${padR(`  ${lp.date} (${lp.days ?? "-"}d) ${lp.bill_no}`, 30)} │`] : []),
+          lo ? `│ ${padR("Last Ord: Rs " + rs(lo.amount), 30)} │` : `│ ${padR("Last Ord: None", 30)} │`,
+          ...(lo ? [`│ ${padR(`  ${lo.date} (${lo.days ?? "-"}d) ${lo.bill_no}`, 30)} │`] : []),
+          "└────────────────────────────────┘",
+          "```"
+        ].join("\n");
+        const ageBox = [
+          "```",
+          "┌──────────────┬─────────────────┐",
+          `│ ${padR("Ageing", 12)} │ ${padL("Amount (INR)", 15)} │`,
+          "├──────────────┼─────────────────┤",
+          ...bucketRows.map(([lbl, amt]) => `│ ${padR(lbl.replace("–", "-"), 12)} │ ${padL(rs(amt), 15)} │`),
+          "└──────────────┴─────────────────┘",
+          "```"
+        ].join("\n");
+        const bills = (chosen.open_bills || []).slice(0, 8);
+        const billsBox = bills.length
+          ? [
+              "```",
+              "┌─────────┬──────────┬───────────┐",
+              `│ ${padR("Bill No", 7)} │ ${padR("Due  Dy", 8)} │ ${padL("Bal (INR)", 9)} │`,
+              "├─────────┼──────────┼───────────┤",
+              ...bills.map((b) => {
+                const rawRef = b.vcn || b.voucher || "";
+                const ref = rawRef.length > 7 ? rawRef.slice(-7) : rawRef;
+                const dd = (b.due_date || "").length >= 10 ? b.due_date.slice(5, 10).replace("-", "/") : (b.due_date || "-");
+                const dueCol = `${dd} ${b.overdue_days}`.slice(0, 8);
+                return `│ ${padR(ref, 7)} │ ${padR(dueCol, 8)} │ ${padL(rs(b.outstanding_balance), 9)} │`;
+              }),
+              "└─────────┴──────────┴───────────┘",
+              "```"
+            ].join("\n")
+          : "_No pending open bills._";
+        const msg = [
+          "*AARADHYA PHARMACEUTICALS*",
+          "_Party Ledger Statement_",
+          `*${chosen.account_name}* (${chosen.account_code})`,
+          `As of: ${chosen.reporting_date} • ${chosen.reconciliation_status}`,
+          "",
+          "*ACCOUNT SUMMARY (INR)*",
+          sumBox,
+          "",
+          "*LAST PAYMENT & ORDER*",
+          actLines,
+          "",
+          "*AGEING BREAKDOWN*",
+          ageBox,
+          "",
+          `*PENDING BILLS (${(chosen.open_bills || []).length})*`,
+          billsBox
+        ].join("\n");
+        if (navigator.share) {
+          try {
+            await navigator.share({ title: `${chosen.account_name} Ledger`, text: msg });
+            return;
+          } catch (_) {}
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(msg);
+          showBanner("Boxed ledger statement copied — ready to paste in WhatsApp.", "");
+        }
+      });
+      const allBillsBtn = document.getElementById("btn-load-all-bills");
+      if (allBillsBtn) {
+        allBillsBtn.addEventListener("click", async () => {
+          if (!navigator.onLine || !state.token) return;
+          allBillsBtn.disabled = true;
+          allBillsBtn.textContent = "Loading...";
+          try {
+            const resp = await fetch(`/api/mobile/ledger/${encodeURIComponent(chosen.account_code)}`, {
+              headers: { Authorization: `Bearer ${state.token}` }
+            });
+            if (resp.ok) {
+              const full = await resp.json();
+              chosen.open_bills = full.open_bills || chosen.open_bills;
+              chosen.total_open_bills = full.total_open_bills || chosen.open_bills.length;
+              await kvSet("pack", state.pack);
+              renderLedgers();
+            }
+          } finally {
+            allBillsBtn.disabled = false;
+          }
+        });
+      }
       document.getElementById("btn-close-ledger").addEventListener("click", () => {
         state.selectedLedgerCode = null;
         renderLedgers();
@@ -329,11 +742,15 @@
       box.innerHTML = `<div class="card muted">No party ledgers matching filter.</div>`;
       return;
     }
-    box.innerHTML = filtered.slice(0, 60).map((l) => {
+    const lLimit = state.showAllLedgers ? filtered.length : 60;
+    let lHtml = filtered.slice(0, lLimit).map((l) => {
       const bk = l.buckets || {};
       const isRec = l.reconciliation_status === "Reconciled";
       const d90 = Number(bk.d90_plus || 0);
       const badgeCls = !isRec ? "warn" : (d90 > 0 ? "bad" : "ok");
+      const shownBills = (l.open_bills || []).length;
+      const totBills = Number(l.total_open_bills ?? shownBills);
+      const billLbl = totBills > shownBills ? `${shownBills}/${totBills} open bills` : `${shownBills} open bills`;
       return `
         <div class="card">
           <div class="between">
@@ -341,7 +758,7 @@
             <span class="badge ${badgeCls}">${esc(l.reconciliation_status)}</span>
           </div>
           <div class="muted" style="margin:4px 0;">
-            ${esc(l.account_code)} &bull; Rep: ${esc(l.assigned_rep)} &bull; ${(l.open_bills || []).length} open bills
+            ${esc(l.account_code)} &bull; Rep: ${esc(l.assigned_rep)} &bull; ${esc(billLbl)}
           </div>
           <div class="metric-pair">
             <div class="tile"><div class="lbl">Closing Balance</div><div class="val pri">${fmtInr(l.ledger_closing)}</div></div>
@@ -357,6 +774,18 @@
         </div>
       `;
     }).join("");
+    if (!state.showAllLedgers && filtered.length > 60) {
+      lHtml += `<button type="button" id="btn-show-more-ledgers" class="btn-secondary btn-block">Show all ${filtered.length} party ledgers</button>`;
+    }
+    box.innerHTML = lHtml;
+
+    const moreLBtn = document.getElementById("btn-show-more-ledgers");
+    if (moreLBtn) {
+      moreLBtn.addEventListener("click", () => {
+        state.showAllLedgers = true;
+        renderLedgers();
+      });
+    }
 
     box.querySelectorAll("[data-open-ledger]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -368,6 +797,66 @@
   }
 
   function renderFollowupsAndCommitments() {
+    const acts = (state.pack && state.pack.assigned_actions) || [];
+    const actBox = document.getElementById("action-list");
+    if (actBox) {
+      if (!acts.length) {
+        actBox.innerHTML = `<div class="muted">No open assigned party actions.</div>`;
+      } else {
+        actBox.innerHTML = acts
+          .map(
+            (a) => `
+            <div class="card" style="margin-bottom:8px;">
+              <div class="between">
+                <strong>${esc(a.customer_name)}</strong>
+                <span class="badge ${a.priority === "Critical" || a.priority === "High" ? "bad" : "warn"}">${esc(a.priority)} &bull; ${esc(a.status)}</span>
+              </div>
+              <div class="muted">${esc(a.action_category)} &bull; Due: ${esc(a.due_date || "-")}</div>
+              <div class="muted">${esc(a.suggested_action || "")} ${a.notes ? `&bull; ${esc(a.notes)}` : ""}</div>
+              <div class="row" style="margin-top:8px;">
+                <button type="button" class="btn-secondary btn-sm" data-act-progress="${a.action_id}">In Progress</button>
+                <button type="button" class="btn-ok btn-sm" data-act-complete="${a.action_id}">Mark Completed</button>
+              </div>
+            </div>`
+          )
+          .join("");
+
+        actBox.querySelectorAll("[data-act-progress]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const aid = Number(btn.dataset.actProgress);
+            await queueOperation("action_update", {
+              action_id: aid,
+              status: "In Progress",
+              notes: "Started in mobile companion"
+            });
+            const tgt = acts.find((x) => x.action_id === aid);
+            if (tgt) tgt.status = "In Progress";
+            await kvSet("pack", state.pack);
+            renderFollowupsAndCommitments();
+            showBanner(`Action #${aid} marked In Progress.`, "");
+            if (navigator.onLine) syncOutbox();
+          });
+        });
+
+        actBox.querySelectorAll("[data-act-complete]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const aid = Number(btn.dataset.actComplete);
+            await queueOperation("action_update", {
+              action_id: aid,
+              status: "Completed",
+              outcome: "Completed from mobile companion",
+              notes: "Completed from mobile companion"
+            });
+            state.pack.assigned_actions = acts.filter((x) => x.action_id !== aid);
+            await kvSet("pack", state.pack);
+            renderFollowupsAndCommitments();
+            showBanner(`Action #${aid} queued as Completed.`, "");
+            if (navigator.onLine) syncOutbox();
+          });
+        });
+      }
+    }
+
     const fups = (state.pack && state.pack.open_followups) || [];
     const fBox = document.getElementById("followup-list");
     if (!fups.length) {
@@ -381,14 +870,52 @@
               <strong>${esc(f.customer_name)}</strong>
               <span class="badge ${f.priority === "High" ? "bad" : "warn"}">${esc(f.priority)}</span>
             </div>
-            <div class="muted">Due: ${esc(f.followup_date)} &bull; Assigned: ${esc(f.assigned_to)}</div>
+            <div class="muted">Due: ${esc(f.followup_date)} &bull; Assigned: ${esc(f.assigned_to)} &bull; Status: ${esc(f.status)}</div>
             <div class="muted">${esc(f.notes || "No remarks")}</div>
             <div class="row" style="margin-top:8px;">
+              <button type="button" class="btn-secondary btn-sm" data-progress-fup="${f.followup_id}">In Progress</button>
+              <button type="button" class="btn-secondary btn-sm" data-resched-fup="${f.followup_id}">+7d Reschedule</button>
               <button type="button" class="btn-ok btn-sm" data-complete-fup="${f.followup_id}">Mark Completed</button>
             </div>
           </div>`
         )
         .join("");
+
+      fBox.querySelectorAll("[data-progress-fup]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const fid = Number(btn.dataset.progressFup);
+          await queueOperation("followup_update", {
+            followup_id: fid,
+            status: "In Progress",
+            notes: "Marked In Progress from mobile companion"
+          });
+          const fItem = (state.pack.open_followups || []).find((x) => x.followup_id === fid);
+          if (fItem) fItem.status = "In Progress";
+          await kvSet("pack", state.pack);
+          renderFollowupsAndCommitments();
+          showBanner(`Follow-up #${fid} queued as In Progress.`, "");
+          if (navigator.onLine) syncOutbox();
+        });
+      });
+
+      fBox.querySelectorAll("[data-resched-fup]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const fid = Number(btn.dataset.reschedFup);
+          const nextD = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+          await queueOperation("followup_update", {
+            followup_id: fid,
+            status: "Pending",
+            followup_date: nextD,
+            notes: `Rescheduled to ${nextD} via mobile`
+          });
+          const fItem = (state.pack.open_followups || []).find((x) => x.followup_id === fid);
+          if (fItem) fItem.followup_date = nextD;
+          await kvSet("pack", state.pack);
+          renderFollowupsAndCommitments();
+          showBanner(`Follow-up #${fid} rescheduled to ${nextD}.`, "");
+          if (navigator.onLine) syncOutbox();
+        });
+      });
 
       fBox.querySelectorAll("[data-complete-fup]").forEach((btn) => {
         btn.addEventListener("click", async () => {
@@ -417,13 +944,249 @@
       cBox.innerHTML = comms
         .map(
           (c) => `
-          <div style="padding:6px 0;border-bottom:1px solid var(--border);">
+          <div style="padding:8px 0;border-bottom:1px solid var(--border);">
             <strong>${esc(c.account_name)}</strong> (${esc(c.account_code)})<br/>
             <span class="muted">Promised ${esc(c.promised_date)} &bull; ${fmtInr(c.promised_amount)}</span>
+            <div class="row" style="margin-top:6px;">
+              <button type="button" class="btn-ok btn-sm" data-comm-status="Fulfilled" data-comm-id="${c.commitment_id}" data-comm-amt="${c.promised_amount}">Fulfilled</button>
+              <button type="button" class="btn-secondary btn-sm" data-comm-status="Rescheduled" data-comm-id="${c.commitment_id}" data-comm-amt="0">Reschedule</button>
+              <button type="button" class="btn-secondary btn-sm" style="color:var(--bad);" data-comm-status="Broken" data-comm-id="${c.commitment_id}" data-comm-amt="0">Broken</button>
+            </div>
           </div>`
         )
         .join("");
+
+      cBox.querySelectorAll("[data-comm-id]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const cid = Number(btn.dataset.commId);
+          const st = btn.dataset.commStatus;
+          const amt = Number(btn.dataset.commAmt || 0);
+          await queueOperation("commitment_update", {
+            commitment_id: cid,
+            status: st,
+            actual_received_amount: amt,
+            notes: `Marked ${st} in mobile companion`
+          });
+          state.pack.open_commitments = (state.pack.open_commitments || []).filter((x) => x.commitment_id !== cid);
+          await kvSet("pack", state.pack);
+          renderFollowupsAndCommitments();
+          showBanner(`Commitment #${cid} queued as ${st}.`, "");
+          if (navigator.onLine) syncOutbox();
+        });
+      });
     }
+  }
+
+  function renderRecentVisits() {
+    const tkBox = document.getElementById("visit-tickets-list");
+    if (tkBox) {
+      const tks = (state.pack && state.pack.visit_tickets) || [];
+      if (!tks.length) {
+        tkBox.innerHTML = `<div class="muted">No open visit tickets assigned right now.</div>`;
+      } else {
+        tkBox.innerHTML = tks
+          .map((t) => {
+            const isEd = Number(state.selectedVisitTicketId) === Number(t.ticket_id);
+            return `
+            <div style="padding:10px 0;border-bottom:1px solid var(--border);">
+              <div class="between">
+                <strong>Ticket #${esc(t.ticket_id)} &bull; ${esc(t.customer_name)}</strong>
+                <span class="badge warn">${esc(t.scheduled_date)} &bull; Gap ${esc(t.gap_days)}d</span>
+              </div>
+              <div class="muted">Associate: ${esc(t.associate_name)} &bull; Status: ${esc(t.status)}</div>
+              ${isEd ? `
+              <form class="ticket-update-form" data-ticket-id="${t.ticket_id}" style="margin-top:8px;">
+                <label>Ticket Status</label>
+                <select name="status">
+                  <option selected>Completed</option>
+                  <option>In Progress</option>
+                  <option>Missed</option>
+                  <option>Rescheduled</option>
+                </select>
+                <label>Visit Outcome</label>
+                <select name="outcome">
+                  <option>Order received</option>
+                  <option>Payment promised</option>
+                  <option>Follow-up required</option>
+                  <option>Owner unavailable</option>
+                  <option>No order</option>
+                </select>
+                <label>Order value (INR)</label>
+                <input name="order_value" type="number" min="0" step="100" value="${Number(t.order_value || 0)}" />
+                <label>Outcome Remarks</label>
+                <input name="notes" value="${esc(t.notes || "")}" placeholder="Order details or visit remark" />
+                <div class="row" style="margin-top:8px;">
+                  <button type="submit" class="btn-ok btn-sm">Update Ticket (Offline)</button>
+                  <button type="button" class="btn-secondary btn-sm" data-cancel-tk="${t.ticket_id}">Cancel</button>
+                </div>
+              </form>` : `
+              <div class="row" style="margin-top:6px;">
+                <button type="button" class="btn-primary btn-sm" data-edit-tk="${t.ticket_id}">Update Visit Outcome</button>
+              </div>`}
+            </div>`;
+          })
+          .join("");
+
+        tkBox.querySelectorAll("[data-edit-tk]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.selectedVisitTicketId = Number(btn.dataset.editTk);
+            renderRecentVisits();
+          });
+        });
+        tkBox.querySelectorAll("[data-cancel-tk]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.selectedVisitTicketId = null;
+            renderRecentVisits();
+          });
+        });
+        tkBox.querySelectorAll(".ticket-update-form").forEach((form) => {
+          form.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const tid = Number(form.dataset.ticketId);
+            const fd = new FormData(form);
+            const st = String(fd.get("status") || "Completed");
+            const out = String(fd.get("outcome") || "Order received");
+            const val = Number(fd.get("order_value") || 0);
+            const notes = String(fd.get("notes") || "").trim();
+            await queueOperation("ticket_update", {
+              ticket_id: tid,
+              status: st,
+              visit_outcome: out,
+              order_value: val,
+              notes
+            });
+            if (st === "Completed" || st === "Missed" || st === "Cancelled") {
+              state.pack.visit_tickets = (state.pack.visit_tickets || []).filter((x) => Number(x.ticket_id) !== tid);
+            } else {
+              const target = (state.pack.visit_tickets || []).find((x) => Number(x.ticket_id) === tid);
+              if (target) {
+                target.status = st;
+                target.visit_outcome = out;
+                target.order_value = val;
+                target.notes = notes;
+              }
+            }
+            state.selectedVisitTicketId = null;
+            await kvSet("pack", state.pack);
+            renderRecentVisits();
+            showBanner(`Ticket #${tid} saved offline; next beat ticket spawns automatically on sync.`, "");
+            if (navigator.onLine) await syncOutbox();
+          });
+        });
+      }
+    }
+
+    const schedBox = document.getElementById("scheduled-visits-list");
+    if (schedBox) {
+      const sched = (state.pack && state.pack.scheduled_visits) || [];
+      if (!sched.length) {
+        schedBox.innerHTML = `<div class="muted">No scheduled store visits queued in your beat pack.</div>`;
+      } else {
+        schedBox.innerHTML = sched
+          .map((v) => {
+            const isEditing = Number(state.selectedScheduledVisitId) === Number(v.visit_id);
+            return `
+            <div style="padding:10px 0;border-bottom:1px solid var(--border);">
+              <div class="between">
+                <strong>${esc(v.customer_name)}</strong>
+                <span class="badge warn">${esc(v.visit_date)} &bull; ${esc(v.status)}</span>
+              </div>
+              <div class="muted">${esc(v.purpose)} &bull; ${esc(v.schedule_source || "Manual")} &bull; Rep: ${esc(v.representative)}</div>
+              ${isEditing ? `
+              <form class="sched-update-form" data-visit-id="${v.visit_id}" style="margin-top:8px;">
+                <label>Status</label>
+                <select name="status">
+                  <option selected>Completed</option>
+                  <option>Attempted</option>
+                  <option>Cancelled</option>
+                  <option>No-show</option>
+                </select>
+                <label>Outcome</label>
+                <select name="outcome">
+                  <option>Order received</option>
+                  <option>Payment promised</option>
+                  <option>Follow-up required</option>
+                  <option>Owner unavailable</option>
+                  <option>No order</option>
+                </select>
+                <label>Order value (INR)</label>
+                <input name="order_value" type="number" min="0" step="100" value="${Number(v.order_value || 0)}" />
+                <label>Notes</label>
+                <input name="notes" value="${esc(v.notes || "")}" placeholder="Order / collection outcome note" />
+                <div class="row" style="margin-top:8px;">
+                  <button type="submit" class="btn-ok btn-sm">Save Outcome (Offline)</button>
+                  <button type="button" class="btn-secondary btn-sm" data-cancel-sv="${v.visit_id}">Cancel</button>
+                </div>
+              </form>` : `
+              <div class="row" style="margin-top:6px;">
+                <button type="button" class="btn-primary btn-sm" data-edit-sv="${v.visit_id}">Update Outcome</button>
+              </div>`}
+            </div>`;
+          })
+          .join("");
+
+        schedBox.querySelectorAll("[data-edit-sv]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.selectedScheduledVisitId = Number(btn.dataset.editSv);
+            renderRecentVisits();
+          });
+        });
+        schedBox.querySelectorAll("[data-cancel-sv]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.selectedScheduledVisitId = null;
+            renderRecentVisits();
+          });
+        });
+        schedBox.querySelectorAll(".sched-update-form").forEach((form) => {
+          form.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const vid = Number(form.dataset.visitId);
+            const fd = new FormData(form);
+            const st = String(fd.get("status") || "Completed");
+            const out = String(fd.get("outcome") || "Order received");
+            const val = Number(fd.get("order_value") || 0);
+            const notes = String(fd.get("notes") || "").trim();
+            await queueOperation("visit_update", {
+              visit_id: vid,
+              status: st,
+              outcome: out,
+              order_value: val,
+              notes
+            });
+            if (st === "Completed" || st === "Cancelled") {
+              state.pack.scheduled_visits = (state.pack.scheduled_visits || []).filter((x) => Number(x.visit_id) !== vid);
+            } else {
+              const target = (state.pack.scheduled_visits || []).find((x) => Number(x.visit_id) === vid);
+              if (target) {
+                target.status = st;
+                target.outcome = out;
+                target.order_value = val;
+                target.notes = notes;
+              }
+            }
+            state.selectedScheduledVisitId = null;
+            await kvSet("pack", state.pack);
+            renderRecentVisits();
+            showBanner(`Visit #${vid} outcome (${out}) saved offline & queued to sync.`, "");
+            if (navigator.onLine) await syncOutbox();
+          });
+        });
+      }
+    }
+
+    const box = document.getElementById("recent-visits-list");
+    if (!box) return;
+    const vis = (state.pack && state.pack.recent_visits) || [];
+    if (!vis.length) {
+      box.innerHTML = `<div class="muted">No recent visits recorded yet.</div>`;
+      return;
+    }
+    box.innerHTML = vis.slice(0, 15).map((v) => `
+      <div style="padding:7px 0;border-bottom:1px solid var(--border);">
+        <strong>${esc(v.customer_name)}</strong> &bull; <span class="badge">${esc(v.outcome)}</span><br/>
+        <span class="muted">${esc(v.visit_date)} &bull; ${esc(v.status)} &bull; ${esc(v.purpose)} &bull; ${fmtInr(v.order_value)}</span>
+      </div>
+    `).join("");
   }
 
   function renderSyncAndScorecard() {
@@ -434,13 +1197,31 @@
       outBox.innerHTML = state.outbox
         .map(
           (item) => `
-          <div style="padding:6px 0;border-bottom:1px solid var(--border);">
-            <strong>${esc(item.entity_type)}</strong> &bull;
-            <span class="badge warn">Queued</span><br/>
-            <span class="muted">${esc(JSON.stringify(item.payload).slice(0, 120))}</span>
+          <div style="padding:8px 0;border-bottom:1px solid var(--border);">
+            <div class="between">
+              <span><strong>${esc(item.entity_type)}</strong> &bull; <span class="badge ${item.last_error ? "bad" : "warn"}">${item.last_error ? "Rejected" : "Queued"}</span></span>
+              <div class="row">
+                <button type="button" class="btn-primary btn-sm" data-retry-outbox="${esc(item.client_uuid)}">Retry</button>
+                <button type="button" class="btn-secondary btn-sm" data-discard-outbox="${esc(item.client_uuid)}">Discard</button>
+              </div>
+            </div>
+            ${item.last_error ? `<div style="color:var(--bad);font-size:0.82rem;margin-top:4px;">${esc(item.last_error)}</div>` : ""}
+            <div class="muted">${esc(JSON.stringify(item.payload).slice(0, 120))}</div>
           </div>`
         )
         .join("");
+
+      outBox.querySelectorAll("[data-retry-outbox]").forEach((btn) => {
+        btn.addEventListener("click", () => syncOutbox());
+      });
+      outBox.querySelectorAll("[data-discard-outbox]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          await removeOutboxItem(btn.dataset.discardOutbox);
+          state.outbox = await getOutbox();
+          renderAll();
+          showBanner("Discarded queued outbox item.", "");
+        });
+      });
     }
 
     const scBox = document.getElementById("scorecard-box");
@@ -548,6 +1329,7 @@
     populateCustomerSelects();
     renderChemists();
     renderLedgers();
+    renderRecentVisits();
     renderFollowupsAndCommitments();
     renderSyncAndScorecard();
   }
@@ -564,24 +1346,38 @@
     renderAll();
   }
 
-  async function refreshBootstrap() {
+  async function refreshBootstrap(force = false) {
     if (!state.token || !navigator.onLine) return;
-    const resp = await fetch("/api/mobile/bootstrap", {
-      headers: { Authorization: `Bearer ${state.token}` }
-    });
+    const hdrs = { Authorization: `Bearer ${state.token}` };
+    if (!force && state.etag && state.pack) {
+      hdrs["If-None-Match"] = state.etag;
+    }
+    const resp = await fetch("/api/mobile/bootstrap", { headers: hdrs });
+    if (resp.status === 304) {
+      const et = resp.headers.get("ETag");
+      if (et) {
+        state.etag = et;
+        await kvSet("etag", et);
+      }
+      return "unchanged";
+    }
     if (resp.status === 401) {
       showBanner("Session expired or revoked. Please sign in again.", "err");
       await doLogout(false);
-      return;
+      return "unauthorized";
     }
     const data = await resp.json();
     if (!resp.ok) {
       showBanner(data.error || "Failed to refresh Field Pack", "err");
-      return;
+      return "error";
     }
+    const et = resp.headers.get("ETag");
+    state.etag = et || null;
+    if (et) await kvSet("etag", et);
     state.pack = data;
     await kvSet("pack", data);
     renderAll();
+    return "updated";
   }
 
   async function syncOutbox() {
@@ -591,8 +1387,12 @@
       return;
     }
     if (!state.outbox.length) {
-      await refreshBootstrap();
-      showBanner("Field Pack refreshed from server.", "");
+      const rState = await refreshBootstrap();
+      if (rState === "unchanged") {
+        showBanner("Field Pack is already up to date.", "");
+      } else if (rState === "updated") {
+        showBanner("Field Pack refreshed from server.", "");
+      }
       return;
     }
     const resp = await fetch("/api/mobile/sync", {
@@ -619,6 +1419,12 @@
     for (const r of res.results || []) {
       if (r.status === "synced" || r.status === "already_synced") {
         await removeOutboxItem(r.client_uuid);
+      } else if (r.status === "rejected" && r.client_uuid) {
+        const failed = state.outbox.find((x) => x.client_uuid === r.client_uuid);
+        if (failed) {
+          failed.last_error = r.error || "Rejected by server";
+          await addOutboxItem(failed);
+        }
       }
     }
     state.outbox = await getOutbox();
@@ -638,7 +1444,9 @@
     }
     state.token = null;
     state.user = null;
+    state.etag = null;
     await kvDelete("auth");
+    await kvDelete("etag");
     renderAll();
   }
 
@@ -655,6 +1463,7 @@
       state.user = auth.user;
     }
     state.pack = await kvGet("pack");
+    state.etag = await kvGet("etag");
     state.outbox = await getOutbox();
     renderAll();
 
@@ -684,6 +1493,11 @@
         renderChemists();
       });
     });
+    document.getElementById("chemist-sort").addEventListener("change", (e) => {
+      state.chemistSortMode = e.target.value || "priority";
+      renderChemists();
+    });
+    document.getElementById("v-customer").addEventListener("change", () => renderVisitContext());
     document.getElementById("ledger-search").addEventListener("input", () => renderLedgers());
     document.querySelectorAll("#ledger-chips button").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -729,20 +1543,35 @@
 
     async function exitImpersonate() {
       if (!state.token) return;
-      const resp = await fetch("/api/mobile/stop_impersonate", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${state.token}` }
-      });
-      const data = await resp.json();
-      if (!resp.ok) {
-        showBanner(data.error || "Could not exit impersonation", "err");
-        return;
+      const exitBtn = document.getElementById("btn-imp-exit");
+      const stopCardBtn = document.getElementById("btn-imp-stop-card");
+      if (exitBtn) exitBtn.disabled = true;
+      if (stopCardBtn) stopCardBtn.disabled = true;
+      try {
+        const resp = await fetch("/api/mobile/stop_impersonate", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${state.token}` }
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          if (resp.status === 400 && state.user && state.user.impersonated_by_username) {
+            await refreshBootstrap();
+            showBanner("Session already returned to Administrator.", "");
+            return;
+          }
+          showBanner(data.error || "Could not exit impersonation", "err");
+          return;
+        }
+        state.token = data.token;
+        state.user = data.user;
+        await kvSet("auth", { token: data.token, user: data.user });
+        renderAll();
+        await refreshBootstrap();
+        showBanner("Restored Administrator session.", "");
+      } finally {
+        if (exitBtn) exitBtn.disabled = false;
+        if (stopCardBtn) stopCardBtn.disabled = false;
       }
-      state.token = data.token;
-      state.user = data.user;
-      await kvSet("auth", { token: data.token, user: data.user });
-      await refreshBootstrap();
-      showBanner("Restored Administrator session.", "");
     }
 
     document.getElementById("btn-imp-start").addEventListener("click", () => {

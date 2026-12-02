@@ -1,2 +1,4 @@
 -keepattributes *Annotation*
 -dontwarn org.json.**
+-dontwarn javax.annotation.**
+-keep class com.aaradhya.fieldcompanion.sync.MobileSyncWorker { *; }

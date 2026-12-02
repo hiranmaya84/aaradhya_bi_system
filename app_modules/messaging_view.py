@@ -1,0 +1,442 @@
+"""Messaging & Campaigns hub: segment-wise WhatsApp offers, payment reminders & webhook dispatch."""
+
+from __future__ import annotations
+
+import pandas as pd
+import streamlit as st
+
+from app_modules.common import csv_download
+from core.auth import has_permission
+from core.messaging_engine import (
+    CAMPAIGN_TYPES,
+    SEGMENT_OPTIONS,
+    build_campaign_audience,
+    delete_campaign_automation_rule,
+    delete_message_template,
+    dispatch_webhook_batch,
+    execute_campaign_automation_rule,
+    import_customer_whatsapp_numbers,
+    load_campaign_automation_rules,
+    load_message_dispatch_log,
+    load_message_templates,
+    load_messaging_webhook_settings,
+    record_message_dispatch,
+    run_due_server_campaign_automations,
+    save_messaging_webhook_settings,
+    upsert_campaign_automation_rule,
+    upsert_message_template,
+)
+
+
+def render_messaging_campaigns_section(
+    con,
+    snapshot_key: str,
+    cust: pd.DataFrame,
+    cfg: dict,
+    *,
+    current_user: dict,
+) -> None:
+    """Render automated WhatsApp / message campaigns with segment customization."""
+    st.subheader("Automated WhatsApp & Segment Messaging Hub")
+    st.caption(
+        "Send payment reminders, trade offer schemes, near-expiry liquidation alerts, and scheduled beat "
+        "reminders customized per customer segment via 1-click WhatsApp links or Webhook API."
+    )
+
+    if cust is None or cust.empty:
+        st.info("Upload a Marg snapshot first so customer segments and balances are populated.")
+        return
+
+    user_id = int(current_user["user_id"])
+    actor = str(current_user.get("username") or "system")
+    can_manage = has_permission(current_user.get("role"), "manage_field_visits")
+    is_rep = str(current_user.get("role") or "") == "Sales Representative"
+
+    if "msg_saved_banner" in st.session_state:
+        st.success(st.session_state.pop("msg_saved_banner"))
+
+    tabs = st.tabs(
+        [
+            "Campaign Builder & WhatsApp Queue",
+            "Server Automation Rules",
+            "Segment Templates",
+            "WhatsApp Numbers & Webhook API",
+            "Dispatch Audit Log",
+        ]
+    )
+
+    with tabs[0]:
+        c1, c2, c3 = st.columns(3)
+        campaign_type = c1.selectbox("Campaign type", list(CAMPAIGN_TYPES), key="msg_camp_type")
+        seg_choices = sorted([str(s) for s in cust.get("segment", pd.Series(dtype=str)).dropna().unique().tolist() if str(s).strip()])
+        seg_filter = c2.multiselect(
+            "Filter customer segments (blank = all)",
+            seg_choices,
+            key="msg_seg_filter",
+        )
+        area_vals = set()
+        for acol in ("area", "city", "location"):
+            if acol in cust.columns:
+                area_vals.update([str(a).strip() for a in cust[acol].dropna().unique().tolist() if str(a).strip()])
+        area_filter = c3.multiselect(
+            "Filter Area / City (blank = all)",
+            sorted(area_vals),
+            key="msg_area_filter",
+        )
+
+        f1, f2, f3, f4 = st.columns(4)
+        min_overdue = f1.number_input(
+            "Min verified overdue (₹)",
+            min_value=0.0,
+            value=1.0 if campaign_type == "Payment Recovery" else 0.0,
+            step=500.0,
+            key="msg_min_overdue",
+        )
+        use_growth_filter = f2.checkbox("Filter by growth rate (%)", value=False, key="msg_use_growth")
+        min_growth = f3.number_input("Min growth %", value=-100.0, step=5.0, key="msg_min_growth", disabled=not use_growth_filter)
+        max_growth = f4.number_input("Max growth %", value=200.0, step=5.0, key="msg_max_growth", disabled=not use_growth_filter)
+
+        s1, s2, s3 = st.columns([2, 2, 1])
+        scheme_details = s1.text_input(
+            "Scheme / offer description (injected into {scheme_details})",
+            value="10+2 Free Scheme + extra 3% cash benefit on prompt payment",
+            key="msg_scheme_details",
+        )
+        offer_skus = s2.text_input(
+            "Featured SKUs (optional, injected into {offer_skus})",
+            value="",
+            placeholder="Leave blank to auto-pick near-expiry / seasonal packs",
+            key="msg_offer_skus",
+        )
+        min_days_since = s3.number_input("Min inactive days", min_value=0, value=0, step=5, key="msg_min_days")
+
+        rep_filter = None
+        if is_rep:
+            identities = list(
+                {str(current_user.get("username") or "").strip(), str(current_user.get("display_name") or "").strip()} - {""}
+            )
+            rep_filter = identities or [actor]
+
+        audience = build_campaign_audience(
+            con,
+            snapshot_key,
+            cust,
+            campaign_type=campaign_type,
+            segment_filter=seg_filter or None,
+            area_filter=area_filter or None,
+            rep_filter=rep_filter,
+            min_growth_pct=float(min_growth) if use_growth_filter else None,
+            max_growth_pct=float(max_growth) if use_growth_filter else None,
+            min_days_since=int(min_days_since),
+            min_overdue=float(min_overdue),
+            scheme_details=scheme_details,
+            offer_skus=offer_skus,
+        )
+
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Target stores", len(audience))
+        with_phone = int((audience["whatsapp_number"].astype(str).str.strip() != "").sum()) if not audience.empty else 0
+        m2.metric("WhatsApp numbers ready", with_phone)
+        m3.metric("Segments matched", int(audience["segment"].nunique()) if not audience.empty else 0)
+        m4.metric(
+            "Campaign overdue exposure",
+            f"₹{float(audience['overdue_amount'].sum()):,.0f}" if not audience.empty else "₹0",
+        )
+
+        if audience.empty:
+            st.info("No customers match the current segment / overdue filters.")
+        else:
+            webhook_cfg = load_messaging_webhook_settings(con)
+            if webhook_cfg.get("webhook_enabled") and webhook_cfg.get("webhook_url") and can_manage and not is_rep:
+                if st.button("Dispatch batch via configured Webhook API", type="primary"):
+                    try:
+                        res = dispatch_webhook_batch(
+                            con,
+                            audience.head(100),
+                            webhook_url=str(webhook_cfg["webhook_url"]),
+                            auth_token=str(webhook_cfg.get("auth_token") or ""),
+                            actor=actor,
+                            snapshot_key=snapshot_key,
+                        )
+                        st.session_state["msg_saved_banner"] = (
+                            f"Webhook batch completed: {res['sent']} sent, {res['failed']} failed, {res['skipped_no_phone']} skipped (no phone)."
+                        )
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc))
+
+            st.dataframe(
+                audience[
+                    [
+                        c
+                        for c in [
+                            "customer_code",
+                            "customer_name",
+                            "area",
+                            "segment",
+                            "growth_pct",
+                            "whatsapp_number",
+                            "closing_balance",
+                            "overdue_amount",
+                            "next_visit_date",
+                            "template_name",
+                            "whatsapp_url",
+                        ]
+                        if c in audience.columns
+                    ]
+                ],
+                column_config={
+                    "whatsapp_url": st.column_config.LinkColumn(
+                        "WhatsApp 1-Click Send",
+                        display_text="Open WhatsApp",
+                    )
+                },
+                width="stretch",
+                hide_index=True,
+            )
+            csv_download(
+                audience,
+                f"aaradhya_{campaign_type.lower().replace(' ', '_')}_campaign.csv",
+                "Download personalized campaign CSV",
+            )
+
+            with st.expander("Preview customized message & record manual/offline send"):
+                pick_code = st.selectbox(
+                    "Select recipient store",
+                    audience["customer_code"].tolist(),
+                    format_func=lambda c: f"{c} · {audience.loc[audience['customer_code'].eq(c), 'customer_name'].iloc[0]}",
+                    key="msg_preview_code",
+                )
+                row = audience.loc[audience["customer_code"].eq(pick_code)].iloc[0]
+                edited_text = st.text_area(
+                    f"Message for {row['customer_name']} ({row['segment']})",
+                    value=str(row["rendered_message"]),
+                    height=150,
+                    key="msg_preview_text",
+                )
+                p1, p2 = st.columns([2, 1])
+                p1.link_button("Send on WhatsApp", str(row["whatsapp_url"]), use_container_width=True)
+                if p2.button("Log as Sent", use_container_width=True) and can_manage:
+                    record_message_dispatch(
+                        con,
+                        customer_code=str(row["customer_code"]),
+                        customer_name=str(row["customer_name"]),
+                        recipient_phone=str(row["whatsapp_number"]),
+                        segment=str(row["segment"]),
+                        campaign_type=campaign_type,
+                        template_name=str(row["template_name"]),
+                        message_text=edited_text,
+                        channel="WhatsApp Web",
+                        status="Sent",
+                        dispatched_by=actor,
+                        snapshot_key=snapshot_key,
+                    )
+                    st.session_state["msg_saved_banner"] = f"Logged WhatsApp dispatch for {row['customer_name']}."
+                    st.rerun()
+
+    with tabs[1]:
+        st.markdown("**Server-Side Automated Messaging & Task Execution Rules**")
+        st.caption(
+            "Configure rules segmented by Area, Growth Rate (%), Behaviour Segment, Inactivity Days, and Overdue Balance. "
+            "The BI server background scheduler runs due rules automatically on schedule, dispatches via Webhook API (if enabled) or queues WhatsApp + rep Action tasks."
+        )
+        rules_df = load_campaign_automation_rules(con)
+        if not rules_df.empty:
+            st.dataframe(rules_df, width="stretch", hide_index=True)
+
+        if can_manage and not is_rep:
+            b1, b2 = st.columns(2)
+            if b1.button("Run Due Server Automations Now", type="primary", key="btn_run_due_rules"):
+                res_list = run_due_server_campaign_automations(
+                    con, snapshot_key=snapshot_key, cust_df=cust, force=False, actor=actor
+                )
+                st.session_state["msg_saved_banner"] = (
+                    f"Executed {len(res_list)} due automation rule(s)."
+                    if res_list
+                    else "No scheduled automation rules were due at this time."
+                )
+                st.rerun()
+            if b2.button("Force-Run All Active Rules Now", key="btn_force_all_rules"):
+                res_list = run_due_server_campaign_automations(
+                    con, snapshot_key=snapshot_key, cust_df=cust, force=True, actor=actor
+                )
+                st.session_state["msg_saved_banner"] = (
+                    "; ".join(f"{r['name']}: {r['summary']}" for r in res_list)
+                    if res_list
+                    else "No active automation rules configured."
+                )
+                st.rerun()
+
+            with st.form("campaign_auto_rule_form"):
+                st.markdown("**Create or update automated server campaign rule**")
+                r1, r2, r3 = st.columns(3)
+                r_name = r1.text_input("Rule name", placeholder="e.g. Padampur Declining Growth Offer")
+                r_camp = r2.selectbox("Campaign type", list(CAMPAIGN_TYPES), key="auto_r_camp")
+                r_areas = r3.text_input("Area / City filter (comma-separated, blank=all)", placeholder="e.g. Padampur, Sohela")
+
+                r4, r5, r6 = st.columns(3)
+                r_segs = r4.multiselect("Behaviour segments (blank=all)", seg_choices, key="auto_r_segs")
+                r_ming = r5.text_input("Min growth rate % (optional)", placeholder="e.g. -50")
+                r_maxg = r6.text_input("Max growth rate % (optional)", placeholder="e.g. -10")
+
+                r7, r8, r9 = st.columns(3)
+                r_min_ov = r7.number_input("Min overdue (₹)", min_value=0.0, value=0.0, step=500.0, key="auto_r_ov")
+                r_min_days = r8.number_input("Min inactive days", min_value=0, value=0, step=5, key="auto_r_days")
+                r_sched = r9.selectbox("Schedule", ["Daily", "Weekly"], key="auto_r_sched")
+
+                r10, r11, r12 = st.columns(3)
+                r_day = r10.selectbox("Run day", ["ALL", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], key="auto_r_day")
+                r_time = r11.text_input("Run time (HH:MM 24h)", value="09:30", key="auto_r_time")
+                r_mode = r12.selectbox(
+                    "Delivery mode",
+                    ["Queue & Webhook If Enabled", "Tasks & Queue Only"],
+                    key="auto_r_mode",
+                )
+                r_scheme = st.text_input("Scheme / message benefit", value="10+2 Bonus Slab Offer", key="auto_r_scheme")
+                c_task, c_act = st.columns(2)
+                r_create_task = c_task.checkbox("Also create Action Centre follow-up task for Associate", value=True)
+                r_active = c_act.checkbox("Rule active", value=True)
+
+                if st.form_submit_button("Save Server Automation Rule", type="primary"):
+                    try:
+                        upsert_campaign_automation_rule(
+                            con,
+                            name=r_name,
+                            campaign_type=r_camp,
+                            area_filter=r_areas,
+                            segment_filter=r_segs,
+                            min_growth_pct=float(r_ming) if r_ming.strip() else None,
+                            max_growth_pct=float(r_maxg) if r_maxg.strip() else None,
+                            min_overdue=float(r_min_ov),
+                            min_days_since=int(r_min_days),
+                            scheme_details=r_scheme,
+                            schedule_type=r_sched,
+                            run_day=r_day,
+                            run_time=r_time,
+                            delivery_mode=r_mode,
+                            create_followup_task=r_create_task,
+                            is_active=r_active,
+                            acting_user_id=user_id,
+                            actor=actor,
+                        )
+                        st.session_state["msg_saved_banner"] = f"Saved server automation rule '{r_name}'."
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc))
+
+            if not rules_df.empty:
+                d_rid = st.selectbox(
+                    "Delete or execute rule",
+                    rules_df["rule_id"].tolist(),
+                    format_func=lambda rid: f"#{rid} · {rules_df.loc[rules_df['rule_id'].eq(rid), 'name'].iloc[0]}",
+                    key="auto_r_sel",
+                )
+                rb1, rb2 = st.columns(2)
+                if rb1.button("Execute Selected Rule Now", key="btn_exec_one_rule"):
+                    rr = rules_df[rules_df["rule_id"] == d_rid].iloc[0].to_dict()
+                    rres = execute_campaign_automation_rule(
+                        con, snapshot_key=snapshot_key, cust_df=cust, rule=rr, actor=actor
+                    )
+                    st.session_state["msg_saved_banner"] = f"{rres['name']}: {rres['summary']}"
+                    st.rerun()
+                if rb2.button("Delete Selected Rule", key="btn_del_one_rule"):
+                    delete_campaign_automation_rule(con, rule_id=int(d_rid), acting_user_id=user_id)
+                    st.session_state["msg_saved_banner"] = f"Deleted rule #{d_rid}."
+                    st.rerun()
+
+    with tabs[2]:
+        tdf = load_message_templates(con)
+        st.dataframe(tdf, width="stretch", hide_index=True)
+        if can_manage and not is_rep:
+            with st.form("upsert_msg_template_form"):
+                st.markdown("**Create or update segment-specific template**")
+                st.caption(
+                    "Available placeholders: `{customer_name}`, `{customer_code}`, `{segment}`, "
+                    "`{closing_balance}`, `{overdue_amount}`, `{last_order_date}`, `{next_visit_date}`, "
+                    "`{rep_name}`, `{top_skus}`, `{offer_skus}`, `{scheme_details}`"
+                )
+                t1, t2, t3 = st.columns(3)
+                t_name = t1.text_input("Template name", placeholder="e.g. Offer Scheme · Champions")
+                t_camp = t2.selectbox("Campaign type", list(CAMPAIGN_TYPES), key="tpl_camp_type")
+                t_seg = t3.selectbox("Target customer segment", list(SEGMENT_OPTIONS), key="tpl_target_seg")
+                t_body = st.text_area(
+                    "Message body",
+                    height=140,
+                    placeholder="Namaste {customer_name}, exclusive {segment} offer: {scheme_details}...",
+                )
+                t_active = st.checkbox("Template active", value=True)
+                if st.form_submit_button("Save segment template", type="primary"):
+                    try:
+                        upsert_message_template(
+                            con,
+                            name=t_name,
+                            campaign_type=t_camp,
+                            target_segment=t_seg,
+                            message_body=t_body,
+                            is_active=t_active,
+                            acting_user_id=user_id,
+                            actor=actor,
+                        )
+                        st.session_state["msg_saved_banner"] = f"Saved template '{t_name}'."
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc))
+
+            if not tdf.empty:
+                del_id = st.selectbox(
+                    "Delete template",
+                    tdf["template_id"].tolist(),
+                    format_func=lambda tid: f"#{tid} · {tdf.loc[tdf['template_id'].eq(tid), 'name'].iloc[0]}",
+                    key="tpl_del_id",
+                )
+                if st.button("Delete selected template"):
+                    delete_message_template(con, template_id=int(del_id), acting_user_id=user_id)
+                    st.session_state["msg_saved_banner"] = f"Deleted template #{del_id}."
+                    st.rerun()
+
+    with tabs[3]:
+        st.markdown("**Bulk upload customer WhatsApp numbers (CSV)**")
+        st.caption("Upload a CSV with columns `customer_code` (or `code`) and `whatsapp_number` (or `phone`).")
+        up = st.file_uploader("Upload WhatsApp mapping CSV", type=["csv"], key="wa_csv_upload")
+        if up is not None and can_manage and not is_rep:
+            try:
+                up_df = pd.read_csv(up)
+                st.dataframe(up_df.head(10), width="stretch", hide_index=True)
+                if st.button("Import WhatsApp numbers", type="primary"):
+                    updated_cnt, errs = import_customer_whatsapp_numbers(con, up_df, acting_user_id=user_id)
+                    if errs:
+                        st.warning("; ".join(errs[:5]))
+                    st.session_state["msg_saved_banner"] = f"Updated WhatsApp numbers for {updated_cnt} store(s)."
+                    st.rerun()
+            except Exception as exc:
+                st.error(f"Could not read CSV: {exc}")
+
+        if can_manage and not is_rep:
+            st.divider()
+            st.markdown("**Automated WhatsApp / SMS Webhook Gateway Settings**")
+            wcfg = load_messaging_webhook_settings(con)
+            with st.form("webhook_settings_form"):
+                w_en = st.checkbox("Enable automated Webhook API batch dispatch", value=bool(wcfg.get("webhook_enabled")))
+                w_url = st.text_input("Webhook endpoint URL (https://...)", value=str(wcfg.get("webhook_url") or ""))
+                w_tok = st.text_input("Bearer token (optional)", value=str(wcfg.get("auth_token") or ""), type="password")
+                if st.form_submit_button("Save messaging gateway settings"):
+                    save_messaging_webhook_settings(
+                        con,
+                        {
+                            "webhook_enabled": bool(w_en),
+                            "webhook_url": w_url.strip(),
+                            "auth_token": w_tok.strip(),
+                            "default_country_code": "91",
+                        },
+                        acting_user_id=user_id,
+                    )
+                    st.session_state["msg_saved_banner"] = "Saved messaging gateway settings."
+                    st.rerun()
+
+    with tabs[4]:
+        log_df = load_message_dispatch_log(con, limit=300)
+        if log_df.empty:
+            st.info("No messages have been logged yet.")
+        else:
+            st.dataframe(log_df, width="stretch", hide_index=True)
+            csv_download(log_df, "aaradhya_message_dispatch_log.csv", "Download dispatch audit log CSV")

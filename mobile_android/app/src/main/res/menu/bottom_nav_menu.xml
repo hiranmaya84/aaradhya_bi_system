@@ -3,7 +3,7 @@
     <item
         android:id="@+id/nav_chemists"
         android:icon="@drawable/ic_store"
-        android:title="@string/nav_chemists" />
+        android:title="Chemists" />
     <item
         android:id="@+id/nav_ledger"
         android:icon="@drawable/ic_ledger"
@@ -11,13 +11,13 @@
     <item
         android:id="@+id/nav_visit"
         android:icon="@drawable/ic_add_visit"
-        android:title="@string/nav_visit" />
+        android:title="Visit" />
     <item
         android:id="@+id/nav_followups"
         android:icon="@drawable/ic_checklist"
-        android:title="@string/nav_followups" />
+        android:title="Tasks" />
     <item
         android:id="@+id/nav_sync"
         android:icon="@drawable/ic_sync"
-        android:title="Stock &amp; Sync" />
+        android:title="Stock" />
 </menu>

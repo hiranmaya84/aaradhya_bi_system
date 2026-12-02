@@ -2,10 +2,14 @@ package com.aaradhya.fieldcompanion.ui
 
 import android.app.DatePickerDialog
 import android.os.Bundle
+import android.text.InputType
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.Spinner
 import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -14,9 +18,11 @@ import androidx.recyclerview.widget.RecyclerView
 import com.aaradhya.fieldcompanion.data.MobileDbHelper
 import com.aaradhya.fieldcompanion.databinding.FragmentFollowupsBinding
 import com.aaradhya.fieldcompanion.databinding.ItemFollowupBinding
+import com.aaradhya.fieldcompanion.model.AssignedActionItem
 import com.aaradhya.fieldcompanion.model.ChemistItem
+import com.aaradhya.fieldcompanion.model.CommitmentItem
 import com.aaradhya.fieldcompanion.model.FollowupItem
-import com.aaradhya.fieldcompanion.model.SimpleRowItem
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import org.json.JSONObject
 import java.time.LocalDate
@@ -25,8 +31,9 @@ import java.util.Calendar
 class FollowupsFragment : Fragment() {
     private var _binding: FragmentFollowupsBinding? = null
     private val binding get() = _binding!!
+    private lateinit var actionAdapter: ActionAdapter
     private lateinit var fupAdapter: FollowupAdapter
-    private lateinit var commAdapter: SimpleRowAdapter
+    private lateinit var commAdapter: CommitmentAdapter
     private var chemists: List<ChemistItem> = emptyList()
     private var selectedCommCode: String? = null
 
@@ -42,8 +49,11 @@ class FollowupsFragment : Fragment() {
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        fupAdapter = FollowupAdapter { item -> completeFollowup(item) }
-        commAdapter = SimpleRowAdapter()
+        actionAdapter = ActionAdapter { item -> completeAction(item) }
+        fupAdapter = FollowupAdapter { item -> showUpdateFollowupDialog(item) }
+        commAdapter = CommitmentAdapter { item -> showUpdateCommitmentDialog(item) }
+        binding.rvActions.layoutManager = LinearLayoutManager(requireContext())
+        binding.rvActions.adapter = actionAdapter
         binding.rvFollowups.layoutManager = LinearLayoutManager(requireContext())
         binding.rvFollowups.adapter = fupAdapter
         binding.rvCommitments.layoutManager = LinearLayoutManager(requireContext())
@@ -98,31 +108,138 @@ class FollowupsFragment : Fragment() {
             b.actvCommChemist.setText("${match.customerName} (${match.code})", false)
         }
 
+        val acts = pack?.assignedActions ?: emptyList()
+        b.tvNoActions.visibility = if (acts.isEmpty()) View.VISIBLE else View.GONE
+        actionAdapter.submitList(acts)
+
         val fups = pack?.openFollowups ?: emptyList()
         b.tvNoFollowups.visibility = if (fups.isEmpty()) View.VISIBLE else View.GONE
         fupAdapter.submitList(fups)
 
-        val commRows = (pack?.openCommitments ?: emptyList()).map {
-            SimpleRowItem(
-                id = it.commitmentId.toString(),
-                title = "${it.accountName} (${it.accountCode})",
-                subtitle = "Promised ${it.promisedDate} • ${MobileDbHelper.formatInr(it.promisedAmount)}"
-            )
-        }
-        commAdapter.submitList(commRows)
+        commAdapter.submitList(pack?.openCommitments ?: emptyList())
     }
 
-    private fun completeFollowup(item: FollowupItem) {
+    private fun completeAction(item: AssignedActionItem) {
         val repo = (activity as? MainActivity)?.repo ?: return
         val payload = JSONObject()
-            .put("followup_id", item.followupId)
+            .put("action_id", item.actionId)
             .put("status", "Completed")
+            .put("outcome", "Completed in Aaradhya Field Android App")
             .put("notes", "Completed in Aaradhya Field Android App")
-        repo.queueOperation("followup_update", payload)
+        repo.queueOperation("action_update", payload)
         _binding?.root?.let {
-            Snackbar.make(it, "Follow-up #${item.followupId} queued as Completed.", Snackbar.LENGTH_SHORT).show()
+            Snackbar.make(it, "Action #${item.actionId} queued as Completed.", Snackbar.LENGTH_SHORT).show()
         }
         if ((activity as? MainActivity)?.isDeviceOnline() == true) repo.syncNow()
+    }
+
+    private fun showUpdateFollowupDialog(item: FollowupItem) {
+        val repo = (activity as? MainActivity)?.repo ?: return
+        val density = resources.displayMetrics.density
+        val pad = (18 * density).toInt()
+        val container = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, (10 * density).toInt(), pad, (4 * density).toInt())
+        }
+        val statusOpts = listOf("Completed", "In Progress", "Pending", "Cancelled")
+        val spinner = Spinner(requireContext()).apply {
+            adapter = ArrayAdapter(requireContext(), android.R.layout.simple_spinner_dropdown_item, statusOpts)
+            val idx = statusOpts.indexOf(item.status)
+            if (idx >= 0) setSelection(idx)
+        }
+        val dateEt = EditText(requireContext()).apply {
+            hint = "Follow-up Date (YYYY-MM-DD)"
+            setText(item.followupDate)
+            isFocusable = false
+            isClickable = true
+            setOnClickListener {
+                val cal = Calendar.getInstance()
+                DatePickerDialog(
+                    requireContext(),
+                    { _, y, m, d -> setText(String.format("%04d-%02d-%02d", y, m + 1, d)) },
+                    cal.get(Calendar.YEAR),
+                    cal.get(Calendar.MONTH),
+                    cal.get(Calendar.DAY_OF_MONTH)
+                ).show()
+            }
+        }
+        val notesEt = EditText(requireContext()).apply {
+            hint = "Remark / outcome"
+            setText(item.notes)
+        }
+        container.addView(spinner)
+        container.addView(dateEt)
+        container.addView(notesEt)
+
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle("Follow-up: ${item.customerName}")
+            .setView(container)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save Update") { _, _ ->
+                val newSt = spinner.selectedItem?.toString() ?: "Completed"
+                val newDt = dateEt.text?.toString()?.trim()?.ifBlank { item.followupDate } ?: item.followupDate
+                val newNotes = notesEt.text?.toString()?.trim() ?: ""
+                val payload = JSONObject()
+                    .put("followup_id", item.followupId)
+                    .put("status", newSt)
+                    .put("followup_date", newDt)
+                    .put("notes", newNotes)
+                repo.queueOperation("followup_update", payload)
+                _binding?.root?.let {
+                    Snackbar.make(it, "Follow-up #${item.followupId} queued ($newSt).", Snackbar.LENGTH_SHORT).show()
+                }
+                if ((activity as? MainActivity)?.isDeviceOnline() == true) repo.syncNow()
+            }
+            .show()
+    }
+
+    private fun showUpdateCommitmentDialog(item: CommitmentItem) {
+        val repo = (activity as? MainActivity)?.repo ?: return
+        val statusOpts = (repo.cachedPack?.commitmentStatusOptions ?: listOf("Fulfilled", "Rescheduled", "Broken", "Cancelled", "Open"))
+            .filter { it != "Open" } + listOf("Open")
+        val density = resources.displayMetrics.density
+        val pad = (18 * density).toInt()
+        val container = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, (10 * density).toInt(), pad, (4 * density).toInt())
+        }
+        val spinner = Spinner(requireContext()).apply {
+            adapter = ArrayAdapter(requireContext(), android.R.layout.simple_spinner_dropdown_item, statusOpts)
+        }
+        val amtEt = EditText(requireContext()).apply {
+            hint = "Actual Received INR"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(item.promisedAmount.toString())
+        }
+        val notesEt = EditText(requireContext()).apply {
+            hint = "Collection remark / UTR"
+            setText(item.notes)
+        }
+        container.addView(spinner)
+        container.addView(amtEt)
+        container.addView(notesEt)
+
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle("Commitment: ${item.accountName}")
+            .setView(container)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Update") { _, _ ->
+                val newSt = spinner.selectedItem?.toString() ?: "Fulfilled"
+                val recAmt = amtEt.text?.toString()?.toDoubleOrNull() ?: 0.0
+                val notes = notesEt.text?.toString()?.trim() ?: ""
+                val payload = JSONObject()
+                    .put("commitment_id", item.commitmentId)
+                    .put("status", newSt)
+                    .put("actual_received_amount", recAmt)
+                    .put("actual_received_date", LocalDate.now().toString())
+                    .put("notes", notes)
+                repo.queueOperation("commitment_update", payload)
+                _binding?.root?.let {
+                    Snackbar.make(it, "Commitment #${item.commitmentId} queued as $newSt.", Snackbar.LENGTH_SHORT).show()
+                }
+                if ((activity as? MainActivity)?.isDeviceOnline() == true) repo.syncNow()
+            }
+            .show()
     }
 
     private fun saveCommitment() {
@@ -155,6 +272,30 @@ class FollowupsFragment : Fragment() {
         if ((activity as? MainActivity)?.isDeviceOnline() == true) repo.syncNow()
     }
 
+    private class ActionAdapter(private val onComplete: (AssignedActionItem) -> Unit) :
+        ListAdapter<AssignedActionItem, ActionAdapter.VH>(DIFF) {
+
+        class VH(val b: ItemFollowupBinding) : RecyclerView.ViewHolder(b.root)
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH =
+            VH(ItemFollowupBinding.inflate(LayoutInflater.from(parent.context), parent, false))
+
+        override fun onBindViewHolder(holder: VH, position: Int) {
+            val a = getItem(position)
+            holder.b.tvFupChemist.text = "${a.customerName} (${a.customerCode})"
+            holder.b.tvFupPrio.text = "${a.priority} • ${a.status}"
+            holder.b.tvFupMeta.text = "${a.actionCategory} • Due ${a.dueDate.ifBlank { "-" }}\n${a.suggestedAction}"
+            holder.b.btnFupComplete.setOnClickListener { onComplete(a) }
+        }
+
+        companion object {
+            private val DIFF = object : DiffUtil.ItemCallback<AssignedActionItem>() {
+                override fun areItemsTheSame(a: AssignedActionItem, b: AssignedActionItem) = a.actionId == b.actionId
+                override fun areContentsTheSame(a: AssignedActionItem, b: AssignedActionItem) = a == b
+            }
+        }
+    }
+
     private class FollowupAdapter(private val onComplete: (FollowupItem) -> Unit) :
         ListAdapter<FollowupItem, FollowupAdapter.VH>(DIFF) {
 
@@ -166,8 +307,9 @@ class FollowupsFragment : Fragment() {
         override fun onBindViewHolder(holder: VH, position: Int) {
             val f = getItem(position)
             holder.b.tvFupChemist.text = f.customerName
-            holder.b.tvFupPrio.text = f.priority
+            holder.b.tvFupPrio.text = "${f.priority} • ${f.status}"
             holder.b.tvFupMeta.text = "Due ${f.followupDate} • ${f.assignedTo}\n${f.notes.ifBlank { "No remarks" }}"
+            holder.b.btnFupComplete.text = "Update / Close"
             holder.b.btnFupComplete.setOnClickListener { onComplete(f) }
         }
 
@@ -175,6 +317,33 @@ class FollowupsFragment : Fragment() {
             private val DIFF = object : DiffUtil.ItemCallback<FollowupItem>() {
                 override fun areItemsTheSame(a: FollowupItem, b: FollowupItem) = a.followupId == b.followupId
                 override fun areContentsTheSame(a: FollowupItem, b: FollowupItem) = a == b
+            }
+        }
+    }
+
+    private class CommitmentAdapter(private val onUpdate: (CommitmentItem) -> Unit) :
+        ListAdapter<CommitmentItem, CommitmentAdapter.VH>(DIFF) {
+
+        class VH(val b: ItemFollowupBinding) : RecyclerView.ViewHolder(b.root)
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH =
+            VH(ItemFollowupBinding.inflate(LayoutInflater.from(parent.context), parent, false))
+
+        override fun onBindViewHolder(holder: VH, position: Int) {
+            val c = getItem(position)
+            holder.b.tvFupChemist.text = "${c.accountName} (${c.accountCode})"
+            holder.b.tvFupPrio.text = c.status
+            holder.b.tvFupMeta.text =
+                "Promised ${c.promisedDate} • ${MobileDbHelper.formatInr(c.promisedAmount)}" +
+                if (c.notes.isNotBlank()) "\n${c.notes}" else ""
+            holder.b.btnFupComplete.text = "Update Status"
+            holder.b.btnFupComplete.setOnClickListener { onUpdate(c) }
+        }
+
+        companion object {
+            private val DIFF = object : DiffUtil.ItemCallback<CommitmentItem>() {
+                override fun areItemsTheSame(a: CommitmentItem, b: CommitmentItem) = a.commitmentId == b.commitmentId
+                override fun areContentsTheSame(a: CommitmentItem, b: CommitmentItem) = a == b
             }
         }
     }

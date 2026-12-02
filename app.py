@@ -23,6 +23,7 @@ from app_modules.inventory_view import (
     render_expiry_control_tab,
     render_inventory_intelligence_tab,
 )
+from app_modules.messaging_view import render_messaging_campaigns_section
 from app_modules.mobile_field_view import render_mobile_field_section
 from app_modules.navigation import resolve_user_and_navigation
 from app_modules.product_intelligence import (
@@ -41,7 +42,7 @@ from app_modules.visit_territory_view import (
 )
 from core.audit_engine import configure_file_logger
 from core.auth import has_permission
-from core.config import load_config
+from core.config import APP_VERSION, load_config
 from core.data_import import analyze_zip
 from core.database import get_app_paths, load_customers, load_monthly, load_snapshots, save_snapshot
 from core.marg_parser import METHOD_VERSION
@@ -63,7 +64,7 @@ CON = get_db_connection(str(DB_PATH), str(DATA_DIR), str(ARCHIVE_DIR), str(BACKU
 
 st.title("Aaradhya Retail Chemist Intelligence")
 st.caption(
-    "Standalone Marg ERP9 export intelligence + field visit management · Snapshot-preserving · SQLite-backed · App v2.1.0 · Scoring methodology "
+    f"Standalone Marg ERP9 export intelligence + field visit management · Snapshot-preserving · SQLite-backed · App v{APP_VERSION} · Scoring methodology "
     + METHOD_VERSION
 )
 
@@ -215,6 +216,9 @@ elif selected_section == "Sales Team & Territory":
 
 elif selected_section == "Action Centre":
     render_action_centre_tab(CON, key, cust, CFG, current_user=current_user)
+
+elif selected_section == "Messaging & Campaigns":
+    render_messaging_campaigns_section(CON, key, cust, CFG, current_user=current_user)
 
 elif selected_section == "Mobile Field App":
     render_mobile_field_section(CON, key, current_user, CFG)

@@ -307,9 +307,61 @@ def load_action_history(con: sqlite3.Connection, action_id: int | None = None) -
             con,
             params=(int(action_id),),
         )
-    return pd.read_sql_query(
-        "SELECT * FROM action_history ORDER BY history_id DESC LIMIT 200", con
+    return pd.read_sql_query("SELECT * FROM action_history ORDER BY history_id DESC LIMIT 200", con)
+
+
+def record_action_if_missing(
+    con: sqlite3.Connection,
+    *,
+    dedup_key: str,
+    snapshot_key: str,
+    customer_code: str,
+    customer_name: str,
+    action_category: str,
+    reason: str,
+    priority: str = "High",
+    suggested_action: str,
+    assigned_to: str = "",
+    due_date: str,
+    notes: str = "",
+    actor: str = "system",
+) -> int | None:
+    """Persist an idempotent action task via canonical schema rules; returns action_id if created."""
+    if con.execute("SELECT 1 FROM actions WHERE dedup_key=?", (dedup_key,)).fetchone():
+        return None
+    now = datetime.now().isoformat(timespec="seconds")
+    assignee = assigned_to.strip()
+    status = "Assigned" if assignee else "Open"
+    cur = con.execute(
+        """INSERT INTO actions
+           (dedup_key, snapshot_key, customer_code, customer_name, action_category,
+            reason, priority, suggested_action, assigned_to, created_at, due_date,
+            status, completed_at, outcome, dismiss_reason, notes, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', '', ?, ?)""",
+        (
+            dedup_key,
+            snapshot_key,
+            customer_code.strip(),
+            customer_name.strip(),
+            action_category.strip(),
+            reason.strip(),
+            priority.strip() or "High",
+            suggested_action.strip(),
+            assignee,
+            now,
+            due_date,
+            status,
+            notes.strip(),
+            now,
+        ),
     )
+    aid = int(cur.lastrowid)
+    con.execute(
+        """INSERT INTO action_history(action_id, changed_at, changed_by, old_status, new_status, assigned_to, note)
+           VALUES (?, ?, ?, NULL, ?, ?, ?)""",
+        (aid, now, actor, status, assignee, reason.strip()[:250]),
+    )
+    return aid
 
 
 def update_action(

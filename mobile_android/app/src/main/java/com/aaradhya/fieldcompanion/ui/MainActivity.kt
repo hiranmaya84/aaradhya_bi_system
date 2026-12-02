@@ -3,11 +3,15 @@ package com.aaradhya.fieldcompanion.ui
 import android.os.Bundle
 import android.view.View
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.Fragment
 import com.aaradhya.fieldcompanion.R
 import com.aaradhya.fieldcompanion.databinding.ActivityMainBinding
 import com.aaradhya.fieldcompanion.sync.NetworkMonitor
 import com.aaradhya.fieldcompanion.sync.SyncRepository
+import com.google.android.material.snackbar.Snackbar
 
 class MainActivity : AppCompatActivity() {
     lateinit var repo: SyncRepository
@@ -21,17 +25,41 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         repo = SyncRepository(applicationContext)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        // Apply Android 14/15 system bar & display cutout insets so header/bottom nav never overlap or clip
+        ViewCompat.setOnApplyWindowInsetsListener(binding.appBar) { v, insets ->
+            val topBars = insets.getInsets(
+                WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            v.setPadding(topBars.left, topBars.top, topBars.right, 0)
+            insets
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(binding.bottomNav) { v, insets ->
+            val navBars = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
+            v.setPadding(navBars.left, 0, navBars.right, navBars.bottom)
+            insets
+        }
+
         binding.etServerUrl.setText(repo.prefs.serverUrl)
+        binding.btnFindServer.setOnClickListener { findServerOnWifi() }
         binding.btnLogin.setOnClickListener { attemptLogin() }
         binding.chipOutboxCount.setOnClickListener {
             binding.bottomNav.selectedItemId = R.id.nav_sync
         }
         binding.btnExitImpersonation.setOnClickListener {
-            repo.stopImpersonation { _, _ -> updateChrome() }
+            binding.btnExitImpersonation.isEnabled = false
+            binding.btnExitImpersonation.text = "Exiting..."
+            repo.stopImpersonation { ok, err ->
+                binding.btnExitImpersonation.isEnabled = true
+                binding.btnExitImpersonation.text = "Exit"
+                updateChrome()
+                val msg = if (ok) "Returned to Administrator session." else (err ?: "Could not exit impersonation.")
+                Snackbar.make(binding.root, msg, Snackbar.LENGTH_SHORT).show()
+            }
         }
 
         binding.bottomNav.setOnItemSelectedListener { item ->
@@ -66,6 +94,13 @@ class MainActivity : AppCompatActivity() {
         if (savedInstanceState == null && repo.isSignedIn()) {
             binding.bottomNav.selectedItemId = R.id.nav_chemists
             if (online) repo.syncNow()
+        } else if (savedInstanceState == null && online && !repo.isSignedIn()) {
+            // Silently resolve live BI Server LAN IP when opening login screen
+            repo.autoDiscoverServer(binding.etServerUrl.text?.toString() ?: "") { found ->
+                if (!found.isNullOrBlank()) {
+                    binding.etServerUrl.setText(found)
+                }
+            }
         }
         updateChrome()
     }
@@ -89,6 +124,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun findServerOnWifi() {
+        val cur = binding.etServerUrl.text?.toString()?.trim() ?: ""
+        binding.btnFindServer.isEnabled = false
+        binding.btnFindServer.text = "Searching Wi-Fi..."
+        binding.tvLoginError.visibility = View.GONE
+        repo.autoDiscoverServer(cur) { found ->
+            binding.btnFindServer.isEnabled = true
+            binding.btnFindServer.text = "Auto-Find BI Server on Wi-Fi"
+            if (!found.isNullOrBlank()) {
+                binding.etServerUrl.setText(found)
+                Snackbar.make(binding.root, "Connected to BI Server at $found", Snackbar.LENGTH_SHORT).show()
+            } else {
+                binding.tvLoginError.text = "No BI Server found on Wi-Fi. Ensure PC and phone share Wi-Fi and port 8501 is open."
+                binding.tvLoginError.visibility = View.VISIBLE
+            }
+        }
+    }
+
     private fun attemptLogin() {
         val url = binding.etServerUrl.text?.toString()?.trim() ?: ""
         val user = binding.etUsername.text?.toString()?.trim() ?: ""
@@ -105,6 +158,7 @@ class MainActivity : AppCompatActivity() {
         repo.login(url, user, pass) { ok, err ->
             binding.loginProgress.visibility = View.GONE
             binding.btnLogin.isEnabled = true
+            binding.etServerUrl.setText(repo.prefs.serverUrl)
             if (ok) {
                 binding.etPassword.setText("")
                 binding.bottomNav.selectedItemId = R.id.nav_chemists

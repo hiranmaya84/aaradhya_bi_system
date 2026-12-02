@@ -166,6 +166,24 @@ REPORT_HELP_GUIDE: list[dict[str, object]] = [
         ],
     },
     {
+        "name": "Saturday evening management status report",
+        "frequency": "Weekly",
+        "formats": "Excel (.xlsx), PDF (.pdf), WhatsApp / SMTP Digest",
+        "audience": "Management, Administrator",
+        "purpose": "Weekly Saturday evening executive status rollup combining Business Health, Credit Health, and Product Expiry Status.",
+        "sheets_and_tables": [
+            "Business Health — Top Growth & Declining Accounts",
+            "Credit Health — High-Risk Reconciled Receivables",
+            "Product Expiry Status (Expired & 0-90d Batches)",
+        ],
+        "key_rules": "Scheduled automatically every Saturday evening via the server scheduler using reconciled ledger receivables and positive-stock batch expiry buckets.",
+        "how_to_use": [
+            "Configure Saturday evening schedule, management WhatsApp numbers, and optional SMTP emails inside Reports & Alerts.",
+            "Click Generate & Share Saturday Management Report Now for on-demand digest preview or PDF download.",
+            "Review active Management alerts each Monday morning for overdue 90+d credit exposure and 0-90d expiry stock.",
+        ],
+    },
+    {
         "name": "Monthly management review",
         "frequency": "Monthly",
         "formats": "Excel (.xlsx), PDF (.pdf), Preview",

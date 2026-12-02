@@ -38,8 +38,12 @@
 
                 <TextView
                     android:id="@+id/tv_kpi_chem_count"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:autoSizeMaxTextSize="17sp"
+                    android:autoSizeMinTextSize="11sp"
+                    android:autoSizeTextType="uniform"
+                    android:maxLines="1"
                     android:text="--"
                     android:textColor="@color/text_primary"
                     android:textSize="17sp"
@@ -65,8 +69,12 @@
 
                 <TextView
                     android:id="@+id/tv_kpi_chem_due"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:autoSizeMaxTextSize="15.5sp"
+                    android:autoSizeMinTextSize="10.5sp"
+                    android:autoSizeTextType="uniform"
+                    android:maxLines="1"
                     android:text="--"
                     android:textColor="@color/status_bad"
                     android:textSize="15.5sp"
@@ -92,8 +100,12 @@
 
                 <TextView
                     android:id="@+id/tv_kpi_chem_quiet"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:autoSizeMaxTextSize="17sp"
+                    android:autoSizeMinTextSize="11sp"
+                    android:autoSizeTextType="uniform"
+                    android:maxLines="1"
                     android:text="--"
                     android:textColor="@color/status_warn"
                     android:textSize="17sp"
@@ -140,6 +152,20 @@
                     android:text="All" />
 
                 <com.google.android.material.chip.Chip
+                    android:id="@+id/chip_beat_due"
+                    style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Due Beats" />
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chip_pending_status"
+                    style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Pending Status" />
+
+                <com.google.android.material.chip.Chip
                     android:id="@+id/chip_dues"
                     style="@style/Widget.Material3.Chip.Filter"
                     android:layout_width="wrap_content"
@@ -152,6 +178,50 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="Over 60d Quiet" />
+            </com.google.android.material.chip.ChipGroup>
+        </HorizontalScrollView>
+
+        <HorizontalScrollView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:scrollbars="none">
+
+            <com.google.android.material.chip.ChipGroup
+                android:id="@+id/chips_chemist_sort"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                app:selectionRequired="true"
+                app:singleSelection="true">
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/sort_priority"
+                    style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:checked="true"
+                    android:text="Sort: Pending First" />
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/sort_overdue"
+                    style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Sort: High Overdue" />
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/sort_dormant"
+                    style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Sort: Dormant" />
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/sort_area"
+                    style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Sort: Area / Beat" />
             </com.google.android.material.chip.ChipGroup>
         </HorizontalScrollView>
     </LinearLayout>

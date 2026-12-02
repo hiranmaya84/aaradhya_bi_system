@@ -8,6 +8,10 @@ from typing import Any
 
 import yaml
 
+APP_VERSION = "2.5.0"
+APK_FILENAME = f"AaradhyaFieldCompanion-v{APP_VERSION}.apk"
+RELEASE_ROOT_NAME = f"aaradhya_bi_system_v{APP_VERSION}"
+
 DEFAULT_CONFIG: dict[str, Any] = {
     "thresholds": {
         "attention_days": 30,

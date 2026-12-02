@@ -10,17 +10,22 @@ import plotly.express as px
 import streamlit as st
 
 from app_modules.common import csv_download
-from core.auth import has_permission
+from core.auth import has_permission, list_users
 from core.database import (
+    PARTY_ASSIGNMENT_STATUSES,
+    compute_recurring_visit_dates,
     ensure_invoice_detail,
     insert_field_visit,
     load_customer_assignments,
     load_field_visits,
     load_invoices,
     load_visit_followups,
+    load_visit_tickets,
     save_customer_assignment,
+    update_customer_assignment_status,
     update_field_visit,
     update_visit_followup,
+    update_visit_ticket_outcome,
 )
 from core.formatting import format_inr
 from core.financial_reconciliation import (
@@ -74,38 +79,267 @@ def render_field_visits_tab(
 
     if not can_manage:
         st.info(f"Role **{current_user.get('role')}** has read-only access to field visits and assignments.")
-    else:
+    elif str(current_user.get("role", "")) != "Sales Representative":
         with st.expander("Assign customers to sales representatives & territories"):
+            try:
+                udf = list_users(con)
+                reps_u = udf[(udf["is_active"] == 1) & (udf["role"] == "Sales Representative")]
+                if not reps_u.empty:
+                    rep_labels = [f"{r['display_name']} (`{r['username']}`)" for _, r in reps_u.iterrows()]
+                    st.caption("Active Sales Representatives: " + ", ".join(rep_labels))
+            except Exception:
+                pass
+            acust = st.selectbox(
+                "Customer",
+                cust.sort_values("customer_name").code.tolist(),
+                format_func=lambda x: f"{x} · {cust.loc[cust.code.eq(x), 'customer_name'].iloc[0]}",
+                key="asgn_cust_code",
+            )
+            cur_a = asgn_map.get(acust, {})
             with st.form("customer_assignment_form"):
                 a1, a2, a3 = st.columns(3)
-                acust = a1.selectbox(
-                    "Customer",
-                    cust.sort_values("customer_name").code.tolist(),
-                    format_func=lambda x: f"{x} · {cust.loc[cust.code.eq(x), 'customer_name'].iloc[0]}",
-                    key="asgn_cust_code",
-                )
-                cur_a = asgn_map.get(acust, {})
-                arep = a2.text_input(
+                arep = a1.text_input(
                     "Assigned sales representative",
                     value=str(cur_a.get("assigned_rep", "") or ""),
                 )
-                aterr = a3.text_input(
+                aterr = a2.text_input(
                     "Territory / route",
                     value=str(cur_a.get("territory", "") or loc_map.get(acust, "")),
                 )
-                if st.form_submit_button("Save customer assignment"):
+                awa = a3.text_input(
+                    "WhatsApp / mobile number",
+                    value=str(cur_a.get("whatsapp_number", "") or ""),
+                    placeholder="e.g. 9876543210",
+                )
+
+                s1, s2, s3 = st.columns(3)
+                cur_first = pd.to_datetime(cur_a.get("first_visit_date"), errors="coerce")
+                default_first = cur_first.date() if pd.notna(cur_first) else date.today()
+                afirst = s1.date_input(
+                    "1st visit date (recurring beat start)",
+                    value=default_first,
+                )
+                cur_gap = int(cur_a.get("visit_gap_days") or 0)
+                agap = s2.number_input(
+                    "Gap in days for next visit (0 = no auto-beat)",
+                    min_value=0,
+                    max_value=180,
+                    value=cur_gap if cur_gap > 0 else 7,
+                    step=1,
+                )
+                apreview = compute_recurring_visit_dates(afirst.isoformat(), int(agap), count=5)
+                s3.text_input(
+                    "Auto-calculated upcoming beat dates",
+                    value=", ".join(apreview) if apreview else "Manual schedule (gap = 0)",
+                    disabled=True,
+                )
+
+                a4, a5 = st.columns([1, 2])
+                cur_ast = str(cur_a.get("assignment_status") or "Pending")
+                astatus = a4.selectbox(
+                    "Initial status",
+                    list(PARTY_ASSIGNMENT_STATUSES),
+                    index=list(PARTY_ASSIGNMENT_STATUSES).index(cur_ast)
+                    if cur_ast in PARTY_ASSIGNMENT_STATUSES
+                    else 0,
+                )
+                anotes = a5.text_input(
+                    "Assignment note / instruction (optional)",
+                    value=str(cur_a.get("assignment_notes") or ""),
+                )
+                if st.form_submit_button("Save customer assignment & auto-schedule"):
                     try:
-                        save_customer_assignment(
+                        cust_name = str(cust.loc[cust.code.eq(acust), "customer_name"].iloc[0])
+                        created_dates = save_customer_assignment(
                             con,
                             customer_code=acust,
                             assigned_rep=arep,
                             territory=aterr,
+                            assignment_status=astatus,
+                            assignment_notes=anotes,
+                            first_visit_date=afirst.isoformat() if int(agap) > 0 else None,
+                            visit_gap_days=int(agap),
+                            whatsapp_number=awa,
+                            customer_name=cust_name,
+                            snapshot_key=key,
                             acting_user_id=user_id,
                         )
-                        st.session_state["visit_saved_msg"] = f"Saved territory/rep assignment for {acust}."
+                        extra = f" Auto-scheduled {len(created_dates)} beat visit(s): {', '.join(created_dates[:3])}." if created_dates else ""
+                        st.session_state["visit_saved_msg"] = f"Saved territory/rep assignment for {acust}.{extra}"
                         st.rerun()
                     except Exception as exc:
                         st.error(str(exc))
+
+    # Executive Assigned Parties & Status Update (shown before visit check so assignments are always actionable)
+    if not assignments.empty:
+        assigned_only = assignments[
+            assignments["assigned_rep"].fillna("").astype(str).str.strip() != ""
+        ].copy()
+        if str(current_user.get("role", "")) == "Sales Representative":
+            identities = {
+                str(current_user.get("username", "")).strip().lower(),
+                str(current_user.get("display_name", "")).strip().lower(),
+            } - {""}
+            assigned_only = assigned_only[
+                assigned_only["assigned_rep"].fillna("").astype(str).str.strip().str.lower().isin(identities)
+            ].copy()
+
+        name_map = cust.set_index("code")["customer_name"].to_dict()
+        if not assigned_only.empty:
+            assigned_only["customer_name"] = assigned_only["customer_code"].map(name_map).fillna(
+                assigned_only["customer_code"]
+            )
+            if "assignment_status" not in assigned_only.columns:
+                assigned_only["assignment_status"] = "Pending"
+            if "assignment_notes" not in assigned_only.columns:
+                assigned_only["assignment_notes"] = ""
+            st.markdown("**Assigned parties & executive status**")
+            show_a_cols = [
+                c
+                for c in [
+                    "customer_code",
+                    "customer_name",
+                    "assigned_rep",
+                    "territory",
+                    "first_visit_date",
+                    "visit_gap_days",
+                    "next_visit_date",
+                    "whatsapp_number",
+                    "assignment_status",
+                    "assignment_notes",
+                    "status_updated_at",
+                    "status_updated_by",
+                ]
+                if c in assigned_only.columns
+            ]
+            st.dataframe(assigned_only[show_a_cols], width="stretch", hide_index=True)
+
+            if can_manage:
+                amap_rows = assigned_only.set_index("customer_code").to_dict("index")
+                with st.form("exec_party_status_form"):
+                    ps1, ps2 = st.columns([2, 1])
+                    sel_pcode = ps1.selectbox(
+                        "Select assigned party to update status",
+                        assigned_only["customer_code"].tolist(),
+                        format_func=lambda c: (
+                            f"{amap_rows[c]['customer_name']} ({c}) · [{amap_rows[c].get('assignment_status') or 'Pending'}]"
+                        ),
+                        key="vt_party_status_code",
+                    )
+                    cur_ps = str(amap_rows[sel_pcode].get("assignment_status") or "Pending")
+                    new_ps = ps2.selectbox(
+                        "Status",
+                        list(PARTY_ASSIGNMENT_STATUSES),
+                        index=list(PARTY_ASSIGNMENT_STATUSES).index(cur_ps)
+                        if cur_ps in PARTY_ASSIGNMENT_STATUSES
+                        else 0,
+                        key="vt_party_status_val",
+                    )
+                    ps_notes = st.text_input(
+                        "Executive remark / outcome",
+                        value=str(amap_rows[sel_pcode].get("assignment_notes") or ""),
+                        key="vt_party_status_notes",
+                    )
+                    if st.form_submit_button("Update party status", type="primary"):
+                        try:
+                            update_customer_assignment_status(
+                                con,
+                                customer_code=sel_pcode,
+                                status=new_ps,
+                                notes=ps_notes,
+                                acting_user_id=user_id,
+                                actor=str(current_user.get("username") or ""),
+                            )
+                            st.session_state["visit_saved_msg"] = (
+                                f"Updated {amap_rows[sel_pcode]['customer_name']} ({sel_pcode}) status to {new_ps}."
+                            )
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(str(exc))
+        elif str(current_user.get("role", "")) == "Sales Representative":
+            st.info("No parties are currently assigned to your executive account.")
+
+    # Recurring Visit Tickets Queue (assigned store visits + auto-generated next beat ticket)
+    rep_ident_set = None
+    if str(current_user.get("role", "")) == "Sales Representative":
+        rep_ident_set = {
+            str(current_user.get("username", "")).strip(),
+            str(current_user.get("display_name", "")).strip(),
+        } - {""}
+    tickets_df = load_visit_tickets(con, associate_filter=rep_ident_set)
+    if not tickets_df.empty:
+        st.markdown("**Store Visit Tickets (Auto-Recurring Beat Queue)**")
+        t_cols = [
+            c
+            for c in [
+                "ticket_id",
+                "customer_code",
+                "customer_name",
+                "associate_name",
+                "scheduled_date",
+                "gap_days",
+                "status",
+                "visit_outcome",
+                "order_value",
+                "next_ticket_id",
+                "notes",
+                "updated_at",
+            ]
+            if c in tickets_df.columns
+        ]
+        st.dataframe(tickets_df[t_cols], width="stretch", hide_index=True)
+
+        open_tickets = tickets_df[tickets_df["status"].isin(["Open", "In Progress", "Rescheduled"])]
+        if can_manage and not open_tickets.empty:
+            tmap = open_tickets.set_index("ticket_id").to_dict("index")
+            with st.form("visit_ticket_outcome_form"):
+                st.markdown("**Update Visit Ticket Outcome (Auto-creates next ticket by Gap days)**")
+                tk1, tk2, tk3 = st.columns(3)
+                sel_tid = tk1.selectbox(
+                    "Select open visit ticket",
+                    open_tickets["ticket_id"].tolist(),
+                    format_func=lambda tid: (
+                        f"Ticket #{tid} · {tmap[tid]['customer_name']} · Due {tmap[tid]['scheduled_date']} (Gap {tmap[tid]['gap_days']}d)"
+                    ),
+                    key="vt_ticket_id",
+                )
+                tk_st = tk2.selectbox(
+                    "Ticket status",
+                    ["Completed", "Missed", "Rescheduled", "In Progress"],
+                    key="vt_ticket_status",
+                )
+                tk_out = tk3.selectbox(
+                    "Visit outcome",
+                    [o for o in STANDARD_VISIT_OUTCOMES if o != "Pending"] + ["Pending"],
+                    key="vt_ticket_outcome",
+                )
+                tk4, tk5 = st.columns([1, 2])
+                tk_val = tk4.number_input("Order value (₹)", min_value=0.0, value=0.0, step=500.0, key="vt_ticket_val")
+                tk_notes = tk5.text_input("Visit outcome remarks", value="", key="vt_ticket_notes")
+                if st.form_submit_button("Update Ticket & Spawn Next Beat", type="primary"):
+                    try:
+                        res_t = update_visit_ticket_outcome(
+                            con,
+                            ticket_id=int(sel_tid),
+                            status=tk_st,
+                            visit_outcome=tk_out,
+                            order_value=float(tk_val),
+                            notes=tk_notes,
+                            snapshot_key=key,
+                            acting_user_id=user_id,
+                            actor=str(current_user.get("username") or ""),
+                        )
+                        nxt_msg = (
+                            f" Next Ticket #{res_t['next_ticket_id']} auto-created for {res_t['next_ticket_date']}."
+                            if res_t.get("next_ticket_id")
+                            else ""
+                        )
+                        st.session_state["visit_saved_msg"] = f"Ticket #{sel_tid} updated ({tk_st} · {tk_out}).{nxt_msg}"
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc))
+
+    if can_manage:
 
         with st.form("field_visit_form", clear_on_submit=True):
             st.markdown("**Schedule a visit or record a completed visit**")
@@ -306,6 +540,7 @@ def render_field_visits_tab(
             "territory",
             "priority",
             "purpose",
+            "schedule_source",
             "status",
             "outcome",
             "order_value",
@@ -358,6 +593,12 @@ def render_field_visits_tab(
                     value=float(cur_v.get("order_value") or 0.0),
                     step=500.0,
                 )
+                cur_nf = pd.to_datetime(cur_v.get("next_followup"), errors="coerce")
+                uv_fup = st.date_input(
+                    "Next follow-up date (optional)",
+                    value=cur_nf.date() if pd.notna(cur_nf) else None,
+                    key="uv_next_followup",
+                )
                 uv_notes = st.text_area("Notes", value=str(cur_v.get("notes", "") or ""))
                 if st.form_submit_button("Update visit"):
                     if uv_status == "Completed" and uv_outcome == "Pending":
@@ -371,6 +612,7 @@ def render_field_visits_tab(
                                 outcome=uv_outcome,
                                 order_value=float(uv_val),
                                 notes=uv_notes,
+                                next_followup=uv_fup.isoformat() if uv_fup else None,
                                 acting_user_id=user_id,
                             )
                             st.session_state["visit_saved_msg"] = f"Visit #{sel_vid} updated."

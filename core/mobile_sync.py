@@ -13,6 +13,7 @@ from typing import Any
 
 import pandas as pd
 
+from core.action_engine import load_actions, update_action
 from core.auth import (
     authenticate_user,
     get_user_by_id,
@@ -23,6 +24,7 @@ from core.auth import (
 )
 from core.data_quality import load_unit_conversions
 from core.database import (
+    PARTY_ASSIGNMENT_STATUSES,
     get_app_paths,
     insert_field_visit,
     load_customer_assignments,
@@ -32,16 +34,26 @@ from core.database import (
     load_snapshot_zip_bytes,
     load_snapshots,
     load_visit_followups,
+    load_visit_tickets,
     log_audit_event,
+    update_customer_assignment_status,
+    update_field_visit,
     update_visit_followup,
+    update_visit_ticket_outcome,
+)
+from core.messaging_engine import (
+    load_message_templates,
+    record_message_dispatch,
 )
 from core.financial_reconciliation import (
+    COMMITMENT_STATUSES,
     create_collection_commitment,
     load_collection_commitments,
     load_financial_allocations,
     load_financial_customer_metrics,
     load_financial_open_items,
     load_financial_reconciliation_runs,
+    update_collection_commitment,
 )
 from core.inventory_intelligence import (
     analyze_marg_inventory_zip,
@@ -321,13 +333,18 @@ def build_mobile_bootstrap_payload(
             "synced_at": datetime.now().isoformat(timespec="seconds"),
             "snapshot": None,
             "user": user,
+            "impersonatable_users": [],
             "customers": [],
             "open_followups": [],
+            "assigned_actions": [],
             "recent_visits": [],
             "open_commitments": [],
             "rep_scorecard": [],
             "priority_expiry_batches": [],
             "party_ledgers": [],
+            "party_status_options": list(PARTY_ASSIGNMENT_STATUSES),
+            "commitment_status_options": list(COMMITMENT_STATUSES),
+            "followup_status_options": ["Pending", "In Progress", "Completed", "Cancelled"],
         }
 
     if snapshot_key and snapshot_key in set(snaps["snapshot_key"]):
@@ -376,17 +393,45 @@ def build_mobile_bootstrap_payload(
         for _, r in fin_m.iterrows():
             fin_map[str(r["account_code"]).strip().upper()] = r.to_dict()
 
-    assign_map: dict[str, tuple[str, str]] = {}
+    assign_map: dict[str, dict[str, Any]] = {}
     if not assign_df.empty:
         for _, r in assign_df.iterrows():
-            assign_map[str(r["customer_code"]).strip().upper()] = (
-                str(r.get("assigned_rep", "") or "").strip(),
-                str(r.get("territory", "") or "").strip(),
-            )
+            assign_map[str(r["customer_code"]).strip().upper()] = {
+                "assigned_rep": str(r.get("assigned_rep", "") or "").strip(),
+                "territory": str(r.get("territory", "") or "").strip(),
+                "assignment_status": str(r.get("assignment_status") or "Pending").strip() or "Pending",
+                "assignment_notes": str(r.get("assignment_notes") or "").strip(),
+                "status_updated_at": str(r.get("status_updated_at") or "").strip(),
+                "status_updated_by": str(r.get("status_updated_by") or "").strip(),
+                "first_visit_date": str(r.get("first_visit_date") or "").strip(),
+                "visit_gap_days": int(r.get("visit_gap_days") or 0),
+                "next_visit_date": str(r.get("next_visit_date") or "").strip(),
+                "whatsapp_number": str(r.get("whatsapp_number") or "").strip(),
+            }
 
     is_rep_only = str(user.get("role", "")) == "Sales Representative"
     allowed_codes = get_rep_assigned_customer_codes(con, user) if is_rep_only else None
     rep_names = get_rep_identity_names(user)
+
+    prefs_by_code: dict[str, list[str]] = {}
+    for pcode, ppayload in con.execute(
+        "SELECT code, payload FROM product_preferences WHERE snapshot_key=?", (key,)
+    ).fetchall():
+        try:
+            items = json.loads(ppayload)
+            top_names: list[str] = []
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                nm = str(it.get("product_name") or it.get("product") or it.get("name") or "").strip()
+                if nm and nm not in top_names:
+                    top_names.append(nm)
+                if len(top_names) >= 5:
+                    break
+            if top_names:
+                prefs_by_code[str(pcode).strip().upper()] = top_names
+        except Exception:
+            continue
 
     cust_records: list[dict[str, Any]] = []
     if not cust_df.empty:
@@ -395,7 +440,13 @@ def build_mobile_bootstrap_payload(
             code_u = code.upper()
             if allowed_codes is not None and code_u not in allowed_codes:
                 continue
-            ass_rep, terr = assign_map.get(code_u, ("", ""))
+            ainfo = assign_map.get(code_u, {})
+            ass_rep = ainfo.get("assigned_rep", "")
+            terr = ainfo.get("territory", "")
+            ass_status = ainfo.get("assignment_status", "Pending") if ass_rep else "Unassigned"
+            ass_notes = ainfo.get("assignment_notes", "")
+            st_upd_at = ainfo.get("status_updated_at", "")
+            st_upd_by = ainfo.get("status_updated_by", "")
             finfo = fin_map.get(code_u)
             if finfo and str(finfo.get("reconciliation_status")) == "Reconciled":
                 ov_tot = float(
@@ -421,6 +472,14 @@ def build_mobile_bootstrap_payload(
                     "area": str(r.get("area", "") or ""),
                     "assigned_rep": ass_rep or "Unassigned",
                     "territory": terr,
+                    "assignment_status": ass_status,
+                    "assignment_notes": ass_notes,
+                    "status_updated_at": st_upd_at,
+                    "status_updated_by": st_upd_by,
+                    "first_visit_date": ainfo.get("first_visit_date", ""),
+                    "visit_gap_days": int(ainfo.get("visit_gap_days", 0) or 0),
+                    "next_visit_date": ainfo.get("next_visit_date", ""),
+                    "whatsapp_number": ainfo.get("whatsapp_number", ""),
                     "days_since": int(r.get("days_since", 0) or 0),
                     "last_purchase": str(r.get("last_purchase", "") or ""),
                     "segment": str(r.get("segment", "") or ""),
@@ -429,6 +488,7 @@ def build_mobile_bootstrap_payload(
                     "verified_overdue": round(ov_tot, 2) if ov_tot is not None else None,
                     "bucket_90_plus": round(b90, 2) if b90 is not None else None,
                     "financial_risk_band": rband,
+                    "top_skus": prefs_by_code.get(code_u, []),
                 }
             )
 
@@ -457,6 +517,7 @@ def build_mobile_bootstrap_payload(
             )
 
     recent_visits: list[dict[str, Any]] = []
+    scheduled_visits: list[dict[str, Any]] = []
     if not visits_df.empty:
         vsub = visits_df.copy()
         if is_rep_only:
@@ -464,6 +525,28 @@ def build_mobile_bootstrap_payload(
                 vsub["customer_code"].astype(str).str.upper().isin(allowed_codes or set())
                 | vsub["representative"].fillna("").astype(str).str.strip().str.lower().isin(rep_names)
             ]
+        sched_df = vsub[vsub["status"].isin(["Planned", "Scheduled", "Attempted"])].sort_values(
+            ["visit_date", "visit_id"], ascending=[True, True]
+        )
+        for _, r in sched_df.head(150).iterrows():
+            scheduled_visits.append(
+                {
+                    "visit_id": int(r["visit_id"]),
+                    "visit_date": str(r["visit_date"]),
+                    "representative": str(r["representative"]),
+                    "customer_code": str(r["customer_code"]),
+                    "customer_name": str(r["customer_name"]),
+                    "territory": str(r.get("territory") or ""),
+                    "priority": str(r.get("priority") or "Medium"),
+                    "purpose": str(r["purpose"]),
+                    "status": str(r["status"]),
+                    "outcome": str(r["outcome"]),
+                    "order_value": float(r["order_value"] or 0),
+                    "next_followup": str(r.get("next_followup") or ""),
+                    "notes": str(r.get("notes") or ""),
+                    "schedule_source": str(r.get("schedule_source") or "Manual"),
+                }
+            )
         for _, r in vsub.head(50).iterrows():
             recent_visits.append(
                 {
@@ -478,6 +561,7 @@ def build_mobile_bootstrap_payload(
                     "order_value": float(r["order_value"] or 0),
                     "next_followup": str(r.get("next_followup") or ""),
                     "notes": str(r.get("notes") or ""),
+                    "schedule_source": str(r.get("schedule_source") or "Manual"),
                 }
             )
 
@@ -499,6 +583,36 @@ def build_mobile_bootstrap_payload(
                     "promised_amount": float(r["promised_amount"] or 0),
                     "status": str(r["status"]),
                     "assigned_rep": str(r.get("assigned_rep") or ""),
+                    "notes": str(r.get("notes") or ""),
+                }
+            )
+
+    assigned_actions: list[dict[str, Any]] = []
+    act_df = load_actions(con)
+    if not act_df.empty:
+        asub = act_df[act_df["status"].isin(["Open", "Assigned", "In Progress"])].copy()
+        if is_rep_only:
+            asub = asub[
+                asub["customer_code"].astype(str).str.upper().isin(allowed_codes or set())
+                | asub["assigned_to"].fillna("").astype(str).str.strip().str.lower().isin(rep_names)
+            ]
+        else:
+            asub = asub[
+                asub["assigned_to"].fillna("").astype(str).str.strip() != ""
+            ]
+        for _, ar in asub.head(100).iterrows():
+            assigned_actions.append(
+                {
+                    "action_id": int(ar["action_id"]),
+                    "customer_code": str(ar["customer_code"]),
+                    "customer_name": str(ar["customer_name"]),
+                    "action_category": str(ar["action_category"]),
+                    "suggested_action": str(ar["suggested_action"]),
+                    "priority": str(ar["priority"]),
+                    "status": str(ar["status"]),
+                    "assigned_to": str(ar.get("assigned_to") or ""),
+                    "due_date": str(ar.get("due_date") or ""),
+                    "notes": str(ar.get("notes") or ""),
                 }
             )
 
@@ -574,6 +688,7 @@ def build_mobile_bootstrap_payload(
 
     # Build party ledgers (reconciled ledger summary + open bills + unallocated credits/advances)
     bills_by_acc: dict[str, list[dict[str, Any]]] = {}
+    bill_counts_by_acc: dict[str, int] = {}
     if not fin_open.empty:
         open_nz = fin_open[
             (fin_open["outstanding_balance"].fillna(0.0) != 0.0)
@@ -581,6 +696,7 @@ def build_mobile_bootstrap_payload(
         ]
         for _, br in open_nz.iterrows():
             ac = str(br["account_code"]).strip().upper()
+            bill_counts_by_acc[ac] = bill_counts_by_acc.get(ac, 0) + 1
             lst = bills_by_acc.setdefault(ac, [])
             if len(lst) < 40:
                 lst.append(
@@ -748,7 +864,9 @@ def build_mobile_bootstrap_payload(
                 continue
             rec_st = str(lr.get("reconciliation_status") or "Unavailable")
             is_rec = rec_st == "Reconciled"
-            ass_rep, terr = assign_map.get(ac, ("", ""))
+            ainfo_l = assign_map.get(ac, {})
+            ass_rep = ainfo_l.get("assigned_rep", "")
+            terr = ainfo_l.get("territory", "")
             ov_tot = (
                 round(
                     float(lr.get("bucket_1_30") or 0.0)
@@ -790,6 +908,7 @@ def build_mobile_bootstrap_payload(
                         "d90_plus": round(float(lr.get("bucket_90_plus") or 0.0), 2),
                     },
                     "open_bills": bills_by_acc.get(ac, []),
+                    "total_open_bills": bill_counts_by_acc.get(ac, len(bills_by_acc.get(ac, []))),
                     "adjustments": adj_by_acc.get(ac, []),
                 }
             )
@@ -801,7 +920,9 @@ def build_mobile_bootstrap_payload(
             sub_inv = invdf[invdf["customer_code"].astype(str).str.upper() == ac_u].sort_values(
                 ["invoice_date", "invoice_key"], ascending=[False, False]
             )
-            ass_rep, terr = assign_map.get(ac_u, ("", ""))
+            ainfo_u = assign_map.get(ac_u, {})
+            ass_rep = ainfo_u.get("assigned_rep", "")
+            terr = ainfo_u.get("territory", "")
             party_ledgers.append(
                 {
                     "account_code": ac_raw,
@@ -845,6 +966,7 @@ def build_mobile_bootstrap_payload(
                         }
                         for _, ir in sub_inv.head(20).iterrows()
                     ],
+                    "total_open_bills": int(len(sub_inv)),
                     "adjustments": [],
                 }
             )
@@ -863,6 +985,20 @@ def build_mobile_bootstrap_payload(
                     }
                 )
 
+    tpl_df = load_message_templates(con, active_only=True)
+    tpl_records: list[dict[str, Any]] = []
+    if not tpl_df.empty:
+        for _, tr in tpl_df.iterrows():
+            tpl_records.append(
+                {
+                    "template_id": int(tr["template_id"]),
+                    "name": str(tr["name"]),
+                    "campaign_type": str(tr["campaign_type"]),
+                    "target_segment": str(tr["target_segment"]),
+                    "message_body": str(tr["message_body"]),
+                }
+            )
+
     return {
         "synced_at": datetime.now().isoformat(timespec="seconds"),
         "snapshot": {
@@ -874,11 +1010,39 @@ def build_mobile_bootstrap_payload(
         "impersonatable_users": impersonatable_users,
         "customers": cust_records,
         "open_followups": open_fups,
+        "assigned_actions": assigned_actions,
+        "scheduled_visits": scheduled_visits,
+        "visit_tickets": [
+            {
+                "ticket_id": int(tr["ticket_id"]),
+                "customer_code": str(tr["customer_code"]),
+                "customer_name": str(tr["customer_name"]),
+                "associate_name": str(tr["associate_name"]),
+                "territory": str(tr.get("territory") or ""),
+                "scheduled_date": str(tr["scheduled_date"]),
+                "gap_days": int(tr.get("gap_days") or 0),
+                "status": str(tr["status"]),
+                "visit_outcome": str(tr["visit_outcome"]),
+                "order_value": float(tr.get("order_value") or 0),
+                "notes": str(tr.get("notes") or ""),
+                "visit_id": int(tr["visit_id"]) if pd.notna(tr.get("visit_id")) else None,
+                "next_ticket_id": int(tr["next_ticket_id"]) if pd.notna(tr.get("next_ticket_id")) else None,
+            }
+            for _, tr in load_visit_tickets(
+                con,
+                associate_filter=rep_names if is_rep_only else None,
+                status_filter=("Open", "In Progress", "Rescheduled"),
+            ).head(150).iterrows()
+        ],
         "recent_visits": recent_visits,
         "open_commitments": open_comms,
         "rep_scorecard": rep_records,
         "priority_expiry_batches": near_exp,
         "party_ledgers": party_ledgers,
+        "message_templates": tpl_records,
+        "party_status_options": list(PARTY_ASSIGNMENT_STATUSES),
+        "commitment_status_options": list(COMMITMENT_STATUSES),
+        "followup_status_options": ["Pending", "In Progress", "Completed", "Cancelled"],
     }
 
 
@@ -1005,6 +1169,157 @@ def process_mobile_sync_batch(
                 )
                 entity_id = str(cm_id)
 
+            elif etype == "commitment_update":
+                cm_id = int(payload["commitment_id"])
+                c_row = con.execute(
+                    "SELECT account_code, assigned_rep, notes FROM collection_commitments WHERE commitment_id=?",
+                    (cm_id,),
+                ).fetchone()
+                if not c_row:
+                    raise ValueError(f"Commitment #{cm_id} not found.")
+                if (
+                    allowed_codes is not None
+                    and str(c_row[0]).upper() not in allowed_codes
+                    and str(c_row[1] or "").strip().lower() not in get_rep_identity_names(user)
+                ):
+                    raise PermissionError("Collection commitment belongs to another representative.")
+                c_status = str(payload.get("status") or "Fulfilled").strip()
+                c_amt = float(payload.get("actual_received_amount") or 0.0)
+                c_dt = str(payload.get("actual_received_date") or "").strip() or (
+                    datetime.now().strftime("%Y-%m-%d") if c_status == "Fulfilled" else None
+                )
+                c_notes = str(payload.get("notes") or c_row[2] or "Updated via mobile companion")
+                update_collection_commitment(
+                    con,
+                    commitment_id=cm_id,
+                    status=c_status,
+                    actual_received_amount=c_amt,
+                    actual_received_date=c_dt,
+                    notes=c_notes,
+                    actor=uname,
+                    acting_user_id=uid,
+                )
+                entity_id = str(cm_id)
+
+            elif etype == "party_status":
+                ccode = str(payload.get("customer_code", "")).strip()
+                st_val = str(payload.get("status", "")).strip()
+                p_notes = str(payload.get("notes") or "")
+                if not ccode or not st_val:
+                    raise ValueError("customer_code and status are required.")
+                if allowed_codes is not None and ccode.upper() not in allowed_codes:
+                    raise PermissionError(f"Party '{ccode}' is outside your assigned territory scope.")
+                update_customer_assignment_status(
+                    con,
+                    customer_code=ccode,
+                    status=st_val,
+                    notes=p_notes,
+                    acting_user_id=uid,
+                    actor=uname,
+                )
+                entity_id = ccode
+
+            elif etype == "action_update":
+                aid = int(payload["action_id"])
+                a_row = con.execute(
+                    "SELECT customer_code, assigned_to, due_date, outcome FROM actions WHERE action_id=?",
+                    (aid,),
+                ).fetchone()
+                if not a_row:
+                    raise ValueError(f"Action #{aid} not found.")
+                if (
+                    allowed_codes is not None
+                    and str(a_row[0]).upper() not in allowed_codes
+                    and str(a_row[1]).strip().lower() not in get_rep_identity_names(user)
+                ):
+                    raise PermissionError("Action belongs to another representative.")
+                new_st = str(payload.get("status") or "Completed").strip()
+                update_action(
+                    con,
+                    action_id=aid,
+                    new_status=new_st,
+                    assigned_to=str(a_row[1] or ""),
+                    due_date=str(a_row[2]) if a_row[2] else None,
+                    outcome=str(payload.get("outcome") or a_row[3] or new_st),
+                    dismiss_reason=str(payload.get("dismiss_reason") or ""),
+                    notes=str(payload.get("notes") or "Updated via mobile companion"),
+                    actor=uname,
+                    acting_user_id=uid,
+                )
+                entity_id = str(aid)
+
+            elif etype == "visit_update":
+                vid = int(payload["visit_id"])
+                v_row = con.execute(
+                    "SELECT customer_code, representative, status, outcome, order_value, notes FROM field_visits WHERE visit_id=?",
+                    (vid,),
+                ).fetchone()
+                if not v_row:
+                    raise ValueError(f"Visit #{vid} not found.")
+                if (
+                    allowed_codes is not None
+                    and str(v_row[0]).upper() not in allowed_codes
+                    and str(v_row[1] or "").strip().lower() not in get_rep_identity_names(user)
+                ):
+                    raise PermissionError("Scheduled visit belongs to another representative.")
+                new_status = str(payload.get("status") or v_row[2] or "Completed").strip()
+                new_outcome = str(payload.get("outcome") or v_row[3] or "Order received").strip()
+                new_val = float(payload.get("order_value") if payload.get("order_value") is not None else (v_row[4] or 0.0))
+                new_notes = str(payload.get("notes") or v_row[5] or "Updated offline from mobile companion").strip()
+                nf_date = str(payload.get("next_followup") or "").strip() or None
+                update_field_visit(
+                    con,
+                    visit_id=vid,
+                    status=new_status,
+                    outcome=new_outcome,
+                    order_value=new_val,
+                    notes=new_notes,
+                    next_followup=nf_date,
+                    acting_user_id=uid,
+                )
+                entity_id = str(vid)
+
+            elif etype == "ticket_update":
+                tid = int(payload["ticket_id"])
+                res_t = update_visit_ticket_outcome(
+                    con,
+                    ticket_id=tid,
+                    status=str(payload.get("status") or "Completed"),
+                    visit_outcome=str(payload.get("visit_outcome") or payload.get("outcome") or "Order received"),
+                    order_value=float(payload.get("order_value") or 0.0),
+                    notes=str(payload.get("notes") or "Updated offline from mobile companion"),
+                    next_followup=str(payload.get("next_followup") or "").strip() or None,
+                    reschedule_date=str(payload.get("reschedule_date") or "").strip() or None,
+                    snapshot_key=eff_snap,
+                    acting_user_id=uid,
+                    actor=uname,
+                )
+                entity_id = str(res_t["ticket_id"])
+
+            elif etype == "message_log":
+                ccode = str(payload.get("customer_code") or "").strip()
+                msg_text = str(payload.get("message_text") or "").strip()
+                if not ccode or not msg_text:
+                    raise ValueError("customer_code and message_text are required.")
+                if allowed_codes is not None and ccode.upper() not in allowed_codes:
+                    raise PermissionError(f"Customer '{ccode}' is outside your assigned territory scope.")
+                mid = record_message_dispatch(
+                    con,
+                    customer_code=ccode,
+                    customer_name=str(payload.get("customer_name") or ""),
+                    recipient_phone=str(payload.get("recipient_phone") or ""),
+                    segment=str(payload.get("segment") or ""),
+                    campaign_type=str(payload.get("campaign_type") or "Offer Scheme"),
+                    template_name=str(payload.get("template_name") or ""),
+                    message_text=msg_text,
+                    channel=str(payload.get("channel") or "WhatsApp Mobile"),
+                    status=str(payload.get("status") or "Sent"),
+                    dispatched_by=uname,
+                    snapshot_key=eff_snap,
+                    client_uuid=cid,
+                )
+                entity_id = str(mid)
+
             else:
                 raise ValueError(f"Unsupported sync entity_type: {etype}")
 
@@ -1042,3 +1357,63 @@ def process_mobile_sync_batch(
         "rejected": rejected,
         "results": results,
     }
+
+
+def get_single_party_ledger(
+    con: sqlite3.Connection,
+    *,
+    user: dict,
+    account_code: str,
+    snapshot_key: str | None = None,
+    cfg: dict | None = None,
+) -> dict[str, Any] | None:
+    """Return full uncapped party ledger details (all open bills) with Sales Rep RBAC enforcement."""
+    ac_u = str(account_code or "").strip().upper()
+    if not ac_u:
+        return None
+    is_rep_only = str(user.get("role", "")) == "Sales Representative"
+    if is_rep_only:
+        allowed_codes = get_rep_assigned_customer_codes(con, user)
+        if ac_u not in allowed_codes:
+            raise PermissionError(f"Party '{account_code}' is outside your assigned territory scope.")
+
+    fin_runs = load_financial_reconciliation_runs(con)
+    latest_fin_id = int(fin_runs.iloc[0]["run_id"]) if not fin_runs.empty else None
+    payload = build_mobile_bootstrap_payload(
+        con, user=user, snapshot_key=snapshot_key, cfg=cfg
+    )
+    matched = next(
+        (
+            l
+            for l in payload.get("party_ledgers", [])
+            if str(l.get("account_code") or "").strip().upper() == ac_u
+        ),
+        None,
+    )
+    if matched is None:
+        return None
+
+    if latest_fin_id is not None:
+        fin_open = load_financial_open_items(con, latest_fin_id)
+        if not fin_open.empty:
+            sub_bills = fin_open[
+                (fin_open["account_code"].astype(str).str.strip().str.upper() == ac_u)
+                & (fin_open["outstanding_balance"].fillna(0.0) != 0.0)
+                & (fin_open["item_classification"] != "Quarantined")
+            ]
+            matched["open_bills"] = [
+                {
+                    "vcn": str(br.get("vcn") or ""),
+                    "voucher": str(br.get("voucher") or ""),
+                    "invtype": str(br.get("invtype") or ""),
+                    "invoice_date": str(br.get("invoice_date") or ""),
+                    "due_date": str(br.get("due_date") or ""),
+                    "original_amount": round(float(br.get("original_amount") or 0.0), 2),
+                    "outstanding_balance": round(float(br.get("outstanding_balance") or 0.0), 2),
+                    "overdue_days": int(br.get("overdue_days") or 0),
+                    "ageing_bucket": str(br.get("ageing_bucket") or ""),
+                }
+                for _, br in sub_bills.iterrows()
+            ]
+            matched["total_open_bills"] = len(matched["open_bills"])
+    return matched

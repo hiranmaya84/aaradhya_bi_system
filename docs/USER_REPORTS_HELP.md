@@ -36,6 +36,7 @@ All structured reports can be previewed on screen, exported to **Multi-Sheet Exc
 | **Inventory stock & expiry report** | Weekly | Management, Purchase Lead, Sales Manager | Stock movement reconciliation, slow/non-moving velocity, stock coverage, separated expired vs near-expiry batches |
 | **Territory coverage report** | Weekly | Sales Manager, Sales Rep | Area/territory visit coverage gaps (`No completed visit`, `>60 days`) & planning priority |
 | **Accounting & receivables reconciliation report** | Weekly | Administrator, Management, Accounts | Reconciled debtor balances, 6-bucket `DUEDATE` ageing, Financial Risk Score, exceptions, collection commitments |
+| **Saturday evening management status report** | Weekly | Management, Administrator | Consolidated weekly digest covering Business Health, Credit Health, and Product Expiry Status |
 | **Monthly management review** | Monthly | Management, Administrator | Monthly & quarterly revenue summary plus customer behavioural segment breakdown |
 | **Sales team activity report** | Monthly | Sales Manager, Management | Rep-wise visits, completed calls, order values, outcomes, and open follow-up register |
 
@@ -146,6 +147,16 @@ All structured reports can be previewed on screen, exported to **Multi-Sheet Exc
   1. Review **Summary metrics** (`Reconciled debtor accounts` vs total debtors and `Total debtor ledger balance`) to confirm reconciliation completeness before sharing credit numbers.
   2. Follow up first on `Reconciled` accounts with high `bucket_90_plus` overdue exposure or `Broken` commitments.
   3. Clear items in `Reconciliation Exception Register` using audited receipt/credit allocations or adjustments inside the **Accounting & receivables reconciliation** tab—never assume risk status for an `Exception` account (`financial_risk_score` stays hidden until reconciled).
+
+---
+
+### 3.8b Saturday evening management status report (`Weekly`)
+- **Automated Schedule:** Compiled and shared automatically every Saturday evening by the server scheduler (configurable under **Reports & Alerts → Saturday Evening Management Status Report**).
+- **Excel Sheets / PDF Tables / Digest:**
+  - `Business Health — Top Growth & Declining Accounts`: Active vs dormant customer counts, stores declining `>=20%`, and weekly visit execution totals.
+  - `Credit Health — High-Risk Reconciled Receivables`: Verified closing balance, `1–90+d` overdue ageing exposure, critical/high risk parties, and collection commitments (`Open / Broken`).
+  - `Product Expiry Status (Expired & 0-90d Batches)`: Positive-stock batches already expired or expiring in `0–30`, `31–60`, and `61–90` days with `batch_value` at risk.
+- **How to use it:** Review the automated Saturday evening digest via WhatsApp, Email PDF, or in-app Management alerts to prioritize Monday morning collections and near-expiry liquidation drives.
 
 ---
 

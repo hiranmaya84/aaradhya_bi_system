@@ -7,7 +7,7 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-CURRENT_SCHEMA_VERSION = 14
+CURRENT_SCHEMA_VERSION = 17
 
 
 def _ensure_migrations_table(con: sqlite3.Connection) -> None:
@@ -1048,6 +1048,137 @@ def _migration_14_v21_impersonation(con: sqlite3.Connection) -> None:
         con.execute("ALTER TABLE mobile_sessions ADD COLUMN impersonated_by_user_id INTEGER")
 
 
+def _migration_15_v21_executive_party_status(con: sqlite3.Connection) -> None:
+    """Add executive party assignment status, notes, and status update audit columns to customer_assignments."""
+    cols = {r[1] for r in con.execute("PRAGMA table_info(customer_assignments)").fetchall()}
+    add_cols = [
+        ("assignment_status", "TEXT NOT NULL DEFAULT 'Pending'"),
+        ("assignment_notes", "TEXT NOT NULL DEFAULT ''"),
+        ("status_updated_at", "TEXT"),
+        ("status_updated_by", "TEXT NOT NULL DEFAULT ''"),
+    ]
+    for cname, ctype in add_cols:
+        if cname not in cols:
+            con.execute(f"ALTER TABLE customer_assignments ADD COLUMN {cname} {ctype}")
+
+
+def _migration_16_v24_visit_schedule_and_messaging(con: sqlite3.Connection) -> None:
+    """Add recurring store visit scheduling columns and automated segment messaging tables."""
+    asgn_cols = {r[1] for r in con.execute("PRAGMA table_info(customer_assignments)").fetchall()}
+    for cname, ctype in [
+        ("first_visit_date", "TEXT"),
+        ("visit_gap_days", "INTEGER NOT NULL DEFAULT 0"),
+        ("next_visit_date", "TEXT"),
+        ("whatsapp_number", "TEXT NOT NULL DEFAULT ''"),
+    ]:
+        if cname not in asgn_cols:
+            con.execute(f"ALTER TABLE customer_assignments ADD COLUMN {cname} {ctype}")
+
+    fv_cols = {r[1] for r in con.execute("PRAGMA table_info(field_visits)").fetchall()}
+    if "schedule_source" not in fv_cols:
+        con.execute("ALTER TABLE field_visits ADD COLUMN schedule_source TEXT NOT NULL DEFAULT 'Manual'")
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_field_visits_rep_status ON field_visits(representative, status, visit_date)"
+    )
+
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS message_templates (
+            template_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT UNIQUE NOT NULL,
+            campaign_type TEXT NOT NULL,
+            target_segment TEXT NOT NULL DEFAULT 'ALL',
+            message_body TEXT NOT NULL,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )"""
+    )
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS message_dispatch_log (
+            msg_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            client_uuid TEXT UNIQUE,
+            customer_code TEXT NOT NULL,
+            customer_name TEXT NOT NULL,
+            recipient_phone TEXT NOT NULL DEFAULT '',
+            segment TEXT NOT NULL DEFAULT '',
+            campaign_type TEXT NOT NULL,
+            template_name TEXT NOT NULL DEFAULT '',
+            message_text TEXT NOT NULL,
+            channel TEXT NOT NULL DEFAULT 'WhatsApp',
+            status TEXT NOT NULL DEFAULT 'Queued',
+            dispatched_by TEXT NOT NULL,
+            dispatched_at TEXT NOT NULL,
+            snapshot_key TEXT,
+            error_message TEXT NOT NULL DEFAULT ''
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_msg_dispatch_cust ON message_dispatch_log(customer_code, dispatched_at DESC)"
+    )
+
+
+def _migration_17_v25_visit_tickets_and_automation(con: sqlite3.Connection) -> None:
+    """Add recurring visit_tickets and server-side campaign_automation_rules tables."""
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS visit_tickets (
+            ticket_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            customer_code TEXT NOT NULL,
+            customer_name TEXT NOT NULL,
+            associate_name TEXT NOT NULL,
+            territory TEXT NOT NULL DEFAULT '',
+            scheduled_date TEXT NOT NULL,
+            gap_days INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'Open',
+            visit_outcome TEXT NOT NULL DEFAULT 'Pending',
+            order_value REAL NOT NULL DEFAULT 0,
+            notes TEXT NOT NULL DEFAULT '',
+            visit_id INTEGER,
+            next_ticket_id INTEGER,
+            completed_at TEXT,
+            updated_by TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_visit_tickets_assoc ON visit_tickets(associate_name, status, scheduled_date)"
+    )
+    con.execute(
+        """CREATE UNIQUE INDEX IF NOT EXISTS idx_visit_tickets_open_unique
+           ON visit_tickets(customer_code, scheduled_date)
+           WHERE status IN ('Open', 'In Progress', 'Rescheduled')"""
+    )
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS campaign_automation_rules (
+            rule_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT UNIQUE NOT NULL,
+            campaign_type TEXT NOT NULL,
+            area_filter TEXT NOT NULL DEFAULT '',
+            segment_filter TEXT NOT NULL DEFAULT '',
+            min_growth_pct REAL,
+            max_growth_pct REAL,
+            min_overdue REAL NOT NULL DEFAULT 0,
+            min_days_since INTEGER NOT NULL DEFAULT 0,
+            max_days_since INTEGER,
+            template_name TEXT NOT NULL DEFAULT '',
+            scheme_details TEXT NOT NULL DEFAULT '',
+            offer_skus TEXT NOT NULL DEFAULT '',
+            schedule_type TEXT NOT NULL DEFAULT 'Daily',
+            run_day TEXT NOT NULL DEFAULT 'ALL',
+            run_time TEXT NOT NULL DEFAULT '09:30',
+            delivery_mode TEXT NOT NULL DEFAULT 'Queue & Webhook If Enabled',
+            create_followup_task INTEGER NOT NULL DEFAULT 1,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            last_run_at TEXT,
+            last_run_status TEXT NOT NULL DEFAULT '',
+            created_by TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )"""
+    )
+
+
 MIGRATIONS: list[tuple[int, str, callable]] = [
     (1, "v1.5 baseline tables and query indexes", _migration_1_v15_baseline_indexes),
     (2, "v1.6 phase 2 normalized master/lines and audit tables", _migration_2_v16_phase2_tables),
@@ -1063,6 +1194,9 @@ MIGRATIONS: list[tuple[int, str, callable]] = [
     (12, "v2.0 phases 3-6 sales cycles, rep scorecard, collection centre, and command centre tables", _migration_12_v20_sales_rep_collections_command),
     (13, "v2.1 mobile field companion sessions and idempotent offline sync queue", _migration_13_v21_mobile_companion),
     (14, "v2.1 administrator impersonation tracking on mobile sessions", _migration_14_v21_impersonation),
+    (15, "v2.1 executive status tracking on assigned parties", _migration_15_v21_executive_party_status),
+    (16, "v2.4 recurring store visit scheduling and automated segment messaging", _migration_16_v24_visit_schedule_and_messaging),
+    (17, "v2.5 recurring visit tickets and server campaign automation rules", _migration_17_v25_visit_tickets_and_automation),
 ]
 
 

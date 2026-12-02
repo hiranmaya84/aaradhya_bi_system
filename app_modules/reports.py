@@ -31,9 +31,13 @@ from core.formatting import format_inr
 from core.inventory_intelligence import load_inventory_batches, load_inventory_products
 from core.report_engine import (
     REPORT_CATALOG,
+    build_saturday_digest_text,
     generate_report_bundle,
     load_report_history,
+    load_saturday_digest_settings,
     record_report_history,
+    run_saturday_management_digest,
+    save_saturday_digest_settings,
     send_report_email,
 )
 from core.sales_calculations import compute_alert_register, compute_report_period_metrics
@@ -223,6 +227,74 @@ def render_reports_and_alerts_section(
         for tname, tdf in bundle["tables"].items():
             st.markdown(f"**{tname}**")
             st.dataframe(tdf.head(50), width="stretch", alt=tname)
+
+    with st.expander("Saturday Evening Management Status Report (Business + Credit + Product Expiry)"):
+        sat_cfg = load_saturday_digest_settings(con)
+        st.caption(
+            f"Automatically compiles Business Health, Credit Health & Product Expiry Status every Saturday at {sat_cfg.get('run_time', '18:00')}. "
+            f"Last run: {sat_cfg.get('last_run_at') or 'Never'} ({sat_cfg.get('last_status') or 'Pending'})"
+        )
+        with st.form("saturday_digest_settings_form"):
+            sc1, sc2, sc3 = st.columns(3)
+            s_enabled = sc1.checkbox("Enable automatic Saturday evening report", value=bool(sat_cfg.get("enabled", True)))
+            s_time = sc2.text_input("Saturday evening time (HH:MM)", value=str(sat_cfg.get("run_time") or "18:00"))
+            s_wa = sc3.text_input(
+                "Management WhatsApp numbers (comma-separated)",
+                value=str(sat_cfg.get("whatsapp_recipients") or ""),
+                placeholder="9876543210, 9988776655",
+            )
+            se1, se2 = st.columns(2)
+            s_email = se1.text_input(
+                "Management emails (comma-separated, optional)",
+                value=str(sat_cfg.get("email_recipients") or ""),
+            )
+            s_smtp_host = se2.text_input(
+                "SMTP host for Saturday email (optional)",
+                value=str(sat_cfg.get("smtp_host") or ""),
+            )
+            ss1, ss2, ss3 = st.columns(3)
+            s_smtp_port = int(ss1.number_input("SMTP port", min_value=1, max_value=65535, value=int(sat_cfg.get("smtp_port") or 587), key="sat_smtp_port"))
+            s_smtp_user = ss2.text_input("SMTP username", value=str(sat_cfg.get("smtp_user") or ""), key="sat_smtp_user")
+            s_smtp_pass = ss3.text_input("SMTP password", value=str(sat_cfg.get("smtp_pass") or ""), type="password", key="sat_smtp_pass")
+            s_smtp_sender = st.text_input("Sender email", value=str(sat_cfg.get("smtp_sender") or ""), key="sat_smtp_sender")
+
+            if st.form_submit_button("Save Saturday Schedule & Recipients"):
+                sat_cfg.update(
+                    {
+                        "enabled": bool(s_enabled),
+                        "run_time": s_time.strip() or "18:00",
+                        "whatsapp_recipients": s_wa.strip(),
+                        "email_recipients": s_email.strip(),
+                        "smtp_host": s_smtp_host.strip(),
+                        "smtp_port": s_smtp_port,
+                        "smtp_user": s_smtp_user.strip(),
+                        "smtp_pass": s_smtp_pass,
+                        "smtp_sender": s_smtp_sender.strip(),
+                    }
+                )
+                save_saturday_digest_settings(con, sat_cfg, actor=actor)
+                st.session_state["report_alert_msg"] = "Saved Saturday Evening Management Report schedule."
+                st.rerun()
+
+        if st.button("Generate & Share Saturday Management Report Now", type="primary", key="btn_run_sat_now"):
+            sat_res = run_saturday_management_digest(
+                con, archive_dir=archive_dir, cfg=cfg, force=True, actor=actor
+            )
+            if sat_res.get("ran"):
+                st.session_state["last_sat_digest_text"] = sat_res.get("digest_text", "")
+                st.session_state["last_sat_wa_links"] = sat_res.get("whatsapp_links", [])
+                st.success(f"Saturday Status Report generated: {sat_res.get('summary_status')}")
+            else:
+                st.warning(str(sat_res.get("reason") or "Could not run Saturday report."))
+
+        if st.session_state.get("last_sat_digest_text"):
+            st.text_area(
+                "Latest Saturday Status Report Digest",
+                value=str(st.session_state["last_sat_digest_text"]),
+                height=240,
+            )
+            for idx, wl in enumerate(st.session_state.get("last_sat_wa_links", [])):
+                st.link_button(f"Share Saturday Report on WhatsApp #{idx + 1}", wl)
 
     with st.expander("Optional SMTP email delivery"):
         st.caption(

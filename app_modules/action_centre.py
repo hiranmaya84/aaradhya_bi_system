@@ -91,7 +91,17 @@ def render_action_centre_tab(
         sel_status = f1.multiselect("Status", ACTION_STATUSES, default=default_status, key="act_status_f")
         sel_prio = f2.multiselect("Priority", ACTION_PRIORITIES, default=list(ACTION_PRIORITIES), key="act_prio_f")
         reps = sorted([r for r in existing_actions["assigned_to"].unique().tolist() if str(r).strip()])
-        sel_rep = f3.multiselect("Assigned representative", reps, key="act_rep_f")
+        default_reps = []
+        if str(current_user.get("role", "")) == "Sales Representative":
+            identities = {
+                str(current_user.get("username", "")).strip().lower(),
+                str(current_user.get("display_name", "")).strip().lower(),
+            } - {""}
+            default_reps = [r for r in reps if r.strip().lower() in identities]
+            st.info(
+                "Executive scope: use the **Update / assign / close an action** form below to update status for your assigned parties."
+            )
+        sel_rep = f3.multiselect("Assigned representative", reps, default=default_reps, key="act_rep_f")
 
         view = existing_actions[
             existing_actions["status"].isin(sel_status)

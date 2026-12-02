@@ -1,4 +1,4 @@
-const CACHE_NAME = "aaradhya-field-pwa-v2.1.3";
+const CACHE_NAME = "aaradhya-field-pwa-v2.5.0";
 const APP_SHELL = [
   "/mobile/",
   "/mobile/index.html",
