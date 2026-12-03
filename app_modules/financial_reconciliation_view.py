@@ -11,7 +11,8 @@ import streamlit as st
 
 from app_modules.common import csv_download
 from core.auth import has_permission
-from core.database import load_customer_assignments, load_snapshot_zip_bytes
+from core.database import get_app_paths, load_customer_assignments, load_snapshot_zip_bytes
+from core.field_ops_engine import load_field_receipts, verify_field_receipt
 from core.financial_reconciliation import (
     COLLECTION_EFFICIENCY_BASES,
     COMMITMENT_STATUSES,
@@ -195,6 +196,7 @@ def render_financial_reconciliation_dashboard(
             "Open bills & allocations",
             "Exception register",
             "Collection efficiency & priority",
+            "Field receipts & proofs",
         ]
     )
 
@@ -657,3 +659,88 @@ def render_financial_reconciliation_dashboard(
                     hide_index=True,
                     alt="Representative collection summary",
                 )
+
+    with v_tabs[9]:
+        @st.fragment
+        def _render_field_receipts_panel() -> None:
+            with st.container(border=True):
+                st.markdown("**:material/receipt_long: Field Collection Receipts & Proof Verification**")
+                rcpts_df = load_field_receipts(con, limit=300)
+                if rcpts_df.empty:
+                    st.info("No offline field collection receipts recorded yet.")
+                    return
+                with st.grid(3, gap="small"):
+                    st.metric("Field Receipts Logged", f"{len(rcpts_df):,}", border=True, height="stretch")
+                    st.metric("Total Collected Value", format_inr(float(rcpts_df["amount"].sum())), border=True, height="stretch")
+                    st.metric(
+                        "Pending Verification",
+                        f"{int((rcpts_df['verification_status'] == 'Pending').sum()):,}",
+                        border=True,
+                        height="stretch",
+                    )
+                rc_evt = st.dataframe(
+                    rcpts_df,
+                    column_config={
+                        "receipt_id": st.column_config.NumberColumn("#", format="%d", width="small"),
+                        "amount": st.column_config.NumberColumn("Amount", format="₹%.0f"),
+                        "attachment_rel_path": None,
+                    },
+                    on_select="rerun",
+                    selection_mode="single-row",
+                    width="stretch",
+                    hide_index=True,
+                    alt="Field collection receipts",
+                )
+                csv_download(rcpts_df, "aaradhya_field_collection_receipts.csv", "Download Field Receipts CSV")
+
+                data_root = get_app_paths()["data_dir"]
+                sel_rc_rows = getattr(getattr(rc_evt, "selection", None), "rows", []) or []
+                clicked_rid = int(rcpts_df.iloc[sel_rc_rows[0]]["receipt_id"]) if sel_rc_rows else None
+                with_att = rcpts_df[rcpts_df["attachment_rel_path"].fillna("").astype(str).str.strip() != ""]
+
+                left_p, right_p = st.columns([1.2, 1], gap="medium")
+                with left_p:
+                    if has_permission(role, "reconcile_financials"):
+                        pend_r = rcpts_df[rcpts_df["verification_status"] == "Pending"]
+                        if not pend_r.empty:
+                            pend_ids = pend_r["receipt_id"].tolist()
+                            def_v_idx = pend_ids.index(clicked_rid) if clicked_rid in pend_ids else 0
+                            with st.form("verify_field_receipt_form"):
+                                sel_vr = st.selectbox(
+                                    "Receipt to verify (or click row above)",
+                                    pend_ids,
+                                    index=def_v_idx,
+                                    format_func=lambda rid: (
+                                        f"Receipt #{rid} · {pend_r.set_index('receipt_id').loc[rid, 'customer_name']} · {pend_r.set_index('receipt_id').loc[rid, 'payment_mode']} {format_inr(float(pend_r.set_index('receipt_id').loc[rid, 'amount']))}"
+                                    ),
+                                    key="fin_vr_id",
+                                )
+                                vr_st = st.segmented_control("Decision", ["Verified", "Rejected"], default="Verified", key="fin_vr_st")
+                                if st.form_submit_button("Update Receipt Verification", type="primary"):
+                                    verify_field_receipt(
+                                        con,
+                                        receipt_id=int(sel_vr),
+                                        verification_status=vr_st or "Verified",
+                                        acting_user_id=user_id,
+                                    )
+                                    st.success(f"Receipt #{sel_vr} marked {vr_st or 'Verified'}.")
+                                    st.rerun()
+                with right_p:
+                    if not with_att.empty:
+                        att_ids = with_att["receipt_id"].tolist()
+                        def_a_idx = att_ids.index(clicked_rid) if clicked_rid in att_ids else 0
+                        sel_att_id = st.selectbox(
+                            "Inspect proof photo",
+                            att_ids,
+                            index=def_a_idx,
+                            format_func=lambda rid: (
+                                f"Receipt #{rid} · {with_att.set_index('receipt_id').loc[rid, 'customer_name']} ({format_inr(float(with_att.set_index('receipt_id').loc[rid, 'amount']))})"
+                            ),
+                            key="fin_rcpt_img_sel",
+                        )
+                        att_rel = str(with_att.set_index("receipt_id").loc[sel_att_id, "attachment_rel_path"])
+                        att_file = data_root / att_rel
+                        if att_file.exists():
+                            st.image(str(att_file), caption=f"Receipt #{sel_att_id} proof", width=340)
+
+        _render_field_receipts_panel()

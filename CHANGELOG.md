@@ -2,6 +2,15 @@
 
 All notable changes to **Aaradhya Continuous BI System** are documented in this file.
 
+## [3.0.0] - 2026-12-02
+
+### Field Order Booking, GPS Verification, Receipts, Automated Watch-Folder & Landscape PDF
+- **Migration v18 (`core/migrations.py`, `core/config.py`):** Added `product_commercial_catalog`, `mobile_orders`, `mobile_order_lines`, `field_receipts`, `return_claims`, and optional GPS check-in/geofence columns on `customer_assignments`, `field_visits`, and `visit_tickets`; bumped `APP_VERSION = "3.0.0"`.
+- **Sprint A (`core/order_engine.py`, `core/data_import.py`, `core/database.py`):** Extracted `pro.csv` commercial catalog (`RATEA`/PTR, `MRP`, `PRATE`, `DEAL`, `FREE`, `HALFSCHE`, `GCODE`), added credit-guard warnings, offline `order_create` sync, Marg SO CSV export, and `/api/mobile/catalog`.
+- **Sprint B (`core/field_ops_engine.py`, `core/visit_tickets.py`, `app_modules/financial_reconciliation_view.py`):** Added non-blocking Haversine GPS geofencing (`150m` default), offline payment receipts (`receipt_capture`) with JPEG/PNG magic-byte validated storage & `/api/mobile/attachment/{kind}/{id}`, and manager verification UI.
+- **Sprint C (`core/server_scheduler.py`, `core/inventory_intelligence.py`, `exports/pdf_export.py`, `app_modules/inventory_view.py`, `app_modules/audit_view.py`):** Added automated Marg Watch-Folder ZIP ingestion, Company PO proposals reusing `suggested_reorder_qty`, chemist expiry/breakage `return_claim` tracking, and Landscape A4 multi-column PDF export.
+- **Mobile PWA (`v3.0.0`) & Native Android (`versionCode = 300`, `versionName = "3.0.0"`):** Added SKU Order Cart with `deal+free` auto-calculation & WhatsApp slip sharing, Payment Receipt & Return Claim capture with resized photo attachments, and optional non-blocking GPS check-in.
+
 ## [2.1.0] - 2026-11-30
 
 ### Supporting Mobile Field Companion & Offline Sync Engine

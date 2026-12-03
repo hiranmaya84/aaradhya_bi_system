@@ -1,9 +1,11 @@
-const CACHE_NAME = "aaradhya-field-pwa-v2.5.0";
+const CACHE_NAME = "aaradhya-field-pwa-v3.0.0";
 const APP_SHELL = [
   "/mobile/",
   "/mobile/index.html",
   "/mobile/app.js",
-  "/mobile/manifest.webmanifest"
+  "/mobile/manifest.webmanifest",
+  "/mobile/icon-192.png",
+  "/mobile/icon-512.png"
 ];
 
 self.addEventListener("install", (event) => {

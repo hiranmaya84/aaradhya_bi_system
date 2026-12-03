@@ -150,6 +150,7 @@ def test_release_zip_contents_and_fresh_install_apptest(
         assert f"{RELEASE_ROOT_NAME}/README.md" in names
         assert f"{RELEASE_ROOT_NAME}/CHANGELOG.md" in names
         assert f"{RELEASE_ROOT_NAME}/RELEASE_NOTES_v2.5.0.md" in names
+        assert f"{RELEASE_ROOT_NAME}/RELEASE_NOTES_v3.0.0.md" in names
         assert f"{RELEASE_ROOT_NAME}/docs/DATABASE_SCHEMA.md" in names
         assert f"{RELEASE_ROOT_NAME}/docs/USER_REPORTS_HELP.md" in names
         assert f"{RELEASE_ROOT_NAME}/config.yaml" in names

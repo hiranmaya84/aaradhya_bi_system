@@ -117,96 +117,130 @@ def render_management_dashboard(
         alerts_df=bi_active,
     )
 
-    p1, p2, p3, p4 = st.columns(4)
-    p1.metric("Active alerts", f"{len(active_alerts):,}")
-    p2.metric("Critical alerts", f"{int((active_alerts['severity'] == 'Critical').sum()) if not active_alerts.empty else 0:,}")
-    p3.metric("Open actions", f"{act_metrics['total_open']:,}")
-    p4.metric("Unified priority alerts", f"{len(bi_active):,}")
-
+    p1_cnt = len(active_alerts)
+    crit_cnt = int((active_alerts["severity"] == "Critical").sum()) if not active_alerts.empty else 0
     sub_tabs = st.tabs(
         [
-            "Business overview",
             "Unified command centre",
+            "Business overview",
             "Daily briefing & action log",
             "Daily operations control",
         ]
     )
-    with sub_tabs[0]:
+    with sub_tabs[1]:
         render_overview_tab(cust, monthly, selected)
 
-    with sub_tabs[1]:
-        st.markdown("**Unified Management Command Centre (Section 12)**")
-        cc1, cc2, cc3, cc4 = st.columns(4)
+    with sub_tabs[0]:
+        st.markdown("**Executive pulse & priority queue**")
         mom = cmd_snap["mom_growth_pct"]
-        cc1.metric(
-            "Latest month sales",
-            format_inr(cmd_snap["latest_month_sales"]),
-            delta=f"{mom:+.1f}% MoM" if mom is not None else "MoM N/A",
+        monthly_spark = (
+            [float(v) for v in monthly["sales"].tail(6).tolist()]
+            if monthly is not None and not monthly.empty
+            else None
         )
-        cc2.metric(
-            "Validated outstanding",
-            format_inr(cmd_snap["validated_outstanding"])
-            if cmd_snap["financial_validated"]
-            else "Validation required",
-        )
-        cc3.metric(
-            "Expiry risk (expired / <=90d)",
-            f"{cmd_snap['expired_batches']} / {cmd_snap['near_expiry_batches']}"
-            if cmd_snap["inventory_available"]
-            else "Unavailable",
-        )
-        cc4.metric(
-            "Assigned rep coverage",
-            f"{cmd_snap['rep_coverage_pct']:.1f}%"
-            if cmd_snap["rep_coverage_pct"] is not None
-            else "N/A",
-        )
+        with st.grid(4, gap="small"):
+            st.metric(
+                "Latest month sales",
+                format_inr(cmd_snap["latest_month_sales"]),
+                delta=f"{mom:+.1f}% MoM" if mom is not None else None,
+                border=True,
+                height="stretch",
+                chart_data=monthly_spark,
+                chart_type="area" if monthly_spark else "line",
+            )
+            st.metric(
+                "Validated overdue",
+                format_inr(cmd_snap["validated_outstanding"])
+                if cmd_snap["financial_validated"]
+                else "Validation pending",
+                delta="Reconciled ledger" if cmd_snap["financial_validated"] else "Run ledger recon",
+                delta_color="off",
+                border=True,
+                height="stretch",
+            )
+            st.metric(
+                "Expiry risk (expired / <=90d)",
+                f"{cmd_snap['expired_batches']} / {cmd_snap['near_expiry_batches']}"
+                if cmd_snap["inventory_available"]
+                else "Unavailable",
+                delta="Batch monitor" if cmd_snap["inventory_available"] else "Sync inventory",
+                delta_color="off",
+                border=True,
+                height="stretch",
+            )
+            st.metric(
+                "Unified priority alerts",
+                f"{len(bi_active):,}",
+                delta=f"{act_metrics['total_open']:,} actions · {crit_cnt:,} critical",
+                delta_color="off",
+                border=True,
+                height="stretch",
+            )
         if not cmd_snap["financial_validated"]:
             st.warning(
-                "Financial validation required: run Marg accounting reconciliation under Customer Intelligence to unlock validated receivables KPIs."
+                "Financial validation required: run Marg accounting reconciliation under Customer Intelligence to unlock validated receivables KPIs.",
+                title="Receivables reconciliation pending",
             )
         if not cmd_snap["inventory_available"]:
             st.info(
-                "Inventory source not yet synced for this snapshot — open Inventory Intelligence once to populate stock & batch metrics."
+                "Inventory source not yet synced for this snapshot — open Inventory Intelligence once to populate stock & batch metrics.",
+                title="Inventory cache not built yet",
             )
 
-        st.markdown("**Today's priority actions**")
-        if bi_active.empty:
-            st.success("Zero unresolved cross-module priority alerts.")
-        else:
-            st.dataframe(
-                bi_active[["id", "severity", "alert_type", "title", "recommended_action", "assigned_to", "status"]],
-                width="stretch",
-                height=300,
-                hide_index=True,
-                alt="Unified cross-module priority alerts",
-            )
-            can_manage = bool(current_user and has_permission(current_user.get("role"), "manage_field_visits"))
-            if can_manage:
-                amap = bi_active.set_index("id").to_dict("index")
-                with st.form("bi_alert_update_form", clear_on_submit=True):
-                    ua1, ua2, ua3 = st.columns(3)
-                    sel_al = ua1.selectbox(
-                        "Select alert",
-                        bi_active["id"].tolist(),
-                        format_func=lambda aid: f"#{aid} · [{amap[aid]['severity']}] {amap[aid]['title'][:45]}",
-                        key="cc_sel_alert_id",
-                    )
-                    new_st = ua2.selectbox("New status", list(BI_ALERT_STATUSES), index=1, key="cc_new_st")
-                    assignee = ua3.text_input("Assigned user", key="cc_assign_in")
-                    res_note = st.text_input("Resolution / action note", key="cc_note_in")
-                    if st.form_submit_button("Update alert & log action"):
-                        update_bi_alert_status(
-                            con,
-                            alert_id=int(sel_al),
-                            new_status=new_st,
-                            assigned_to=assignee or None,
-                            resolution_notes=res_note or None,
-                            acting_user_id=int(current_user["user_id"]),
-                            actor=str(current_user["username"]),
+        @st.fragment
+        def _render_command_alert_queue() -> None:
+            with st.container(border=True):
+                st.markdown("**Today's priority actions**")
+                live_alerts = load_bi_alerts(con, active_only=True)
+                if live_alerts.empty:
+                    st.success("Zero unresolved cross-module priority alerts.")
+                    return
+                sel_evt = st.dataframe(
+                    live_alerts[["id", "severity", "alert_type", "title", "recommended_action", "assigned_to", "status"]],
+                    column_config={
+                        "id": st.column_config.NumberColumn("#", format="%d", width="small"),
+                        "severity": st.column_config.TextColumn("Severity", width="small"),
+                        "status": st.column_config.TextColumn("Status", width="small"),
+                    },
+                    on_select="rerun",
+                    selection_mode="single-row",
+                    width="stretch",
+                    height=300,
+                    hide_index=True,
+                    alt="Unified cross-module priority alerts",
+                )
+                can_manage = bool(current_user and has_permission(current_user.get("role"), "manage_field_visits"))
+                if can_manage:
+                    amap = live_alerts.set_index("id").to_dict("index")
+                    sel_rows = getattr(getattr(sel_evt, "selection", None), "rows", []) or []
+                    default_aid = int(live_alerts.iloc[sel_rows[0]]["id"]) if sel_rows else int(live_alerts.iloc[0]["id"])
+                    aid_list = live_alerts["id"].tolist()
+                    with st.form("bi_alert_update_form", clear_on_submit=True):
+                        ua1, ua2, ua3 = st.columns(3, vertical_alignment="bottom")
+                        sel_al = ua1.selectbox(
+                            "Select alert (or click row above)",
+                            aid_list,
+                            index=aid_list.index(default_aid) if default_aid in aid_list else 0,
+                            format_func=lambda aid: f"#{aid} · [{amap[aid]['severity']}] {amap[aid]['title'][:42]}",
+                            key="cc_sel_alert_id",
                         )
-                        st.success(f"Updated alert #{sel_al} -> {new_st}.")
-                        st.rerun()
+                        new_st = ua2.selectbox("New status", list(BI_ALERT_STATUSES), index=1, key="cc_new_st")
+                        assignee = ua3.text_input("Assigned user", key="cc_assign_in")
+                        res_note = st.text_input("Resolution / action note", key="cc_note_in")
+                        if st.form_submit_button("Update alert & log action", type="primary"):
+                            update_bi_alert_status(
+                                con,
+                                alert_id=int(sel_al),
+                                new_status=new_st,
+                                assigned_to=assignee or None,
+                                resolution_notes=res_note or None,
+                                acting_user_id=int(current_user["user_id"]),
+                                actor=str(current_user["username"]),
+                            )
+                            st.success(f"Updated alert #{sel_al} -> {new_st}.")
+                            st.rerun()
+
+        _render_command_alert_queue()
 
     with sub_tabs[2]:
         briefing_txt = build_daily_briefing_text(

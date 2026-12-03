@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
+import threading
 from datetime import datetime
 from pathlib import Path
 
-CURRENT_SCHEMA_VERSION = 17
+CURRENT_SCHEMA_VERSION = 18
+_MIGRATION_LOCK = threading.RLock()
 
 
 def _ensure_migrations_table(con: sqlite3.Connection) -> None:
@@ -1179,6 +1181,133 @@ def _migration_17_v25_visit_tickets_and_automation(con: sqlite3.Connection) -> N
     )
 
 
+def _migration_18_v30_orders_gps_receipts_returns(con: sqlite3.Connection) -> None:
+    """Add commercial SKU catalog, mobile orders, GPS audit columns, field receipts, and return claims."""
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS product_commercial_catalog (
+            snapshot_key TEXT NOT NULL,
+            product_code TEXT NOT NULL,
+            product_name TEXT NOT NULL,
+            packing TEXT NOT NULL DEFAULT '',
+            unit TEXT NOT NULL DEFAULT '',
+            mrp REAL NOT NULL DEFAULT 0,
+            rate_ptr REAL NOT NULL DEFAULT 0,
+            prate REAL NOT NULL DEFAULT 0,
+            deal_qty REAL NOT NULL DEFAULT 0,
+            free_qty REAL NOT NULL DEFAULT 0,
+            half_scheme INTEGER NOT NULL DEFAULT 0,
+            gcode TEXT NOT NULL DEFAULT '',
+            balance_qty REAL NOT NULL DEFAULT 0,
+            free_balance_qty REAL NOT NULL DEFAULT 0,
+            PRIMARY KEY(snapshot_key, product_code)
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_comm_catalog_name ON product_commercial_catalog(snapshot_key, product_name)"
+    )
+
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS mobile_orders (
+            order_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            client_uuid TEXT UNIQUE,
+            order_date TEXT NOT NULL,
+            customer_code TEXT NOT NULL,
+            customer_name TEXT NOT NULL,
+            associate_name TEXT NOT NULL,
+            ticket_id INTEGER,
+            visit_id INTEGER,
+            gross_amount REAL NOT NULL DEFAULT 0,
+            estimated_net REAL NOT NULL DEFAULT 0,
+            total_free_qty REAL NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'Submitted',
+            notes TEXT NOT NULL DEFAULT '',
+            snapshot_key TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            exported_at TEXT
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_mobile_orders_cust ON mobile_orders(customer_code, order_date DESC)"
+    )
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS mobile_order_lines (
+            line_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id INTEGER NOT NULL,
+            product_code TEXT NOT NULL,
+            product_name TEXT NOT NULL,
+            qty REAL NOT NULL DEFAULT 0,
+            free_qty REAL NOT NULL DEFAULT 0,
+            rate_ptr REAL NOT NULL DEFAULT 0,
+            mrp REAL NOT NULL DEFAULT 0,
+            line_total REAL NOT NULL DEFAULT 0,
+            is_near_expiry INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY(order_id) REFERENCES mobile_orders(order_id) ON DELETE CASCADE
+        )"""
+    )
+
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS field_receipts (
+            receipt_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            client_uuid TEXT UNIQUE,
+            customer_code TEXT NOT NULL,
+            customer_name TEXT NOT NULL,
+            associate_name TEXT NOT NULL,
+            collected_date TEXT NOT NULL,
+            payment_mode TEXT NOT NULL DEFAULT 'UPI',
+            amount REAL NOT NULL DEFAULT 0,
+            reference_no TEXT NOT NULL DEFAULT '',
+            commitment_id INTEGER,
+            attachment_rel_path TEXT NOT NULL DEFAULT '',
+            verification_status TEXT NOT NULL DEFAULT 'Pending',
+            notes TEXT NOT NULL DEFAULT '',
+            snapshot_key TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        )"""
+    )
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS return_claims (
+            claim_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            client_uuid TEXT UNIQUE,
+            customer_code TEXT NOT NULL,
+            customer_name TEXT NOT NULL,
+            associate_name TEXT NOT NULL,
+            claim_date TEXT NOT NULL,
+            product_code TEXT NOT NULL,
+            product_name TEXT NOT NULL,
+            batch_number TEXT NOT NULL DEFAULT '',
+            expiry_date TEXT NOT NULL DEFAULT '',
+            qty REAL NOT NULL DEFAULT 0,
+            reason TEXT NOT NULL DEFAULT 'Expired',
+            attachment_rel_path TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'Open',
+            notes TEXT NOT NULL DEFAULT '',
+            snapshot_key TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        )"""
+    )
+
+    asgn_cols = {r[1] for r in con.execute("PRAGMA table_info(customer_assignments)").fetchall()}
+    for cname, ctype in [
+        ("store_lat", "REAL"),
+        ("store_lng", "REAL"),
+        ("geofence_radius_m", "INTEGER NOT NULL DEFAULT 150"),
+    ]:
+        if cname not in asgn_cols:
+            con.execute(f"ALTER TABLE customer_assignments ADD COLUMN {cname} {ctype}")
+
+    for tbl in ("field_visits", "visit_tickets"):
+        cols = {r[1] for r in con.execute(f"PRAGMA table_info({tbl})").fetchall()}
+        for cname, ctype in [
+            ("checkin_lat", "REAL"),
+            ("checkin_lng", "REAL"),
+            ("checkin_accuracy_m", "REAL"),
+            ("distance_from_store_m", "REAL"),
+            ("gps_status", "TEXT NOT NULL DEFAULT 'Unavailable'"),
+        ]:
+            if cname not in cols:
+                con.execute(f"ALTER TABLE {tbl} ADD COLUMN {cname} {ctype}")
+
+
 MIGRATIONS: list[tuple[int, str, callable]] = [
     (1, "v1.5 baseline tables and query indexes", _migration_1_v15_baseline_indexes),
     (2, "v1.6 phase 2 normalized master/lines and audit tables", _migration_2_v16_phase2_tables),
@@ -1197,6 +1326,7 @@ MIGRATIONS: list[tuple[int, str, callable]] = [
     (15, "v2.1 executive status tracking on assigned parties", _migration_15_v21_executive_party_status),
     (16, "v2.4 recurring store visit scheduling and automated segment messaging", _migration_16_v24_visit_schedule_and_messaging),
     (17, "v2.5 recurring visit tickets and server campaign automation rules", _migration_17_v25_visit_tickets_and_automation),
+    (18, "v3.0 commercial catalog, mobile order cart, GPS geofencing, field receipts, and return claims", _migration_18_v30_orders_gps_receipts_returns),
 ]
 
 
@@ -1206,27 +1336,28 @@ def run_migrations(
     backup_dir: Path | None = None,
 ) -> list[int]:
     """Run any pending schema migrations inside transactions with pre-migration backup."""
-    con.execute("PRAGMA foreign_keys = ON")
-    _ensure_migrations_table(con)
-    current = get_schema_version(con)
-    pending = [(v, name, fn) for (v, name, fn) in MIGRATIONS if v > current]
-    if not pending:
-        return []
+    with _MIGRATION_LOCK:
+        con.execute("PRAGMA foreign_keys = ON")
+        _ensure_migrations_table(con)
+        current = get_schema_version(con)
+        pending = [(v, name, fn) for (v, name, fn) in MIGRATIONS if v > current]
+        if not pending:
+            return []
 
-    if db_path is not None:
-        _backup_before_migration(con, db_path, backup_dir)
+        if db_path is not None:
+            _backup_before_migration(con, db_path, backup_dir)
 
-    applied: list[int] = []
-    for version, name, fn in pending:
-        try:
-            fn(con)
-            con.execute(
-                "INSERT INTO schema_migrations(version, name, applied_at) VALUES (?, ?, ?)",
-                (version, name, datetime.now().isoformat(timespec="seconds")),
-            )
-            con.commit()
-            applied.append(version)
-        except Exception:
-            con.rollback()
-            raise
-    return applied
+        applied: list[int] = []
+        for version, name, fn in pending:
+            try:
+                fn(con)
+                con.execute(
+                    "INSERT INTO schema_migrations(version, name, applied_at) VALUES (?, ?, ?)",
+                    (version, name, datetime.now().isoformat(timespec="seconds")),
+                )
+                con.commit()
+                applied.append(version)
+            except Exception:
+                con.rollback()
+                raise
+        return applied

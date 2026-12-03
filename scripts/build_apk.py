@@ -1,4 +1,4 @@
-"""Build signed release Android APK (dist/AaradhyaFieldCompanion-v2.5.0.apk)."""
+"""Build signed release Android APK (dist/AaradhyaFieldCompanion-v3.0.0.apk)."""
 
 from __future__ import annotations
 

@@ -10,11 +10,13 @@ import streamlit as st
 from app_modules.common import csv_download
 from core.auth import has_permission
 from core.data_quality import load_unit_conversions
-from core.database import load_snapshot_zip_bytes, log_audit_event
+from core.database import get_app_paths, load_snapshot_zip_bytes, log_audit_event
+from core.field_ops_engine import load_return_claims, update_return_claim_status
 from core.formatting import format_inr
 from core.inventory_intelligence import (
     EXPIRY_BUCKETS_ORDER,
     analyze_marg_inventory_zip,
+    build_purchase_order_proposals,
     compute_expiry_exposure_summary,
     load_inventory_batches,
     load_inventory_movements,
@@ -139,6 +141,7 @@ def render_inventory_intelligence_tab(
             "Stock overview & reconciliation",
             "Slow / non-moving & coverage",
             "Stock-outs & reorder suggestions",
+            "Company PO proposals",
             "Movement ledger",
         ]
     )
@@ -209,6 +212,52 @@ def render_inventory_intelligence_tab(
             csv_download(alerts, "aaradhya_inventory_reorder_alerts.csv", "Download stock-out & reorder CSV")
 
     with tabs[3]:
+        with st.container(border=True):
+            st.markdown("**:material/shopping_bag: Company Purchase Order (PO) Proposals**")
+            po_df = build_purchase_order_proposals(con, str(selected.snapshot_key), cfg=cfg)
+            if po_df.empty:
+                st.success("All tracked SKUs have healthy stock coverage; no reorder PO needed right now.")
+            else:
+                gcodes = sorted(po_df["gcode"].astype(str).unique().tolist())
+                sel_gcodes = st.multiselect("Filter by Company / GCODE", gcodes, default=gcodes, key="inv_po_gcode_f")
+                po_view = po_df[po_df["gcode"].isin(sel_gcodes)].copy()
+                with st.grid(3, gap="small"):
+                    st.metric("SKUs to Reorder", f"{len(po_view):,}", border=True, height="stretch")
+                    st.metric("Total Suggested Qty", f"{float(po_view['suggested_reorder_qty'].sum()):,.1f}", border=True, height="stretch")
+                    st.metric("Estimated PO Value (PRATE)", format_inr(float(po_view["est_po_value"].sum())), border=True, height="stretch")
+                show_po_cols = [
+                    c
+                    for c in [
+                        "gcode",
+                        "product_code",
+                        "product_name",
+                        "packing",
+                        "unit",
+                        "closing_qty",
+                        "stock_coverage_days",
+                        "suggested_reorder_qty",
+                        "est_purchase_rate",
+                        "est_po_value",
+                        "stock_alert_severity",
+                    ]
+                    if c in po_view.columns
+                ]
+                st.dataframe(
+                    po_view[show_po_cols],
+                    column_config={
+                        "stock_coverage_days": st.column_config.NumberColumn("Coverage (d)", format="%.1f d"),
+                        "suggested_reorder_qty": st.column_config.NumberColumn("Reorder Qty", format="%.1f"),
+                        "est_purchase_rate": st.column_config.NumberColumn("Est. PRATE", format="₹%.2f"),
+                        "est_po_value": st.column_config.NumberColumn("Est. PO Value", format="₹%.0f"),
+                    },
+                    width="stretch",
+                    height=380,
+                    hide_index=True,
+                    alt="Company PO proposals",
+                )
+                csv_download(po_view[show_po_cols], "aaradhya_company_po_proposals.csv", "Download Company PO CSV")
+
+    with tabs[4]:
         prod_q = st.text_input("Filter movements by exact product code (optional)", key="inv_mov_pcode").strip()
         mov_df = load_inventory_movements(con, str(selected.snapshot_key), product_code=prod_q or None)
         if mov_df.empty:
@@ -317,3 +366,81 @@ def render_expiry_control_tab(
                         },
                     )
                     st.success(f"Logged expiry review action for {row_b['product_name']} (Batch {row_b['batch_number']}).")
+
+    st.divider()
+
+    @st.fragment
+    def _render_return_claims_panel() -> None:
+        with st.container(border=True):
+            st.markdown("**:material/assignment_return: Field Chemist Return / Breakage / Expiry Claims**")
+            claims_df = load_return_claims(con, limit=250)
+            if claims_df.empty:
+                st.info("No chemist expiry/breakage return claims logged from the field yet.")
+                return
+            rc_evt = st.dataframe(
+                claims_df,
+                column_config={
+                    "claim_id": st.column_config.NumberColumn("#", format="%d", width="small"),
+                    "qty": st.column_config.NumberColumn("Qty", format="%.1f"),
+                    "attachment_rel_path": None,
+                },
+                on_select="rerun",
+                selection_mode="single-row",
+                width="stretch",
+                hide_index=True,
+                alt="Chemist return claims",
+            )
+            csv_download(claims_df, "aaradhya_chemist_return_claims.csv", "Download Return Claims CSV")
+            data_root = get_app_paths()["data_dir"]
+            sel_cl_rows = getattr(getattr(rc_evt, "selection", None), "rows", []) or []
+            clicked_cid = int(claims_df.iloc[sel_cl_rows[0]]["claim_id"]) if sel_cl_rows else None
+            c_att = claims_df[claims_df["attachment_rel_path"].fillna("").astype(str).str.strip() != ""]
+
+            cl1, cl2 = st.columns([1.2, 1], gap="medium")
+            with cl1:
+                if can_manage:
+                    cid_list = claims_df["claim_id"].tolist()
+                    def_c_idx = cid_list.index(clicked_cid) if clicked_cid in cid_list else 0
+                    with st.form("claim_status_update_form"):
+                        sel_uc = st.selectbox(
+                            "Select claim to update (or click row above)",
+                            cid_list,
+                            index=def_c_idx,
+                            format_func=lambda cid: (
+                                f"Claim #{cid} · {claims_df.set_index('claim_id').loc[cid, 'customer_name']} · Qty {claims_df.set_index('claim_id').loc[cid, 'qty']}"
+                            ),
+                            key="inv_claim_upd_id",
+                        )
+                        uc_st = st.segmented_control(
+                            "Claim status",
+                            ["Open", "Approved", "Settled", "Rejected"],
+                            default="Approved",
+                            key="inv_claim_upd_st",
+                        )
+                        if st.form_submit_button("Update Claim Status", type="primary"):
+                            update_return_claim_status(
+                                con,
+                                claim_id=int(sel_uc),
+                                status=uc_st or "Approved",
+                                acting_user_id=user_id,
+                            )
+                            st.success(f"Claim #{sel_uc} updated to {uc_st or 'Approved'}.")
+                            st.rerun()
+            with cl2:
+                if not c_att.empty:
+                    att_cids = c_att["claim_id"].tolist()
+                    def_a_idx = att_cids.index(clicked_cid) if clicked_cid in att_cids else 0
+                    sel_cid = st.selectbox(
+                        "Inspect claim photo",
+                        att_cids,
+                        index=def_a_idx,
+                        format_func=lambda cid: (
+                            f"Claim #{cid} · {c_att.set_index('claim_id').loc[cid, 'customer_name']} · {c_att.set_index('claim_id').loc[cid, 'product_name']}"
+                        ),
+                        key="inv_claim_img_sel",
+                    )
+                    c_rel = str(c_att.set_index("claim_id").loc[sel_cid, "attachment_rel_path"])
+                    if (data_root / c_rel).exists():
+                        st.image(str(data_root / c_rel), caption=f"Claim #{sel_cid} photo", width=340)
+
+    _render_return_claims_panel()

@@ -1,6 +1,11 @@
 package com.aaradhya.fieldcompanion.ui
 
+import android.Manifest
 import android.app.DatePickerDialog
+import android.content.Context
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationManager
 import android.os.Bundle
 import android.text.InputType
 import android.view.LayoutInflater
@@ -10,6 +15,8 @@ import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Spinner
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -37,6 +44,33 @@ class VisitFragment : Fragment() {
     private lateinit var ticketAdapter: VisitTicketAdapter
     private var chemists: List<ChemistItem> = emptyList()
     private var selectedChemistCode: String? = null
+
+    private val locationPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ -> }
+
+    private fun tryAttachOptionalGps(payload: JSONObject) {
+        val ctx = context ?: return
+        val hasFine = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) return
+        try {
+            val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
+            var best: Location? = null
+            for (prov in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
+                val loc = try { lm.getLastKnownLocation(prov) } catch (_: SecurityException) { null }
+                if (loc != null && (best == null || loc.time > best.time)) {
+                    best = loc
+                }
+            }
+            if (best != null) {
+                payload.put("checkin_lat", kotlin.math.round(best.latitude * 1_000_000.0) / 1_000_000.0)
+                payload.put("checkin_lng", kotlin.math.round(best.longitude * 1_000_000.0) / 1_000_000.0)
+                payload.put("checkin_accuracy_m", best.accuracy.toDouble())
+            }
+        } catch (_: Exception) {
+        }
+    }
 
     private val repoListener: () -> Unit = { populateData() }
 
@@ -82,6 +116,15 @@ class VisitFragment : Fragment() {
         }
 
         binding.btnSaveVisit.setOnClickListener { saveVisit() }
+
+        val ctx = requireContext()
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED
+        ) {
+            locationPermLauncher.launch(
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+            )
+        }
 
         (activity as? MainActivity)?.repo?.addListener(repoListener)
         populateData()
@@ -174,6 +217,7 @@ class VisitFragment : Fragment() {
                     .put("visit_outcome", out)
                     .put("order_value", ordVal)
                     .put("notes", notes)
+                tryAttachOptionalGps(payload)
                 repo.queueOperation("ticket_update", payload)
                 _binding?.root?.let {
                     Snackbar.make(
@@ -241,6 +285,7 @@ class VisitFragment : Fragment() {
                     .put("outcome", out)
                     .put("order_value", ordVal)
                     .put("notes", notes)
+                tryAttachOptionalGps(payload)
                 repo.queueOperation("visit_update", payload)
                 _binding?.root?.let {
                     Snackbar.make(
@@ -322,6 +367,7 @@ class VisitFragment : Fragment() {
             .put("notes", notes)
             .put("territory", chosen.territory)
         if (nextFup != null) payload.put("next_followup", nextFup)
+        tryAttachOptionalGps(payload)
 
         repo.queueOperation("visit", payload)
         b.etVisitNotes.setText("")

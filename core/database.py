@@ -215,6 +215,32 @@ def save_snapshot(
                     for _, r in result["product_master"].iterrows()
                 ],
             )
+        if "product_catalog" in result and not result["product_catalog"].empty:
+            con.executemany(
+                """INSERT OR REPLACE INTO product_commercial_catalog
+                   (snapshot_key, product_code, product_name, packing, unit, mrp, rate_ptr,
+                    prate, deal_qty, free_qty, half_scheme, gcode, balance_qty, free_balance_qty)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                [
+                    (
+                        key,
+                        str(r.product_code),
+                        str(r.product_name),
+                        str(r.packing or ""),
+                        str(r.unit or ""),
+                        float(r.mrp or 0.0),
+                        float(r.rate_ptr or 0.0),
+                        float(r.prate or 0.0),
+                        float(r.deal_qty or 0.0),
+                        float(r.free_qty or 0.0),
+                        int(r.half_scheme or 0),
+                        str(r.gcode or ""),
+                        float(r.balance_qty or 0.0),
+                        float(r.free_balance_qty or 0.0),
+                    )
+                    for _, r in result["product_catalog"].iterrows()
+                ],
+            )
         if "invoice_lines" in result and not result["invoice_lines"].empty:
             con.executemany(
                 "INSERT INTO invoice_lines(snapshot_key, invoice_key, customer_code, invoice_date, product_code, product_name, line_amount, is_unmatched_product) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -549,6 +575,35 @@ def ensure_invoice_detail(
                         for _, r in result["invoice_lines"].iterrows()
                     ],
                 )
+            cat_count = con.execute(
+                "SELECT COUNT(*) FROM product_commercial_catalog WHERE snapshot_key=?", (key,)
+            ).fetchone()[0]
+            if not cat_count and "product_catalog" in result and not result["product_catalog"].empty:
+                con.executemany(
+                    """INSERT OR IGNORE INTO product_commercial_catalog
+                       (snapshot_key, product_code, product_name, packing, unit, gcode,
+                        rate_ptr, mrp, prate, deal_qty, free_qty, half_scheme, balance_qty, free_balance_qty)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    [
+                        (
+                            key,
+                            str(r.product_code),
+                            str(r.product_name),
+                            str(r.packing),
+                            str(r.unit),
+                            str(r.gcode),
+                            float(r.rate_ptr),
+                            float(r.mrp),
+                            float(r.prate),
+                            float(r.deal_qty),
+                            float(r.free_qty),
+                            int(r.half_scheme),
+                            float(r.balance_qty),
+                            float(r.free_balance_qty),
+                        )
+                        for _, r in result["product_catalog"].iterrows()
+                    ],
+                )
             con.commit()
             return int(
                 con.execute(
@@ -558,6 +613,61 @@ def ensure_invoice_detail(
         except Exception:
             continue
     return int(count)
+
+
+def ensure_commercial_catalog(
+    con: sqlite3.Connection, archive_dir: Path, snapshot_row
+) -> int:
+    """Ensure product_commercial_catalog rows exist for snapshot_row, rebuilding from archived ZIP if needed."""
+    key = str(getattr(snapshot_row, "snapshot_key", None) or snapshot_row["snapshot_key"])
+    cnt = int(
+        con.execute(
+            "SELECT COUNT(*) FROM product_commercial_catalog WHERE snapshot_key=?", (key,)
+        ).fetchone()[0]
+    )
+    if cnt > 0:
+        return cnt
+    sha = str(getattr(snapshot_row, "sha256", None) or snapshot_row["sha256"])
+    raw = load_snapshot_zip_bytes(archive_dir, "", sha)
+    if not raw:
+        return 0
+    try:
+        result = analyze_zip(raw, "archived_snapshot.zip")
+    except Exception:
+        return 0
+    cat_df = result.get("product_catalog")
+    if cat_df is not None and not cat_df.empty:
+        con.executemany(
+            """INSERT OR IGNORE INTO product_commercial_catalog
+               (snapshot_key, product_code, product_name, packing, unit, gcode,
+                rate_ptr, mrp, prate, deal_qty, free_qty, half_scheme, balance_qty, free_balance_qty)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            [
+                (
+                    key,
+                    str(r.product_code),
+                    str(r.product_name),
+                    str(r.packing),
+                    str(r.unit),
+                    str(r.gcode),
+                    float(r.rate_ptr),
+                    float(r.mrp),
+                    float(r.prate),
+                    float(r.deal_qty),
+                    float(r.free_qty),
+                    int(r.half_scheme),
+                    float(r.balance_qty),
+                    float(r.free_balance_qty),
+                )
+                for _, r in cat_df.iterrows()
+            ],
+        )
+        con.commit()
+    return int(
+        con.execute(
+            "SELECT COUNT(*) FROM product_commercial_catalog WHERE snapshot_key=?", (key,)
+        ).fetchone()[0]
+    )
 
 
 def load_import_audit(con: sqlite3.Connection) -> pd.DataFrame:
@@ -593,15 +703,28 @@ def insert_field_visit(
     snapshot_key: str,
     territory: str = "",
     priority: str = "Medium",
+    checkin_lat: float | None = None,
+    checkin_lng: float | None = None,
+    checkin_accuracy_m: float | None = None,
     acting_user_id: int | None = None,
 ) -> int:
     """Insert a manual field visit record (requires manage_field_visits permission)."""
+    from core.field_ops_engine import evaluate_checkin_gps
+
     require_permission(con, acting_user_id, "manage_field_visits")
+    dist_m, gps_status = evaluate_checkin_gps(
+        con,
+        customer_code=customer_code,
+        checkin_lat=checkin_lat,
+        checkin_lng=checkin_lng,
+    )
     now = datetime.now().isoformat(timespec="seconds")
     cur = con.execute(
         """INSERT INTO field_visits
-           (created_at,visit_date,representative,customer_code,customer_name,purpose,status,outcome,order_value,next_followup,notes,snapshot_key,territory,priority,followup_status)
-           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+           (created_at,visit_date,representative,customer_code,customer_name,purpose,status,outcome,
+            order_value,next_followup,notes,snapshot_key,territory,priority,followup_status,
+            checkin_lat,checkin_lng,checkin_accuracy_m,distance_from_store_m,gps_status)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (
             now,
             visit_date,
@@ -618,6 +741,11 @@ def insert_field_visit(
             territory.strip(),
             priority,
             "Open" if next_followup else "None",
+            checkin_lat,
+            checkin_lng,
+            checkin_accuracy_m,
+            dist_m,
+            gps_status,
         ),
     )
     visit_id = int(cur.lastrowid)
@@ -664,9 +792,14 @@ def update_field_visit(
     order_value: float,
     notes: str,
     next_followup: str | None = None,
+    checkin_lat: float | None = None,
+    checkin_lng: float | None = None,
+    checkin_accuracy_m: float | None = None,
     acting_user_id: int | None = None,
 ) -> None:
-    """Update status, outcome, order value, and notes on an existing field visit."""
+    """Update status, outcome, order value, GPS check-in, and notes on an existing field visit."""
+    from core.field_ops_engine import evaluate_checkin_gps
+
     require_permission(con, acting_user_id, "manage_field_visits")
     row = con.execute(
         """SELECT customer_code, customer_name, visit_date, representative, snapshot_key, territory, priority
@@ -677,13 +810,39 @@ def update_field_visit(
         raise ValueError(f"Visit #{visit_id} not found.")
     ccode, cname, vdate, rep, snap_k, terr, prio = row
     nf_clean = str(next_followup).strip() if next_followup else None
+    dist_m, gps_status = evaluate_checkin_gps(
+        con,
+        customer_code=str(ccode),
+        checkin_lat=checkin_lat,
+        checkin_lng=checkin_lng,
+    )
     con.execute(
         """UPDATE field_visits
            SET status=?, outcome=?, order_value=?, notes=?,
                next_followup=COALESCE(?, next_followup),
-               followup_status=CASE WHEN ? IS NOT NULL THEN 'Open' ELSE followup_status END
+               followup_status=CASE WHEN ? IS NOT NULL THEN 'Open' ELSE followup_status END,
+               checkin_lat=COALESCE(?, checkin_lat),
+               checkin_lng=COALESCE(?, checkin_lng),
+               checkin_accuracy_m=COALESCE(?, checkin_accuracy_m),
+               distance_from_store_m=CASE WHEN ? IS NOT NULL THEN ? ELSE distance_from_store_m END,
+               gps_status=CASE WHEN ? IS NOT NULL THEN ? ELSE gps_status END
            WHERE visit_id=?""",
-        (status, outcome, float(order_value), notes.strip(), nf_clean, nf_clean, int(visit_id)),
+        (
+            status,
+            outcome,
+            float(order_value),
+            notes.strip(),
+            nf_clean,
+            nf_clean,
+            checkin_lat,
+            checkin_lng,
+            checkin_accuracy_m,
+            checkin_lat,
+            dist_m,
+            checkin_lat,
+            gps_status,
+            int(visit_id),
+        ),
     )
     if nf_clean:
         has_fup = con.execute(

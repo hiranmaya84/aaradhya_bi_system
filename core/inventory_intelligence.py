@@ -714,3 +714,56 @@ def load_inventory_movements(con: sqlite3.Connection, snapshot_key: str, product
         con,
         params=(snapshot_key,),
     )
+
+
+def build_purchase_order_proposals(
+    con: sqlite3.Connection,
+    snapshot_key: str,
+    *,
+    cfg: dict | None = None,
+) -> pd.DataFrame:
+    """
+    Build Company Purchase Order (PO) proposals by joining inventory_products
+    reorder quantities against product_commercial_catalog PRATE & unit metadata.
+    """
+    inv_df = load_inventory_products(con, snapshot_key)
+    if inv_df.empty:
+        return pd.DataFrame()
+    reord = inv_df[pd.to_numeric(inv_df["suggested_reorder_qty"], errors="coerce").fillna(0.0) > 0].copy()
+    if reord.empty:
+        return pd.DataFrame()
+
+    cat_df = pd.read_sql_query(
+        """SELECT product_code, prate, rate_ptr, mrp, gcode, packing
+           FROM product_commercial_catalog WHERE snapshot_key=?""",
+        con,
+        params=(snapshot_key,),
+    )
+    if not cat_df.empty:
+        reord = reord.merge(cat_df, on="product_code", how="left")
+    else:
+        reord["prate"] = 0.0
+        reord["rate_ptr"] = 0.0
+        reord["mrp"] = 0.0
+        reord["gcode"] = ""
+        reord["packing"] = ""
+
+    reord["prate"] = pd.to_numeric(reord["prate"], errors="coerce").fillna(0.0)
+    reord["suggested_reorder_qty"] = pd.to_numeric(reord["suggested_reorder_qty"], errors="coerce").fillna(0.0)
+    # Fallback estimate if PRATE missing: approximate unit cost from closing stock_value/closing_qty or 75% PTR
+    close_q = pd.to_numeric(reord["closing_qty"], errors="coerce").astype(float)
+    stock_v = pd.to_numeric(reord["stock_value"], errors="coerce").fillna(0.0).astype(float)
+    unit_val = pd.Series(0.0, index=reord.index, dtype=float)
+    pos_mask = close_q > 0
+    unit_val.loc[pos_mask] = (stock_v.loc[pos_mask] / close_q.loc[pos_mask]).fillna(0.0)
+    reord["est_purchase_rate"] = reord["prate"].where(
+        reord["prate"] > 0,
+        unit_val.where(unit_val > 0, pd.to_numeric(reord["rate_ptr"], errors="coerce").fillna(0.0) * 0.75),
+    ).round(2)
+    reord["est_po_value"] = (reord["suggested_reorder_qty"] * reord["est_purchase_rate"]).round(2)
+    reord["gcode"] = reord["gcode"].fillna("").astype(str).replace("", "UNASSIGNED")
+    reord = reord.sort_values(
+        by=["stock_alert_severity", "est_po_value"],
+        ascending=[True, False],
+    ).reset_index(drop=True)
+    return reord

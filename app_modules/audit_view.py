@@ -18,6 +18,11 @@ from core.backup_restore import (
     restore_from_backup_bytes,
 )
 from core.config import load_config
+from core.server_scheduler import (
+    load_watch_folder_settings,
+    run_marg_watch_folder_scan,
+    save_watch_folder_settings,
+)
 from core.data_import import analyze_zip
 from core.data_quality import (
     evaluate_snapshot_data_quality,
@@ -51,54 +56,49 @@ from core.sales_calculations import compare_snapshots_detailed
 
 
 def render_sidebar_snapshot_upload(con, archive_dir: Path, current_user: dict) -> None:
-    """Render sidebar Marg ERP9 ZIP upload, validation, and audit logging."""
+    """Render sidebar Marg ERP9 ZIP upload inside a compact popover."""
     user_id = int(current_user["user_id"])
-    actor = str(current_user["username"])
     can_upload = has_permission(current_user.get("role"), "upload_snapshot")
     with st.sidebar:
-        st.header("Snapshot management")
-        if not can_upload:
-            st.info(
-                f"Role **{current_user.get('role')}** has read-only access to snapshots."
-            )
-        else:
-            upload = st.file_uploader("Upload a new Marg ERP9 export ZIP", type=["zip"])
-            if upload is not None and st.button("Validate and import snapshot", type="primary"):
-                raw = upload.getvalue()
-                digest = hashlib.sha256(raw).hexdigest()
-                try:
-                    with st.spinner(
-                        "Extracting to temp workspace, validating tables, and recalculating customer intelligence…"
-                    ):
-                        result = analyze_zip(raw, upload.name)
-                        ok, msg = save_snapshot(
-                            con,
-                            archive_dir,
-                            result,
-                            upload.name,
-                            raw,
-                            acting_user_id=user_id,
-                        )
-                    st.session_state["last_validation_report"] = result.get("validation_report", [])
-                    st.session_state["last_validation_file"] = upload.name
-                    if ok:
-                        st.success(f"Snapshot imported: {msg}")
-                    else:
-                        st.warning(msg)
-                except Exception as e:
-                    log_import_attempt(
-                        con,
-                        source_file=upload.name,
-                        sha256=digest,
-                        snapshot_key=None,
-                        status="Failed",
-                        error_message=str(e),
-                    )
-                    st.error(f"Import failed; no snapshot was saved. {e}")
         st.divider()
-        st.caption(
-            "Snapshots are append-only. Exact duplicate ZIP hashes are rejected. Existing snapshots are never overwritten."
-        )
+        if not can_upload:
+            st.caption(f"Role `{current_user.get('role')}` · Read-only snapshots")
+        else:
+            with st.popover("Import Marg ZIP", icon=":material/upload_file:", width="stretch"):
+                upload = st.file_uploader("Upload a new Marg ERP9 export ZIP", type=["zip"])
+                if upload is not None and st.button("Validate and import snapshot", type="primary", width="stretch"):
+                    raw = upload.getvalue()
+                    digest = hashlib.sha256(raw).hexdigest()
+                    try:
+                        with st.spinner(
+                            "Extracting, validating tables, and updating intelligence…"
+                        ):
+                            result = analyze_zip(raw, upload.name)
+                            ok, msg = save_snapshot(
+                                con,
+                                archive_dir,
+                                result,
+                                upload.name,
+                                raw,
+                                acting_user_id=user_id,
+                            )
+                        st.session_state["last_validation_report"] = result.get("validation_report", [])
+                        st.session_state["last_validation_file"] = upload.name
+                        if ok:
+                            st.success(f"Snapshot imported: {msg}")
+                        else:
+                            st.warning(msg)
+                    except Exception as e:
+                        log_import_attempt(
+                            con,
+                            source_file=upload.name,
+                            sha256=digest,
+                            snapshot_key=None,
+                            status="Failed",
+                            error_message=str(e),
+                        )
+                        st.error(f"Import failed; no snapshot was saved. {e}")
+                st.caption("Snapshots are append-only; duplicate ZIP hashes are rejected.")
 
 
 def render_audit_history_tab(
@@ -556,3 +556,41 @@ def render_audit_history_tab(
                 delete_ledger_import(con, int(del_lid), actor=actor, acting_user_id=user_id)
                 st.success(f"Deleted ledger batch #{del_lid}.")
                 st.rerun()
+
+    st.divider()
+    st.subheader("Automated Marg Watch-Folder Ingestion (Zero-Touch ERP Sync)")
+    wcfg = load_watch_folder_settings(con, default_root=archive_dir.parent)
+    if has_permission(current_user.get("role"), "upload_snapshot"):
+        with st.form("marg_watch_folder_form"):
+            wc1, wc2 = st.columns([1, 3])
+            wf_en = wc1.checkbox("Enable Watch-Folder Auto-Import", value=bool(wcfg["enabled"]))
+            wf_dir = wc2.text_input("Watch Directory Path (drop Marg .zip exports here)", value=wcfg["watch_dir"])
+            wc3, wc4 = st.columns(2)
+            wf_fin = wc3.checkbox("Auto-sync Financial Reconciliation on import", value=bool(wcfg["run_financial"]))
+            wf_inv = wc4.checkbox("Auto-sync Inventory & Batch Expiry on import", value=bool(wcfg["run_inventory"]))
+            if st.form_submit_button("Save Watch-Folder Settings"):
+                save_watch_folder_settings(
+                    con,
+                    enabled=wf_en,
+                    watch_dir=wf_dir,
+                    run_financial=wf_fin,
+                    run_inventory=wf_inv,
+                )
+                st.success("Watch-folder settings saved.")
+                st.rerun()
+        if wcfg["last_scan_at"] or wcfg["last_status"]:
+            st.caption(f"Last watch-folder scan: {wcfg['last_scan_at']} — {wcfg['last_status']}")
+        if st.button("Scan Watch Folder Now", key="scan_watch_folder_now_btn"):
+            scan_res = run_marg_watch_folder_scan(
+                con,
+                archive_dir=archive_dir,
+                cfg=cfg,
+                force=True,
+                actor=actor,
+                acting_user_id=user_id,
+            )
+            st.success(f"Watch-folder scan complete: {scan_res.get('summary') or scan_res.get('reason')}")
+            if scan_res.get("imported", 0) > 0:
+                st.rerun()
+    else:
+        st.caption(f"Watch folder `{wcfg['watch_dir']}` — {'Enabled' if wcfg['enabled'] else 'Disabled'}")

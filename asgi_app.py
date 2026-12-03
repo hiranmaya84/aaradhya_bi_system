@@ -27,6 +27,7 @@ from core.mobile_sync import (
     issue_mobile_session_token,
     process_mobile_sync_batch,
     revoke_mobile_token,
+    search_mobile_catalog,
     stop_mobile_impersonation_token,
     validate_mobile_token,
 )
@@ -104,6 +105,15 @@ async def mobile_manifest(request: Request):
     )
 
 
+async def mobile_icon(request: Request):
+    fname = "icon-512.png" if "512" in request.url.path else "icon-192.png"
+    return Response(
+        content=(PWA_DIR / fname).read_bytes(),
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
 async def mobile_download_apk(request: Request):
     apk_path = ROOT_DIR / "dist" / APK_FILENAME
     if not apk_path.exists():
@@ -170,7 +180,14 @@ async def api_mobile_bootstrap(request: Request):
             return JSONResponse({"error": "Unauthorized or expired session token."}, status_code=401)
         snapshot_key = request.query_params.get("snapshot_key") or None
         cfg = load_config(ROOT_DIR / "config.yaml")
-        payload = build_mobile_bootstrap_payload(con, user=user, snapshot_key=snapshot_key, cfg=cfg)
+        paths = get_app_paths(ROOT_DIR)
+        payload = build_mobile_bootstrap_payload(
+            con,
+            user=user,
+            snapshot_key=snapshot_key,
+            cfg=cfg,
+            archive_dir=paths["archive_dir"],
+        )
         stable_json = json.dumps(
             {k: v for k, v in payload.items() if k != "synced_at"},
             sort_keys=True,
@@ -357,6 +374,69 @@ async def api_mobile_ping(request: Request):
     )
 
 
+async def api_mobile_catalog(request: Request):
+    token = _extract_bearer(request)
+    con = _open_db()
+    try:
+        user = validate_mobile_token(con, token)
+        if not user:
+            return JSONResponse({"error": "Unauthorized or expired session token."}, status_code=401)
+        q = str(request.query_params.get("q", "") or "").strip()
+        snapshot_key = request.query_params.get("snapshot_key") or None
+        limit = int(request.query_params.get("limit", "100") or 100)
+        paths = get_app_paths(ROOT_DIR)
+        items = search_mobile_catalog(
+            con,
+            query=q,
+            limit=max(1, min(limit, 500)),
+            snapshot_key=snapshot_key,
+            archive_dir=paths["archive_dir"],
+        )
+        return JSONResponse({"items": items, "count": len(items)}, status_code=200)
+    finally:
+        con.close()
+
+
+async def api_mobile_attachment(request: Request):
+    token = _extract_bearer(request)
+    kind = str(request.path_params.get("kind", "")).strip().lower()
+    try:
+        rec_id = int(request.path_params.get("rec_id", "0"))
+    except ValueError:
+        return JSONResponse({"error": "Invalid attachment ID."}, status_code=400)
+    con = _open_db()
+    try:
+        user = validate_mobile_token(con, token)
+        if not user:
+            return JSONResponse({"error": "Unauthorized or expired session token."}, status_code=401)
+        if kind == "receipt":
+            row = con.execute(
+                "SELECT customer_code, attachment_rel_path FROM field_receipts WHERE receipt_id=?",
+                (rec_id,),
+            ).fetchone()
+        elif kind == "claim":
+            row = con.execute(
+                "SELECT customer_code, attachment_rel_path FROM return_claims WHERE claim_id=?",
+                (rec_id,),
+            ).fetchone()
+        else:
+            return JSONResponse({"error": "Invalid attachment kind."}, status_code=400)
+        if not row or not str(row[1] or "").strip():
+            return JSONResponse({"error": "Attachment not found."}, status_code=404)
+        if str(user.get("role", "")) == "Sales Representative":
+            from core.mobile_sync import get_rep_assigned_customer_codes
+
+            if str(row[0] or "").strip().upper() not in get_rep_assigned_customer_codes(con, user):
+                return JSONResponse({"error": "Forbidden for this territory."}, status_code=403)
+        fpath = get_app_paths(ROOT_DIR)["data_dir"] / str(row[1])
+        if not fpath.exists() or not fpath.is_file():
+            return JSONResponse({"error": "Attachment file missing on disk."}, status_code=404)
+        mt = "image/png" if fpath.suffix.lower() == ".png" else "image/jpeg"
+        return Response(content=fpath.read_bytes(), media_type=mt)
+    finally:
+        con.close()
+
+
 def build_mobile_routes() -> list[Route]:
     return [
         Route("/mobile", mobile_redirect, methods=["GET"]),
@@ -365,11 +445,15 @@ def build_mobile_routes() -> list[Route]:
         Route("/mobile/app.js", mobile_app_js, methods=["GET"]),
         Route("/mobile/sw.js", mobile_sw_js, methods=["GET"]),
         Route("/mobile/manifest.webmanifest", mobile_manifest, methods=["GET"]),
+        Route("/mobile/icon-192.png", mobile_icon, methods=["GET"]),
+        Route("/mobile/icon-512.png", mobile_icon, methods=["GET"]),
         Route("/mobile/download/apk", mobile_download_apk, methods=["GET"]),
         Route("/api/mobile/ping", api_mobile_ping, methods=["GET"]),
         Route("/api/mobile/login", api_mobile_login, methods=["POST"]),
         Route("/api/mobile/logout", api_mobile_logout, methods=["POST"]),
         Route("/api/mobile/bootstrap", api_mobile_bootstrap, methods=["GET"]),
+        Route("/api/mobile/catalog", api_mobile_catalog, methods=["GET"]),
+        Route("/api/mobile/attachment/{kind}/{rec_id}", api_mobile_attachment, methods=["GET"]),
         Route("/api/mobile/ledger/{account_code}", api_mobile_ledger_detail, methods=["GET"]),
         Route("/api/mobile/sync", api_mobile_sync, methods=["POST"]),
         Route("/api/mobile/impersonate", api_mobile_impersonate, methods=["POST"]),

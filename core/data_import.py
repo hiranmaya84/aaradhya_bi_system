@@ -217,6 +217,29 @@ def analyze_zip(file_bytes: bytes, filename: str) -> dict:
     product_master = p[p["PRODUCT_CODE"] != ""][["PRODUCT_CODE", "PRODUCT_NAME"]].copy()
     product_master.columns = ["code", "product_name"]
 
+    p_valid = p[p["PRODUCT_CODE"] != ""].copy()
+    product_catalog = pd.DataFrame(
+        {
+            "product_code": p_valid["PRODUCT_CODE"].astype(str),
+            "product_name": p_valid["PRODUCT_NAME"].astype(str),
+            "packing": norm(p_valid["PACKING"]) if "PACKING" in p_valid.columns else "",
+            "unit": norm(p_valid["UNIT"]) if "UNIT" in p_valid.columns else "",
+            "mrp": num(p_valid["MRP"]) if "MRP" in p_valid.columns else 0.0,
+            "rate_ptr": num(p_valid["RATEA"]) if "RATEA" in p_valid.columns else 0.0,
+            "prate": num(p_valid["PRATE"]) if "PRATE" in p_valid.columns else 0.0,
+            "deal_qty": num(p_valid["DEAL"]) if "DEAL" in p_valid.columns else 0.0,
+            "free_qty": num(p_valid["FREE"]) if "FREE" in p_valid.columns else 0.0,
+            "half_scheme": (
+                norm(p_valid["HALFSCHE"]).str.upper().isin(["T", "Y", "1", "TRUE"]).astype(int)
+                if "HALFSCHE" in p_valid.columns
+                else 0
+            ),
+            "gcode": norm(p_valid["GCODE"]) if "GCODE" in p_valid.columns else "",
+            "balance_qty": num(p_valid["BALANCE"]) if "BALANCE" in p_valid.columns else 0.0,
+            "free_balance_qty": num(p_valid["FREEBAL"]) if "FREEBAL" in p_valid.columns else 0.0,
+        }
+    )
+
     line_rows = matched_lines[
         ["INVKEY", "CODEP_N", "DATE_N", "PRODUCT_CODE", "PRODUCT_NAME", "LINE_VALUE"]
     ].copy()
@@ -239,6 +262,7 @@ def analyze_zip(file_bytes: bytes, filename: str) -> dict:
         "invoices": invoice_rows,
         "customer_master": customer_master,
         "product_master": product_master,
+        "product_catalog": product_catalog,
         "invoice_lines": line_rows,
         "audit": audit,
         "warnings": warnings,

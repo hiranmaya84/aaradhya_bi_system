@@ -186,7 +186,8 @@ def load_visit_tickets(
     df = pd.read_sql_query(
         """SELECT ticket_id, customer_code, customer_name, associate_name, territory,
                   scheduled_date, gap_days, status, visit_outcome, order_value,
-                  notes, visit_id, next_ticket_id, completed_at, updated_by, updated_at, created_at
+                  notes, visit_id, next_ticket_id, completed_at, updated_by, updated_at, created_at,
+                  checkin_lat, checkin_lng, checkin_accuracy_m, distance_from_store_m, gps_status
            FROM visit_tickets
            ORDER BY CASE WHEN status IN ('Open', 'In Progress', 'Rescheduled') THEN 0 ELSE 1 END ASC,
                     scheduled_date ASC, ticket_id DESC""",
@@ -212,10 +213,13 @@ def update_visit_ticket_outcome(
     notes: str = "",
     next_followup: str | None = None,
     reschedule_date: str | None = None,
+    checkin_lat: float | None = None,
+    checkin_lng: float | None = None,
+    checkin_accuracy_m: float | None = None,
     snapshot_key: str = "",
     acting_user_id: int | None = None,
     actor: str | None = None,
-) -> dict[str, int | str | None]:
+) -> dict[str, int | str | float | None]:
     """
     Update a Visit Ticket's status & visit outcome, sync the linked field visit,
     and automatically spawn the next recurring ticket after gap_days when Completed/Missed.
@@ -253,23 +257,42 @@ def update_visit_ticket_outcome(
     completed_at = now if eff_status in ("Completed", "Missed", "Cancelled") else None
     notes_clean = notes.strip()
 
+    from core.field_ops_engine import evaluate_checkin_gps
+
     eff_visit_id = int(visit_id) if visit_id is not None else None
     fv_status = "No-show" if eff_status == "Missed" else ("Planned" if eff_status in ("Open", "Rescheduled", "In Progress") else eff_status)
     eff_date = str(reschedule_date).strip()[:10] if (eff_status == "Rescheduled" and reschedule_date) else str(sched_dt)
+    dist_m, gps_status = evaluate_checkin_gps(
+        con,
+        customer_code=str(ccode),
+        checkin_lat=checkin_lat,
+        checkin_lng=checkin_lng,
+    )
     if eff_visit_id is not None:
         con.execute(
             """UPDATE field_visits
                SET visit_date=?, status=?, outcome=?, order_value=?, notes=?,
-                   next_followup=COALESCE(?, next_followup)
+                   next_followup=COALESCE(?, next_followup),
+                   checkin_lat=COALESCE(?, checkin_lat),
+                   checkin_lng=COALESCE(?, checkin_lng),
+                   checkin_accuracy_m=COALESCE(?, checkin_accuracy_m),
+                   distance_from_store_m=CASE WHEN ? IS NOT NULL THEN ? ELSE distance_from_store_m END,
+                   gps_status=CASE WHEN ? IS NOT NULL THEN ? ELSE gps_status END
                WHERE visit_id=?""",
-            (eff_date, fv_status, eff_outcome, float(order_value), notes_clean, next_followup, eff_visit_id),
+            (
+                eff_date, fv_status, eff_outcome, float(order_value), notes_clean, next_followup,
+                checkin_lat, checkin_lng, checkin_accuracy_m,
+                checkin_lat, dist_m, checkin_lat, gps_status,
+                eff_visit_id,
+            ),
         )
     else:
         cur_fv = con.execute(
             """INSERT INTO field_visits
                (created_at,visit_date,representative,customer_code,customer_name,purpose,status,outcome,
-                order_value,next_followup,notes,snapshot_key,territory,priority,followup_status,schedule_source)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?, 'Medium', ?, 'AutoBeat')""",
+                order_value,next_followup,notes,snapshot_key,territory,priority,followup_status,schedule_source,
+                checkin_lat,checkin_lng,checkin_accuracy_m,distance_from_store_m,gps_status)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?, 'Medium', ?, 'AutoBeat', ?, ?, ?, ?, ?)""",
             (
                 now,
                 eff_date,
@@ -285,6 +308,11 @@ def update_visit_ticket_outcome(
                 snapshot_key or "",
                 terr,
                 "Open" if next_followup else "None",
+                checkin_lat,
+                checkin_lng,
+                checkin_accuracy_m,
+                dist_m,
+                gps_status,
             ),
         )
         eff_visit_id = int(cur_fv.lastrowid)
@@ -306,7 +334,12 @@ def update_visit_ticket_outcome(
     con.execute(
         """UPDATE visit_tickets
            SET status=?, visit_outcome=?, order_value=?, notes=?, visit_id=?,
-               scheduled_date=?, completed_at=?, updated_by=?, updated_at=?
+               scheduled_date=?, completed_at=?, updated_by=?, updated_at=?,
+               checkin_lat=COALESCE(?, checkin_lat),
+               checkin_lng=COALESCE(?, checkin_lng),
+               checkin_accuracy_m=COALESCE(?, checkin_accuracy_m),
+               distance_from_store_m=CASE WHEN ? IS NOT NULL THEN ? ELSE distance_from_store_m END,
+               gps_status=CASE WHEN ? IS NOT NULL THEN ? ELSE gps_status END
            WHERE ticket_id=?""",
         (
             eff_status,
@@ -318,6 +351,13 @@ def update_visit_ticket_outcome(
             completed_at,
             eff_actor,
             now,
+            checkin_lat,
+            checkin_lng,
+            checkin_accuracy_m,
+            checkin_lat,
+            dist_m,
+            checkin_lat,
+            gps_status,
             int(ticket_id),
         ),
     )

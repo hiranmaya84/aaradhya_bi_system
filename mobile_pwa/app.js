@@ -14,12 +14,76 @@
     selectedLedgerCode: null,
     selectedStatusPartyCode: null,
     selectedCampaignPartyCode: null,
+    selectedOrderPartyCode: null,
+    selectedReceiptPartyCode: null,
+    orderCartLines: [],
+    orderCatalogSearch: "",
     selectedScheduledVisitId: null,
     selectedVisitTicketId: null,
     chemistSortMode: "priority",
     showAllChemists: false,
     showAllLedgers: false
   };
+
+  function calcSchemeFreeQty(qty, dealQty, freeQty, halfScheme) {
+    const q = Number(qty || 0);
+    const d = Number(dealQty || 0);
+    const f = Number(freeQty || 0);
+    if (q <= 0 || d <= 0 || f <= 0) return 0;
+    const full = Math.floor(q / d) * f;
+    let half = 0;
+    if (halfScheme && (q % d) >= d / 2) {
+      half = f / 2;
+    }
+    return Math.round((full + half) * 100) / 100;
+  }
+
+  function getOptionalGps() {
+    return new Promise((resolve) => {
+      if (!navigator.geolocation) return resolve({});
+      try {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => resolve({
+            checkin_lat: Number(pos.coords.latitude.toFixed(6)),
+            checkin_lng: Number(pos.coords.longitude.toFixed(6)),
+            checkin_accuracy_m: Math.round(Number(pos.coords.accuracy || 0))
+          }),
+          () => resolve({}),
+          { enableHighAccuracy: true, timeout: 4000, maximumAge: 60000 }
+        );
+      } catch (_e) {
+        resolve({});
+      }
+    });
+  }
+
+  function compressImageToB64(file) {
+    return new Promise((resolve) => {
+      if (!file) return resolve("");
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          const maxDim = 960;
+          let w = img.width;
+          let h = img.height;
+          if (w > maxDim || h > maxDim) {
+            if (w >= h) { h = Math.round((h * maxDim) / w); w = maxDim; }
+            else { w = Math.round((w * maxDim) / h); h = maxDim; }
+          }
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          canvas.getContext("2d").drawImage(img, 0, 0, w, h);
+          resolve(canvas.toDataURL("image/jpeg", 0.72));
+        };
+        img.onerror = () => resolve("");
+        img.src = String(reader.result || "");
+      };
+      reader.onerror = () => resolve("");
+      reader.readAsDataURL(file);
+    });
+  }
 
   function makeUuid() {
     if (window.crypto && typeof window.crypto.randomUUID === "function") {
@@ -209,7 +273,7 @@
     ];
     const curSt = chosen.assignment_status || "Pending";
     box.classList.remove("hidden");
-    box.innerHTML = `
+    box.innerHTML = `<div class="sheet-card">
       <div class="between">
         <div>
           <strong>Update Assigned Party Status</strong>
@@ -226,7 +290,8 @@
         <textarea id="ps-notes" placeholder="Customer spoken to, order expected, payment follow-up...">${esc(chosen.assignment_notes || "")}</textarea>
         <button type="submit" class="btn-ok btn-block">Save Party Status</button>
       </form>
-    `;
+    </div>`;
+    box.onclick = (e) => { if (e.target === box) { state.selectedStatusPartyCode = null; renderChemists(); } };
     document.getElementById("btn-close-pstatus").addEventListener("click", () => {
       state.selectedStatusPartyCode = null;
       renderChemists();
@@ -285,7 +350,7 @@
     };
     const defaultTpl = tpls[0] || { name: "Quick WhatsApp", campaign_type: "Offer Scheme", message_body: "" };
     box.classList.remove("hidden");
-    box.innerHTML = `
+    box.innerHTML = `<div class="sheet-card">
       <div class="between">
         <div>
           <strong>Send Segment WhatsApp Message</strong>
@@ -304,7 +369,8 @@
       <div class="row" style="margin-top:10px;">
         <button type="button" class="btn-ok btn-sm" id="btn-wa-send">Open WhatsApp &amp; Log Offline/Sync</button>
       </div>
-    `;
+    </div>`;
+    box.onclick = (e) => { if (e.target === box) { state.selectedCampaignPartyCode = null; renderChemists(); } };
     document.getElementById("btn-close-wa").addEventListener("click", () => {
       state.selectedCampaignPartyCode = null;
       renderChemists();
@@ -342,11 +408,302 @@
     });
   }
 
+  function renderOrderCartModal(custs) {
+    const modal = document.getElementById("order-cart-modal");
+    if (!modal) return;
+    const code = state.selectedOrderPartyCode;
+    if (!code) { modal.classList.add("hidden"); modal.innerHTML = ""; return; }
+    const chosen = custs.find((c) => c.code === code);
+    if (!chosen) { modal.classList.add("hidden"); modal.innerHTML = ""; return; }
+
+    const cg = chosen.credit_guard || { warning_level: "none", reason: "" };
+    const cgBanner = cg.warning_level && cg.warning_level !== "none" && cg.reason
+      ? `<div class="banner ${cg.warning_level === "critical" ? "err" : "warn"}">${esc(cg.reason)}</div>`
+      : "";
+    const catalog = (state.pack && state.pack.catalog) || [];
+    const q = (state.orderCatalogSearch || "").trim().toLowerCase();
+    const matches = catalog.filter((s) =>
+      !q || s.product_name.toLowerCase().includes(q) || s.product_code.toLowerCase().includes(q)
+    ).slice(0, 25);
+
+    let netTotal = 0;
+    const cartRowsHtml = state.orderCartLines.map((ln, idx) => {
+      const freeQ = calcSchemeFreeQty(ln.qty, ln.deal_qty, ln.free_qty, ln.half_scheme);
+      const lineTot = Math.round(Number(ln.qty) * Number(ln.rate_ptr) * 100) / 100;
+      netTotal += lineTot;
+      return `
+        <tr>
+          <td><strong>${esc(ln.product_name)}</strong><br><span class="muted">${esc(ln.product_code)}</span></td>
+          <td class="num"><input type="number" min="1" step="1" data-cart-qty="${idx}" value="${esc(ln.qty)}" style="width:70px;padding:4px;" /></td>
+          <td class="num">${freeQ > 0 ? `+${freeQ} FREE` : "-"}</td>
+          <td class="num">${fmtInr(lineTot)}</td>
+          <td><button type="button" class="btn-secondary btn-sm" data-cart-del="${idx}">X</button></td>
+        </tr>`;
+    }).join("");
+
+    modal.classList.remove("hidden");
+    modal.innerHTML = `<div class="sheet-card">
+      <div class="between">
+        <h3>SKU Order Cart &bull; ${esc(chosen.customer_name)}</h3>
+        <button type="button" class="btn-secondary btn-sm" id="btn-close-order-modal">Close</button>
+      </div>
+      ${cgBanner}
+      <label for="ord-cat-search">Search Marg SKU Catalog (${catalog.length} active SKUs)</label>
+      <input id="ord-cat-search" value="${esc(state.orderCatalogSearch)}" placeholder="Type brand name or SKU code..." />
+      <div class="table-wrap" style="max-height:210px;overflow-y:auto;">
+        <table class="data-table">
+          <thead><tr><th>SKU</th><th class="num">PTR</th><th class="num">Scheme</th><th class="num">Stock</th><th>Add</th></tr></thead>
+          <tbody id="ord-cat-tbody">
+            ${matches.map((s) => `
+              <tr>
+                <td><strong>${esc(s.product_name)}</strong>${s.near_expiry_flag ? ` <span class="badge warn">${esc(s.near_expiry_flag)}</span>` : ""}</td>
+                <td class="num">${fmtInr(s.rate_ptr)}</td>
+                <td class="num">${s.deal_qty > 0 ? `${s.deal_qty}+${s.free_qty}` : "-"}</td>
+                <td class="num">${esc(s.balance_qty)}</td>
+                <td><button type="button" class="btn-primary btn-sm" data-add-sku="${esc(s.product_code)}">+ Add</button></td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>
+      <h4>Selected Order Lines (${state.orderCartLines.length} SKUs) &bull; Net: ${fmtInr(netTotal)}</h4>
+      ${state.orderCartLines.length ? `
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Free</th><th class="num">Total</th><th></th></tr></thead>
+          <tbody>${cartRowsHtml}</tbody>
+        </table>
+      </div>
+      <label for="ord-notes">Order remarks / delivery note</label>
+      <input id="ord-notes" placeholder="Urgent evening dispatch, cold chain, etc." />
+      <div class="row" style="margin-top:10px;">
+        <button type="button" class="btn-ok" id="btn-save-order">Save Order (${fmtInr(netTotal)})</button>
+        <button type="button" class="btn-secondary" id="btn-wa-order">Share WhatsApp Slip</button>
+      </div>` : `<div class="muted">Tap + Add on any SKU above to build an order cart.</div>`}
+    </div>`;
+    modal.onclick = (e) => { if (e.target === modal) { state.selectedOrderPartyCode = null; renderChemists(); } };
+
+    document.getElementById("btn-close-order-modal").addEventListener("click", () => {
+      state.selectedOrderPartyCode = null;
+      renderChemists();
+    });
+    const srch = document.getElementById("ord-cat-search");
+    if (srch) {
+      srch.addEventListener("input", () => {
+        state.orderCatalogSearch = srch.value;
+        const lq = (srch.value || "").trim().toLowerCase();
+        const subM = catalog.filter((s) =>
+          !lq || s.product_name.toLowerCase().includes(lq) || s.product_code.toLowerCase().includes(lq)
+        ).slice(0, 25);
+        const tbody = document.getElementById("ord-cat-tbody");
+        if (tbody) {
+          tbody.innerHTML = subM.map((s) => `
+            <tr>
+              <td><strong>${esc(s.product_name)}</strong>${s.near_expiry_flag ? ` <span class="badge warn">${esc(s.near_expiry_flag)}</span>` : ""}</td>
+              <td class="num">${fmtInr(s.rate_ptr)}</td>
+              <td class="num">${s.deal_qty > 0 ? `${s.deal_qty}+${s.free_qty}` : "-"}</td>
+              <td class="num">${esc(s.balance_qty)}</td>
+              <td><button type="button" class="btn-primary btn-sm" data-add-sku="${esc(s.product_code)}">+ Add</button></td>
+            </tr>`).join("");
+          tbody.querySelectorAll("[data-add-sku]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const sku = catalog.find((x) => x.product_code === btn.dataset.addSku);
+              if (!sku) return;
+              const ex = state.orderCartLines.find((x) => x.product_code === sku.product_code);
+              if (ex) ex.qty = Number(ex.qty) + (sku.deal_qty > 0 ? Number(sku.deal_qty) : 1);
+              else state.orderCartLines.push({
+                product_code: sku.product_code, product_name: sku.product_name,
+                qty: sku.deal_qty > 0 ? Number(sku.deal_qty) : 10,
+                rate_ptr: Number(sku.rate_ptr || 0), deal_qty: Number(sku.deal_qty || 0),
+                free_qty: Number(sku.free_qty || 0), half_scheme: Number(sku.half_scheme || 0)
+              });
+              renderOrderCartModal(custs);
+            });
+          });
+        }
+      });
+    }
+    modal.querySelectorAll("[data-add-sku]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const sku = catalog.find((x) => x.product_code === btn.dataset.addSku);
+        if (!sku) return;
+        const ex = state.orderCartLines.find((x) => x.product_code === sku.product_code);
+        if (ex) ex.qty = Number(ex.qty) + (sku.deal_qty > 0 ? Number(sku.deal_qty) : 1);
+        else state.orderCartLines.push({
+          product_code: sku.product_code,
+          product_name: sku.product_name,
+          qty: sku.deal_qty > 0 ? Number(sku.deal_qty) : 10,
+          rate_ptr: Number(sku.rate_ptr || 0),
+          deal_qty: Number(sku.deal_qty || 0),
+          free_qty: Number(sku.free_qty || 0),
+          half_scheme: Number(sku.half_scheme || 0)
+        });
+        renderOrderCartModal(custs);
+      });
+    });
+    modal.querySelectorAll("[data-cart-qty]").forEach((inp) => {
+      inp.addEventListener("change", () => {
+        const idx = Number(inp.dataset.cartQty);
+        if (state.orderCartLines[idx]) {
+          state.orderCartLines[idx].qty = Math.max(1, Number(inp.value || 1));
+          renderOrderCartModal(custs);
+        }
+      });
+    });
+    modal.querySelectorAll("[data-cart-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.orderCartLines.splice(Number(btn.dataset.cartDel), 1);
+        renderOrderCartModal(custs);
+      });
+    });
+
+    const saveBtn = document.getElementById("btn-save-order");
+    if (saveBtn) {
+      saveBtn.addEventListener("click", async () => {
+        const notes = (document.getElementById("ord-notes").value || "").trim();
+        const linesPayload = state.orderCartLines.map((ln) => {
+          const freeQ = calcSchemeFreeQty(ln.qty, ln.deal_qty, ln.free_qty, ln.half_scheme);
+          return {
+            product_code: ln.product_code,
+            product_name: ln.product_name,
+            qty: Number(ln.qty),
+            free_qty: freeQ,
+            scheme_label: ln.deal_qty > 0 ? `${ln.deal_qty}+${ln.free_qty}` : "",
+            rate_ptr: Number(ln.rate_ptr)
+          };
+        });
+        await queueOperation("order_create", {
+          order_date: todayIso(),
+          customer_code: chosen.code,
+          customer_name: chosen.customer_name,
+          lines: linesPayload,
+          notes
+        });
+        state.orderCartLines = [];
+        state.selectedOrderPartyCode = null;
+        renderChemists();
+        showBanner(`Order for ${chosen.customer_name} (${fmtInr(netTotal)}) saved offline!`, "");
+        if (navigator.onLine) await syncOutbox();
+      });
+    }
+    const waBtn = document.getElementById("btn-wa-order");
+    if (waBtn) {
+      waBtn.addEventListener("click", () => {
+        const linesTxt = state.orderCartLines.map((ln) => {
+          const fq = calcSchemeFreeQty(ln.qty, ln.deal_qty, ln.free_qty, ln.half_scheme);
+          return `- ${ln.product_name}: ${ln.qty}${fq > 0 ? ` + ${fq} FREE` : ""} @ ${fmtInr(ln.rate_ptr)}`;
+        }).join("\n");
+        const msg = `*Order Confirmation - Aaradhya Pharmaceuticals*\nParty: ${chosen.customer_name}\nDate: ${todayIso()}\n${linesTxt}\n*Est. Net Value:* ${fmtInr(netTotal)}`;
+        const digits = String(chosen.whatsapp_number || "").replace(/\D/g, "");
+        const url = digits ? `https://wa.me/${digits}?text=${encodeURIComponent(msg)}` : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+        window.open(url, "_blank");
+      });
+    }
+  }
+
+  function renderReceiptClaimModal(custs) {
+    const modal = document.getElementById("receipt-claim-modal");
+    if (!modal) return;
+    const code = state.selectedReceiptPartyCode;
+    if (!code) { modal.classList.add("hidden"); modal.innerHTML = ""; return; }
+    const chosen = custs.find((c) => c.code === code);
+    if (!chosen) { modal.classList.add("hidden"); modal.innerHTML = ""; return; }
+
+    modal.classList.remove("hidden");
+    modal.innerHTML = `<div class="sheet-card">
+      <div class="between">
+        <h3>Payment Receipt &amp; Return Claim &bull; ${esc(chosen.customer_name)}</h3>
+        <button type="button" class="btn-secondary btn-sm" id="btn-close-rc-modal">Close</button>
+      </div>
+      <form id="rc-receipt-form" style="margin-top:8px;padding-bottom:12px;border-bottom:1px solid var(--border);">
+        <h4>1. Record Collection Receipt</h4>
+        <label>Payment Mode</label>
+        <select name="payment_mode"><option>UPI</option><option>Cash</option><option>Cheque</option><option>NEFT</option></select>
+        <label>Amount Collected (INR)</label>
+        <input name="amount" type="number" min="1" step="10" required />
+        <label>UTR / Cheque Reference No</label>
+        <input name="reference_no" placeholder="UPI UTR or Cheque No" />
+        <label>Photo Proof (Optional, auto-compressed)</label>
+        <input type="file" name="proof_file" accept="image/*" capture="environment" />
+        <label>Remarks</label>
+        <input name="notes" placeholder="Collected at counter..." />
+        <button type="submit" class="btn-ok btn-block">Save Payment Receipt (Offline)</button>
+      </form>
+      <form id="rc-claim-form" style="margin-top:12px;">
+        <h4>2. Log Expiry / Breakage Return Claim</h4>
+        <label>Product Code or Name</label>
+        <input name="product_code" required placeholder="e.g. SKU code or name" />
+        <label>Batch No &amp; Expiry</label>
+        <div class="row">
+          <input name="batch_number" placeholder="Batch" style="flex:1;" />
+          <input name="expiry_date" placeholder="YYYY-MM or YYYY-MM-DD" style="flex:1;" />
+        </div>
+        <label>Qty &amp; Reason</label>
+        <div class="row">
+          <input name="qty" type="number" min="1" step="1" value="1" style="flex:1;" required />
+          <select name="reason" style="flex:1;"><option>Expired</option><option>Near Expiry</option><option>Breakage</option><option>Damaged</option></select>
+        </div>
+        <label>Photo Proof (Optional)</label>
+        <input type="file" name="claim_file" accept="image/*" capture="environment" />
+        <button type="submit" class="btn-primary btn-block">Save Return Claim (Offline)</button>
+      </form>
+    </div>`;
+    modal.onclick = (e) => { if (e.target === modal) { state.selectedReceiptPartyCode = null; renderChemists(); } };
+    document.getElementById("btn-close-rc-modal").addEventListener("click", () => {
+      state.selectedReceiptPartyCode = null;
+      renderChemists();
+    });
+    document.getElementById("rc-receipt-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const file = fd.get("proof_file");
+      const b64 = (file && file.size > 0) ? await compressImageToB64(file) : "";
+      await queueOperation("receipt_capture", {
+        customer_code: chosen.code,
+        customer_name: chosen.customer_name,
+        collected_date: todayIso(),
+        payment_mode: String(fd.get("payment_mode") || "UPI"),
+        amount: Number(fd.get("amount") || 0),
+        reference_no: String(fd.get("reference_no") || "").trim(),
+        attachment_b64: b64,
+        notes: String(fd.get("notes") || "").trim()
+      });
+      state.selectedReceiptPartyCode = null;
+      renderChemists();
+      showBanner(`Payment receipt for ${chosen.customer_name} saved offline!`, "");
+      if (navigator.onLine) await syncOutbox();
+    });
+    document.getElementById("rc-claim-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const file = fd.get("claim_file");
+      const b64 = (file && file.size > 0) ? await compressImageToB64(file) : "";
+      const pcode = String(fd.get("product_code") || "").trim();
+      await queueOperation("return_claim", {
+        customer_code: chosen.code,
+        customer_name: chosen.customer_name,
+        claim_date: todayIso(),
+        product_code: pcode,
+        product_name: pcode,
+        batch_number: String(fd.get("batch_number") || "").trim(),
+        expiry_date: String(fd.get("expiry_date") || "").trim(),
+        qty: Number(fd.get("qty") || 1),
+        reason: String(fd.get("reason") || "Expired"),
+        attachment_b64: b64
+      });
+      state.selectedReceiptPartyCode = null;
+      renderChemists();
+      showBanner(`Return claim for ${chosen.customer_name} saved offline!`, "");
+      if (navigator.onLine) await syncOutbox();
+    });
+  }
+
   function renderChemists() {
     const q = (document.getElementById("chemist-search").value || "").trim().toLowerCase();
     const custs = (state.pack && state.pack.customers) || [];
     renderPartyStatusModal(custs);
     renderWhatsappCampaignModal(custs);
+    renderOrderCartModal(custs);
+    renderReceiptClaimModal(custs);
     const today = todayIso();
     const filtered = custs.filter((c) => {
       const pStatus = c.assignment_status || "Pending";
@@ -427,9 +784,14 @@
               <div class="tile"><div class="lbl">Last Order</div><div class="val">${esc(c.days_since)}d ago</div></div>
               <div class="tile"><div class="lbl">Verified Overdue</div><div class="val ${riskClass}">${overdueTxt}</div></div>
             </div>
-            <div class="row" style="margin-top:10px;">
+            <div class="between" style="margin-top:10px;gap:6px;">
+              <button type="button" class="btn-primary btn-sm" style="flex:1;" data-take-order="${esc(c.code)}">Take Order</button>
+              <button type="button" class="btn-secondary btn-sm" data-log-visit="${esc(c.code)}">Log Visit</button>
+              <button type="button" class="btn-secondary btn-sm" data-toggle-actions="${esc(c.code)}">More &#9662;</button>
+            </div>
+            <div class="row hidden" data-extra-actions="${esc(c.code)}" style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border);">
               ${isAssigned ? `<button type="button" class="btn-ok btn-sm" data-update-status="${esc(c.code)}">Update Status</button>` : ""}
-              <button type="button" class="btn-primary btn-sm" data-log-visit="${esc(c.code)}">Log Visit</button>
+              <button type="button" class="btn-secondary btn-sm" data-log-receipt="${esc(c.code)}">Receipt / Return</button>
               <button type="button" class="btn-secondary btn-sm" data-wa-campaign="${esc(c.code)}">WhatsApp</button>
               <button type="button" class="btn-secondary btn-sm" data-view-ledger="${esc(c.code)}">Ledger</button>
               <button type="button" class="btn-secondary btn-sm" data-log-comm="${esc(c.code)}">Promise Dues</button>
@@ -444,6 +806,13 @@
     }
     box.innerHTML = html;
 
+    box.querySelectorAll("[data-toggle-actions]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const drawer = box.querySelector(`[data-extra-actions="${CSS.escape(btn.dataset.toggleActions)}"]`);
+        if (drawer) drawer.classList.toggle("hidden");
+      });
+    });
+
     const moreBtn = document.getElementById("btn-show-more-chemists");
     if (moreBtn) {
       moreBtn.addEventListener("click", () => {
@@ -456,7 +825,6 @@
       btn.addEventListener("click", () => {
         state.selectedStatusPartyCode = btn.dataset.updateStatus;
         renderChemists();
-        window.scrollTo({ top: 0, behavior: "smooth" });
       });
     });
 
@@ -464,7 +832,22 @@
       btn.addEventListener("click", () => {
         state.selectedCampaignPartyCode = btn.dataset.waCampaign;
         renderChemists();
-        window.scrollTo({ top: 0, behavior: "smooth" });
+      });
+    });
+
+    box.querySelectorAll("[data-take-order]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.selectedOrderPartyCode = btn.dataset.takeOrder;
+        state.orderCartLines = [];
+        state.orderCatalogSearch = "";
+        renderChemists();
+      });
+    });
+
+    box.querySelectorAll("[data-log-receipt]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.selectedReceiptPartyCode = btn.dataset.logReceipt;
+        renderChemists();
       });
     });
 
@@ -523,10 +906,10 @@
             <thead><tr><th>Ageing Bucket</th><th class="num">Amount (INR)</th><th class="num">Share</th></tr></thead>
             <tbody>
               ${bucketRows.map(([lbl, amt]) => {
-                const pct = bucketTotal > 0 ? `${((amt * 100) / bucketTotal).toFixed(1)}%` : "-";
-                const cls = lbl === "90+ Days" && amt > 0 ? "urg" : "";
-                return `<tr><td class="${cls}">${esc(lbl)}</td><td class="num ${cls}">${fmtInr(amt)}</td><td class="num ${cls}">${pct}</td></tr>`;
-              }).join("")}
+        const pct = bucketTotal > 0 ? `${((amt * 100) / bucketTotal).toFixed(1)}%` : "-";
+        const cls = lbl === "90+ Days" && amt > 0 ? "urg" : "";
+        return `<tr><td class="${cls}">${esc(lbl)}</td><td class="num ${cls}">${fmtInr(amt)}</td><td class="num ${cls}">${pct}</td></tr>`;
+      }).join("")}
             </tbody>
           </table>
         </div>`;
@@ -537,8 +920,8 @@
                <thead><tr><th>Bill / VCN</th><th>Inv Date</th><th>Due Date</th><th class="num">Days</th><th class="num">Orig</th><th class="num">Bal Due</th></tr></thead>
                <tbody>
                  ${chosen.open_bills.map((b) => {
-                   const urg = Number(b.overdue_days || 0) >= 90 ? "urg" : "";
-                   return `<tr>
+          const urg = Number(b.overdue_days || 0) >= 90 ? "urg" : "";
+          return `<tr>
                      <td><strong>${esc(b.vcn || b.voucher)}</strong></td>
                      <td>${esc(b.invoice_date || "-")}</td>
                      <td>${esc(b.due_date || "-")}</td>
@@ -546,7 +929,7 @@
                      <td class="num">${fmtInr(b.original_amount)}</td>
                      <td class="num ${urg}"><strong>${fmtInr(b.outstanding_balance)}</strong></td>
                    </tr>`;
-                 }).join("")}
+        }).join("")}
                </tbody>
              </table>
            </div>`
@@ -572,7 +955,7 @@
         : "";
 
       detailBox.classList.remove("hidden");
-      detailBox.innerHTML = `
+      detailBox.innerHTML = `<div class="sheet-card">
         <div class="between">
           <div>
             <strong>${esc(chosen.account_name)} (${esc(chosen.account_code)})</strong>
@@ -607,7 +990,8 @@
         ${Number(chosen.total_open_bills || 0) > (chosen.open_bills || []).length ? `<button type="button" class="btn-secondary btn-sm" id="btn-load-all-bills" style="margin-bottom:6px;">Load all ${esc(chosen.total_open_bills)} pending bills</button>` : ""}
         ${billsHtml}
         ${adjHtml}
-      `;
+      </div>`;
+      detailBox.onclick = (e) => { if (e.target === detailBox) { state.selectedLedgerCode = null; renderLedgers(); } };
       document.getElementById("btn-share-ledger").addEventListener("click", async () => {
         const rs = (v) => Math.round(Number(v || 0)).toLocaleString("en-IN");
         const padR = (s, w) => String(s ?? "").slice(0, w).padEnd(w, " ");
@@ -650,20 +1034,20 @@
         const bills = (chosen.open_bills || []).slice(0, 8);
         const billsBox = bills.length
           ? [
-              "```",
-              "┌─────────┬──────────┬───────────┐",
-              `│ ${padR("Bill No", 7)} │ ${padR("Due  Dy", 8)} │ ${padL("Bal (INR)", 9)} │`,
-              "├─────────┼──────────┼───────────┤",
-              ...bills.map((b) => {
-                const rawRef = b.vcn || b.voucher || "";
-                const ref = rawRef.length > 7 ? rawRef.slice(-7) : rawRef;
-                const dd = (b.due_date || "").length >= 10 ? b.due_date.slice(5, 10).replace("-", "/") : (b.due_date || "-");
-                const dueCol = `${dd} ${b.overdue_days}`.slice(0, 8);
-                return `│ ${padR(ref, 7)} │ ${padR(dueCol, 8)} │ ${padL(rs(b.outstanding_balance), 9)} │`;
-              }),
-              "└─────────┴──────────┴───────────┘",
-              "```"
-            ].join("\n")
+            "```",
+            "┌─────────┬──────────┬───────────┐",
+            `│ ${padR("Bill No", 7)} │ ${padR("Due  Dy", 8)} │ ${padL("Bal (INR)", 9)} │`,
+            "├─────────┼──────────┼───────────┤",
+            ...bills.map((b) => {
+              const rawRef = b.vcn || b.voucher || "";
+              const ref = rawRef.length > 7 ? rawRef.slice(-7) : rawRef;
+              const dd = (b.due_date || "").length >= 10 ? b.due_date.slice(5, 10).replace("-", "/") : (b.due_date || "-");
+              const dueCol = `${dd} ${b.overdue_days}`.slice(0, 8);
+              return `│ ${padR(ref, 7)} │ ${padR(dueCol, 8)} │ ${padL(rs(b.outstanding_balance), 9)} │`;
+            }),
+            "└─────────┴──────────┴───────────┘",
+            "```"
+          ].join("\n")
           : "_No pending open bills._";
         const msg = [
           "*AARADHYA PHARMACEUTICALS*",
@@ -687,7 +1071,7 @@
           try {
             await navigator.share({ title: `${chosen.account_name} Ledger`, text: msg });
             return;
-          } catch (_) {}
+          } catch (_) { }
         }
         if (navigator.clipboard && navigator.clipboard.writeText) {
           await navigator.clipboard.writeText(msg);
@@ -1048,12 +1432,14 @@
             const out = String(fd.get("outcome") || "Order received");
             const val = Number(fd.get("order_value") || 0);
             const notes = String(fd.get("notes") || "").trim();
+            const gps = await getOptionalGps();
             await queueOperation("ticket_update", {
               ticket_id: tid,
               status: st,
               visit_outcome: out,
               order_value: val,
-              notes
+              notes,
+              ...gps
             });
             if (st === "Completed" || st === "Missed" || st === "Cancelled") {
               state.pack.visit_tickets = (state.pack.visit_tickets || []).filter((x) => Number(x.ticket_id) !== tid);
@@ -1190,6 +1576,42 @@
   }
 
   function renderSyncAndScorecard() {
+    const actBox = document.getElementById("my-activity-list");
+    if (actBox) {
+      const ords = (state.pack && state.pack.recent_orders) || [];
+      const rcpts = (state.pack && state.pack.recent_receipts) || [];
+      const clms = (state.pack && state.pack.recent_claims) || [];
+      if (!ords.length && !rcpts.length && !clms.length) {
+        actBox.innerHTML = `<div class="muted">No orders, payment receipts, or return claims submitted yet.</div>`;
+      } else {
+        const ordHtml = ords.slice(0, 8).map((o) => `
+          <div style="padding:7px 0;border-bottom:1px solid var(--border);">
+            <div class="between">
+              <strong>Order #${esc(o.order_id)} &bull; ${esc(o.customer_name)}</strong>
+              <span class="badge ${o.status === "Exported to Marg" ? "ok" : "warn"}">${esc(o.status)}</span>
+            </div>
+            <div class="muted">${esc(o.order_date)} &bull; Net ${fmtInr(o.estimated_net)}${Number(o.total_free_qty || 0) > 0 ? ` (+${o.total_free_qty} free)` : ""}</div>
+          </div>`).join("");
+        const rcHtml = rcpts.slice(0, 8).map((r) => `
+          <div style="padding:7px 0;border-bottom:1px solid var(--border);">
+            <div class="between">
+              <strong>Receipt #${esc(r.receipt_id)} &bull; ${esc(r.customer_name)}</strong>
+              <span class="badge ${r.verification_status === "Verified" ? "ok" : (r.verification_status === "Rejected" ? "bad" : "warn")}">${esc(r.verification_status)}</span>
+            </div>
+            <div class="muted">${esc(r.collected_date)} &bull; ${esc(r.payment_mode)} ${fmtInr(r.amount)} ${r.reference_no ? `(${esc(r.reference_no)})` : ""}</div>
+          </div>`).join("");
+        const clHtml = clms.slice(0, 6).map((c) => `
+          <div style="padding:7px 0;border-bottom:1px solid var(--border);">
+            <div class="between">
+              <strong>Claim #${esc(c.claim_id)} &bull; ${esc(c.product_name)}</strong>
+              <span class="badge ${c.status === "Approved" || c.status === "Settled" ? "ok" : "warn"}">${esc(c.status)}</span>
+            </div>
+            <div class="muted">${esc(c.customer_name)} &bull; Qty ${esc(c.qty)} (${esc(c.reason)})</div>
+          </div>`).join("");
+        actBox.innerHTML = ordHtml + rcHtml + clHtml;
+      }
+    }
+
     const outBox = document.getElementById("outbox-list");
     if (!state.outbox.length) {
       outBox.innerHTML = `<div class="muted">Outbox is clear — all actions synced.</div>`;
@@ -1440,7 +1862,7 @@
       await fetch("/api/mobile/logout", {
         method: "POST",
         headers: { Authorization: `Bearer ${state.token}` }
-      }).catch(() => {});
+      }).catch(() => { });
     }
     state.token = null;
     state.user = null;
@@ -1452,7 +1874,7 @@
 
   async function init() {
     if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("/mobile/sw.js").catch(() => {});
+      navigator.serviceWorker.register("/mobile/sw.js").catch(() => { });
     }
     document.getElementById("v-date").value = todayIso();
     document.getElementById("c-date").value = todayIso();
@@ -1622,6 +2044,7 @@
       e.preventDefault();
       const ccode = document.getElementById("v-customer").value;
       const cust = ((state.pack && state.pack.customers) || []).find((c) => c.code === ccode);
+      const gps = await getOptionalGps();
       await queueOperation("visit", {
         visit_date: document.getElementById("v-date").value || todayIso(),
         customer_code: ccode,
@@ -1633,7 +2056,8 @@
         next_followup: document.getElementById("v-next-followup").value || null,
         priority: document.getElementById("v-priority").value,
         notes: document.getElementById("v-notes").value.trim(),
-        territory: cust ? cust.territory : ""
+        territory: cust ? cust.territory : "",
+        ...gps
       });
       document.getElementById("v-notes").value = "";
       document.getElementById("v-order-value").value = "0";

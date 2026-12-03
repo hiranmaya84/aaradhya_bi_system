@@ -188,6 +188,42 @@
     .banner.err { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
     .tab-pane { display: none; }
     .tab-pane.active { display: block; }
+    .sheet-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 60;
+      background: rgba(15, 23, 42, 0.56);
+      backdrop-filter: blur(2px);
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      padding: 0;
+    }
+    .sheet-card {
+      width: 100%;
+      max-width: 720px;
+      max-height: 88vh;
+      overflow-y: auto;
+      background: var(--card);
+      border-radius: 18px 18px 0 0;
+      border-top: 3px solid var(--primary);
+      padding: 16px 16px calc(20px + env(safe-area-inset-bottom, 0px));
+      box-shadow: 0 -10px 30px rgba(15, 23, 42, 0.25);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b1220;
+        --card: #111c2e;
+        --tile: #19263d;
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --border: #2a3a54;
+        --primary: #0ea5e9;
+        --primary-light: #082f49;
+      }
+      input, select, textarea { background: #19263d; color: #f1f5f9; border-color: #334155; }
+      nav.bottom-nav { background: #111c2e; }
+    }
     nav.bottom-nav {
       position: fixed;
       bottom: 0;
@@ -252,7 +288,7 @@
         <button type="submit" class="btn-primary btn-block">Sign in &amp; Download Field Pack</button>
       </form>
       <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);text-align:center;">
-        <a href="/mobile/download/apk" style="color:var(--primary);font-weight:600;font-size:0.86rem;text-decoration:none;">Download Native Android APK (v2.5.0)</a>
+        <a href="/mobile/download/apk" style="color:var(--primary);font-weight:600;font-size:0.86rem;text-decoration:none;">Download Native Android APK (v3.0.0)</a>
       </div>
     </section>
 
@@ -283,8 +319,10 @@
             <option value="area">By Area / Beat</option>
           </select>
         </div>
-        <div id="party-status-modal" class="card hidden" style="border-color:var(--primary);"></div>
-        <div id="whatsapp-campaign-modal" class="card hidden" style="border-color:#16a34a;"></div>
+        <div id="party-status-modal" class="sheet-modal hidden"></div>
+        <div id="whatsapp-campaign-modal" class="sheet-modal hidden"></div>
+        <div id="order-cart-modal" class="sheet-modal hidden"></div>
+        <div id="receipt-claim-modal" class="sheet-modal hidden"></div>
         <div id="chemist-list"></div>
       </section>
 
@@ -304,7 +342,7 @@
             <button type="button" class="btn-secondary btn-sm" data-lfilter="90plus">90+d Due</button>
           </div>
         </div>
-        <div id="ledger-detail-modal" class="card hidden" style="border-color:var(--primary);"></div>
+        <div id="ledger-detail-modal" class="sheet-modal hidden"></div>
         <div id="ledger-list"></div>
       </section>
 
@@ -411,7 +449,7 @@
           </div>
           <div class="row" style="margin-top:10px;">
             <button type="button" class="btn-secondary btn-sm" id="btn-logout">Sign out</button>
-            <a href="/mobile/download/apk" class="btn-secondary btn-sm" style="text-decoration:none;display:inline-flex;align-items:center;">Android APK (v2.3.0)</a>
+            <a href="/mobile/download/apk" class="btn-secondary btn-sm" style="text-decoration:none;display:inline-flex;align-items:center;">Android APK (v3.0.0)</a>
           </div>
         </div>
         <div id="admin-imp-card" class="card hidden" style="border-color:var(--primary);">
@@ -423,6 +461,10 @@
             <button type="button" class="btn-primary btn-sm" id="btn-imp-start">Switch User</button>
             <button type="button" class="btn-secondary btn-sm hidden" id="btn-imp-stop-card">Return to Admin</button>
           </div>
+        </div>
+        <div class="card">
+          <h3>My Orders, Receipts &amp; Claims</h3>
+          <div id="my-activity-list" class="muted">Sync pack to view recent field submissions.</div>
         </div>
         <div class="card">
           <h3>Pending Offline Outbox</h3>

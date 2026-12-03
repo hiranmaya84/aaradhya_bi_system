@@ -15,6 +15,58 @@ data class ImpersonatableUser(
     val role: String
 )
 
+data class CreditGuardInfo(
+    val status: String = "OK",
+    val utilizationPct: Double? = null,
+    val creditLimit: Double? = null,
+    val totalOutstanding: Double = 0.0,
+    val d90Plus: Double = 0.0,
+    val warningMessage: String = "",
+    val blockOrders: Boolean = false
+)
+
+data class CatalogSkuItem(
+    val productCode: String,
+    val productName: String,
+    val packing: String = "",
+    val unit: String = "",
+    val gcode: String = "",
+    val ratePtr: Double = 0.0,
+    val mrp: Double = 0.0,
+    val dealQty: Double = 0.0,
+    val freeQty: Double = 0.0,
+    val halfScheme: Int = 0,
+    val balanceQty: Double = 0.0,
+    val nearExpiryFlag: String = ""
+)
+
+object FieldOpsCalculator {
+    fun calcSchemeFreeQty(
+        qty: Double,
+        dealQty: Double,
+        freeQty: Double,
+        halfScheme: Boolean = false
+    ): Double {
+        if (qty <= 0.0 || dealQty <= 0.0 || freeQty <= 0.0) return 0.0
+        val full = kotlin.math.floor(qty / dealQty) * freeQty
+        val rem = qty % dealQty
+        val half = if (halfScheme && rem >= (dealQty / 2.0)) (freeQty / 2.0) else 0.0
+        return kotlin.math.round((full + half) * 100.0) / 100.0
+    }
+
+    fun haversineMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val r = 6371000.0
+        val p1 = Math.toRadians(lat1)
+        val p2 = Math.toRadians(lat2)
+        val dp = Math.toRadians(lat2 - lat1)
+        val dl = Math.toRadians(lon2 - lon1)
+        val a = kotlin.math.sin(dp / 2.0) * kotlin.math.sin(dp / 2.0) +
+            kotlin.math.cos(p1) * kotlin.math.cos(p2) *
+            kotlin.math.sin(dl / 2.0) * kotlin.math.sin(dl / 2.0)
+        return 2.0 * r * kotlin.math.atan2(kotlin.math.sqrt(a), kotlin.math.sqrt(1.0 - a))
+    }
+}
+
 data class ChemistItem(
     val code: String,
     val customerName: String,
@@ -38,7 +90,8 @@ data class ChemistItem(
     val visitGapDays: Int = 0,
     val nextVisitDate: String = "",
     val whatsappNumber: String = "",
-    val topSkus: List<String> = emptyList()
+    val topSkus: List<String> = emptyList(),
+    val creditGuard: CreditGuardInfo = CreditGuardInfo()
 )
 
 data class ScheduledVisitItem(
@@ -226,6 +279,8 @@ data class BootstrapPack(
     val scheduledVisits: List<ScheduledVisitItem> = emptyList(),
     val visitTickets: List<VisitTicketItem> = emptyList(),
     val messageTemplates: List<MessageTemplateItem> = emptyList(),
+    val catalog: List<CatalogSkuItem> = emptyList(),
+    val recentActivity: List<SimpleRowItem> = emptyList(),
     val partyStatusOptions: List<String> = listOf(
         "Pending",
         "In Progress",

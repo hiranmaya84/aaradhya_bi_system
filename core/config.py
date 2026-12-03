@@ -8,7 +8,7 @@ from typing import Any
 
 import yaml
 
-APP_VERSION = "2.5.0"
+APP_VERSION = "3.0.0"
 APK_FILENAME = f"AaradhyaFieldCompanion-v{APP_VERSION}.apk"
 RELEASE_ROOT_NAME = f"aaradhya_bi_system_v{APP_VERSION}"
 
@@ -63,6 +63,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "high_overdue_threshold": 25000.0,
         "critical_overdue_threshold": 75000.0,
         "commitment_overdue_grace_days": 1,
+    },
+    "field_ops": {
+        "default_geofence_radius_m": 150,
+        "warn_credit_utilization_pct": 85.0,
+        "block_orders_on_critical_credit": False,
     },
     "marg_schema": {
         "mapping_version": "1.9.0",

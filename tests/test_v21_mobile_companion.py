@@ -75,7 +75,7 @@ def _seed_env(tmp_path: Path):
 def test_migration_v15_and_token_lifecycle(tmp_path: Path):
     con, _, _, _, _, admin_id, _ = _seed_env(tmp_path)
     try:
-        assert get_schema_version(con) == CURRENT_SCHEMA_VERSION == 17
+        assert get_schema_version(con) == CURRENT_SCHEMA_VERSION == 18
         tables = {
             r[0]
             for r in con.execute(
@@ -1410,9 +1410,9 @@ def test_scenario3_saturday_evening_management_status_report(tmp_path: Path):
 def test_pwa_contract_and_version_consistency():
     from core.config import APK_FILENAME, APP_VERSION, RELEASE_ROOT_NAME
 
-    assert APP_VERSION == "2.5.0"
-    assert APK_FILENAME == "AaradhyaFieldCompanion-v2.5.0.apk"
-    assert RELEASE_ROOT_NAME == "aaradhya_bi_system_v2.5.0"
+    assert APP_VERSION == "3.0.0"
+    assert APK_FILENAME == "AaradhyaFieldCompanion-v3.0.0.apk"
+    assert RELEASE_ROOT_NAME == "aaradhya_bi_system_v3.0.0"
 
     pwa_dir = PROJECT_ROOT / "mobile_pwa"
     sw_txt = (pwa_dir / "sw.js").read_text(encoding="utf-8")
@@ -1421,7 +1421,20 @@ def test_pwa_contract_and_version_consistency():
 
     assert f"v{APP_VERSION}" in sw_txt
     assert f"v{APP_VERSION}" in idx_txt
-    for hook in ("visit-tickets-list", "scheduled-visits-list", "whatsapp-campaign-modal"):
+    for hook in (
+        "visit-tickets-list",
+        "scheduled-visits-list",
+        "whatsapp-campaign-modal",
+        "order-cart-modal",
+        "receipt-claim-modal",
+    ):
         assert hook in idx_txt and hook in app_js
-    for etype in ("ticket_update", "visit_update", "message_log"):
+    for etype in (
+        "ticket_update",
+        "visit_update",
+        "message_log",
+        "order_create",
+        "receipt_capture",
+        "return_claim",
+    ):
         assert etype in app_js

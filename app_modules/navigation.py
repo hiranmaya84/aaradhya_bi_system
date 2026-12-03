@@ -20,74 +20,96 @@ from core.auth import (
 )
 
 
+_SECTION_LABELS: dict[str, str] = {
+    "Management Dashboard": "Management Dashboard  [Overview]",
+    "Sales Intelligence": "Sales Intelligence",
+    "Customer Intelligence": "Customer & Credit Intelligence",
+    "Product Intelligence": "Product & Margin Intelligence",
+    "Inventory Intelligence": "Inventory & Company POs",
+    "Expiry & Batch Control": "Expiry & Return Claims",
+    "Sales Team & Territory": "Sales Team, Beats & Orders",
+    "Action Centre": "Priority Action Centre",
+    "Messaging & Campaigns": "WhatsApp & Campaigns",
+    "Mobile Field App": "Mobile Field Companion",
+    "Reports & Alerts": "Reports & Digests",
+    "Data & Audit Centre": "Data Import & Audit",
+    "Settings & Administration": "Settings & Admin",
+    "Help & Report Guide": "Help & Report Guide",
+}
+
+
 def render_first_admin_setup(con, *, db_path: object | None = None) -> None:
     """Render first-run initial Administrator account creation screen and halt."""
-    st.subheader("Initial Administrator Setup Required")
-    st.caption(
-        "Authentication is mandatory for every Aaradhya BI session. "
-        "Create the initial Administrator account to unlock setup and data import."
-    )
-    if db_path is not None:
-        st.caption(f"Active database: `{db_path}`")
-    with st.form("first_admin_setup_form"):
-        username = st.text_input("Administrator username")
-        display_name = st.text_input("Display name")
-        password = st.text_input(
-            f"Password ({MIN_PASSWORD_LENGTH}-{MAX_PASSWORD_LENGTH} characters)",
-            type="password",
-        )
-        password_confirmation = st.text_input("Confirm password", type="password")
-        if st.form_submit_button("Create Administrator account", type="primary"):
-            try:
-                user_id = create_first_admin(
-                    con,
-                    username=username,
-                    display_name=display_name,
-                    password=password,
-                    password_confirmation=password_confirmation,
+    _, mid, _ = st.columns([1, 1.5, 1])
+    with mid:
+        with st.container(border=True):
+            st.subheader(":material/admin_panel_settings: Initial Administrator Setup Required")
+            st.caption(
+                "Authentication is required for every Aaradhya BI session. "
+                "Create the primary Administrator account to unlock setup and Marg ZIP imports."
+            )
+            with st.form("first_admin_setup_form"):
+                username = st.text_input("Administrator username")
+                display_name = st.text_input("Display name")
+                password = st.text_input(
+                    f"Password ({MIN_PASSWORD_LENGTH}-{MAX_PASSWORD_LENGTH} characters)",
+                    type="password",
                 )
-                st.session_state.pop("current_user", None)
-                st.session_state["first_admin_created_msg"] = (
-                    f"Administrator '{username.strip().lower()}' (#{user_id}) created. Sign in below to continue."
-                )
-                st.rerun()
-            except Exception as exc:
-                st.error(str(exc))
+                password_confirmation = st.text_input("Confirm password", type="password")
+                if st.form_submit_button("Create Administrator account", type="primary", width="stretch"):
+                    try:
+                        user_id = create_first_admin(
+                            con,
+                            username=username,
+                            display_name=display_name,
+                            password=password,
+                            password_confirmation=password_confirmation,
+                        )
+                        st.session_state.pop("current_user", None)
+                        st.session_state["first_admin_created_msg"] = (
+                            f"Administrator '{username.strip().lower()}' (#{user_id}) created. Sign in below to continue."
+                        )
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc))
+            if db_path is not None:
+                st.caption(f"Database: `{db_path}`")
     st.stop()
 
 
 def render_login_screen(con, *, db_path: object | None = None) -> None:
     """Render mandatory login form (and local-machine admin recovery guidance if locked out)."""
-    st.subheader("Sign in required")
-    st.caption("Authentication is required for every Aaradhya BI session.")
-    if "first_admin_created_msg" in st.session_state:
-        st.success(st.session_state.pop("first_admin_created_msg"))
-    if count_active_admins(con) == 0:
-        st.warning(
-            "No active Administrator account is currently enabled. "
-            "Run `python scripts/recover_admin.py --username <your-username>` on the local host machine to recover Administrator access."
-        )
-    with st.form("rbac_login_form"):
-        uname = st.text_input("Username")
-        pw = st.text_input("Password", type="password")
-        if st.form_submit_button("Sign in", type="primary"):
-            user = authenticate_user(con, uname, pw)
-            if user is None:
-                st.error("Invalid username or password, or account inactive.")
-            else:
-                st.session_state["current_user"] = user
-                st.rerun()
-    if db_path is not None:
-        st.caption(f"Active database: `{db_path}`")
-    with st.expander("Trouble signing in or upgrading from an older folder?"):
-        st.markdown(
-            "- Sign in with your **Username** (case-insensitive), not your Display Name.\n"
-            "- Each release/working directory stores its own `data/aaradhya_intelligence.sqlite` and `snapshots/` folder. "
-            "If you created credentials in another folder (such as `dist/...`), copy that folder's `data/` and `snapshots/` "
-            "or restore its full backup ZIP after signing in.\n"
-            "- On the host machine, you can reset or restore an Administrator account anytime via:\n"
-            "  `python scripts/recover_admin.py --username <your-username>`"
-        )
+    _, mid, _ = st.columns([1, 1.35, 1])
+    with mid:
+        with st.container(border=True):
+            st.subheader(":material/lock: Sign in required")
+            st.caption("Aaradhya Pharmaceuticals · Sales, Inventory & Field Operations Suite")
+            if "first_admin_created_msg" in st.session_state:
+                st.success(st.session_state.pop("first_admin_created_msg"))
+            if count_active_admins(con) == 0:
+                st.warning(
+                    "No active Administrator account is currently enabled. "
+                    "Run `python scripts/recover_admin.py --username <your-username>` on the host machine to recover access."
+                )
+            with st.form("rbac_login_form"):
+                uname = st.text_input("Username")
+                pw = st.text_input("Password", type="password")
+                if st.form_submit_button("Sign in", type="primary", width="stretch"):
+                    user = authenticate_user(con, uname, pw)
+                    if user is None:
+                        st.error("Invalid username or password, or account inactive.")
+                    else:
+                        st.session_state["current_user"] = user
+                        st.rerun()
+            if db_path is not None:
+                st.caption(f"Active database: `{db_path}`")
+            with st.expander("Trouble signing in or upgrading?"):
+                st.markdown(
+                    "- Sign in with your **Username** (case-insensitive), not your Display Name.\n"
+                    "- Each release folder stores its own `data/aaradhya_intelligence.sqlite` and `snapshots/` folder.\n"
+                    "- On the host machine, reset or restore an Administrator anytime via:\n"
+                    "  `python scripts/recover_admin.py --username <your-username>`"
+                )
     st.stop()
 
 
@@ -168,5 +190,6 @@ def resolve_user_and_navigation(con, *, db_path: object | None = None) -> tuple[
             allowed,
             index=default_idx,
             key="main_nav_section",
+            label_visibility="collapsed",
         )
     return valid_user, selected_section

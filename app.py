@@ -62,12 +62,6 @@ SEED_ZIP = PATHS["seed_zip"]
 LOGGER = configure_file_logger(LOG_DIR)
 CON = get_db_connection(str(DB_PATH), str(DATA_DIR), str(ARCHIVE_DIR), str(BACKUP_DIR))
 
-st.title("Aaradhya Retail Chemist Intelligence")
-st.caption(
-    f"Standalone Marg ERP9 export intelligence + field visit management · Snapshot-preserving · SQLite-backed · App v{APP_VERSION} · Scoring methodology "
-    + METHOD_VERSION
-)
-
 current_user, selected_section = resolve_user_and_navigation(CON, db_path=DB_PATH)
 user_id = int(current_user["user_id"])
 actor = str(current_user["username"])
@@ -92,17 +86,18 @@ if snaps.empty and SEED_ZIP.exists():
             "Initial Marg snapshot has not been imported yet. Sign in with snapshot import permissions to seed Snapshot 01."
         )
 
-if selected_section == "Settings & Administration":
-    render_settings_admin_section(
-        CON,
-        CFG,
-        config_path=APP_DIR / "config.yaml",
-        log_dir=LOG_DIR,
-        current_user=current_user,
-    )
-    st.stop()
-
-if selected_section == "Help & Report Guide":
+if selected_section in ("Settings & Administration", "Help & Report Guide"):
+    st.markdown(f"## Aaradhya BI · `{selected_section}`")
+    st.caption(f"Aaradhya Pharmaceuticals · App v{APP_VERSION} · Scoring {METHOD_VERSION}")
+    if selected_section == "Settings & Administration":
+        render_settings_admin_section(
+            CON,
+            CFG,
+            config_path=APP_DIR / "config.yaml",
+            log_dir=LOG_DIR,
+            current_user=current_user,
+        )
+        st.stop()
     render_help_guide_section(
         help_md_path=APP_DIR / "docs" / "USER_REPORTS_HELP.md",
         cfg=CFG,
@@ -111,14 +106,20 @@ if selected_section == "Help & Report Guide":
     st.stop()
 
 if snaps.empty:
+    st.markdown(f"## Aaradhya BI · `{selected_section}`")
     st.info("Upload your first Marg ERP9 export ZIP from the sidebar to create Snapshot 01.")
     st.stop()
 
-choice_idx = st.selectbox(
-    "Review snapshot",
-    snaps.index.tolist(),
-    format_func=lambda i: f"{snaps.loc[i, 'uploaded_at']} · {snaps.loc[i, 'source_file']} · cutoff {snaps.loc[i, 'cutoff_date']}",
-)
+hdr_left, hdr_right = st.columns([2.4, 1.1], vertical_alignment="bottom")
+with hdr_left:
+    st.markdown(f"## Aaradhya BI · `{selected_section}`")
+    st.caption(f"Aaradhya Pharmaceuticals · App v{APP_VERSION} · Scoring {METHOD_VERSION}")
+with hdr_right:
+    choice_idx = st.selectbox(
+        "Active Marg snapshot",
+        snaps.index.tolist(),
+        format_func=lambda i: f"Cutoff {snaps.loc[i, 'cutoff_date']} · {snaps.loc[i, 'source_file']}",
+    )
 selected = snaps.loc[choice_idx]
 key = selected.snapshot_key
 cust = load_customers(CON, key)
@@ -240,6 +241,9 @@ elif selected_section == "Data & Audit Centre":
     )
 
 st.divider()
-st.caption(
-    "Important: Behaviour and opportunity scores are provisional transaction-derived indicators. No credit score is produced. Customer motivations, satisfaction and competitor relationships are not inferred. Product line values use dis.AMMMOUNT and are not represented as reconciled accounting sales."
-)
+with st.expander("Accounting & Scoring Disclosures", expanded=False):
+    st.caption(
+        "Behaviour and opportunity scores are provisional transaction-derived indicators. "
+        "No credit score is produced. Customer motivations, satisfaction and competitor relationships are not inferred. "
+        "Product line values use dis.AMMMOUNT and are not represented as reconciled accounting sales."
+    )

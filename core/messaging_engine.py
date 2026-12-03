@@ -943,6 +943,7 @@ def execute_campaign_automation_rule(
     snapshot_key: str,
     cust_df: pd.DataFrame,
     rule: dict[str, Any],
+    now_dt: datetime | None = None,
     actor: str = "server_scheduler",
 ) -> dict[str, Any]:
     """Execute one server-side campaign automation rule: send/queue messages & create rep action tasks."""
@@ -977,8 +978,9 @@ def execute_campaign_automation_rule(
         template_override=tpl_override,
     )
 
-    today_str = datetime.now().strftime("%Y-%m-%d")
-    now_iso = datetime.now().isoformat(timespec="seconds")
+    ref_dt = now_dt or datetime.now()
+    today_str = ref_dt.strftime("%Y-%m-%d")
+    now_iso = ref_dt.isoformat(timespec="seconds")
     wcfg = load_messaging_webhook_settings(con)
     use_webhook = bool(wcfg.get("webhook_enabled") and str(wcfg.get("webhook_url") or "").strip())
 
@@ -1122,6 +1124,7 @@ def run_due_server_campaign_automations(
                     snapshot_key=snapshot_key,
                     cust_df=cust_df,
                     rule=rule,
+                    now_dt=cur_dt,
                     actor=actor,
                 )
             )

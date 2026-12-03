@@ -6,8 +6,10 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.aaradhya.fieldcompanion.model.AssignedActionItem
 import com.aaradhya.fieldcompanion.model.BootstrapPack
+import com.aaradhya.fieldcompanion.model.CatalogSkuItem
 import com.aaradhya.fieldcompanion.model.ChemistItem
 import com.aaradhya.fieldcompanion.model.CommitmentItem
+import com.aaradhya.fieldcompanion.model.CreditGuardInfo
 import com.aaradhya.fieldcompanion.model.ExpiryBatchItem
 import com.aaradhya.fieldcompanion.model.FollowupItem
 import com.aaradhya.fieldcompanion.model.ImpersonatableUser
@@ -26,7 +28,7 @@ import java.text.NumberFormat
 import java.util.Locale
 
 class MobileDbHelper(context: Context) :
-    SQLiteOpenHelper(context, "aaradhya_field_cache.sqlite", null, 5) {
+    SQLiteOpenHelper(context, "aaradhya_field_cache.sqlite", null, 7) {
 
     override fun onCreate(db: SQLiteDatabase) {
         createOutboxTable(db)
@@ -77,6 +79,18 @@ class MobileDbHelper(context: Context) :
             } catch (_: Exception) {
             }
         }
+        if (oldVersion < 7) {
+            for (stmt in listOf(
+                "ALTER TABLE pack_meta ADD COLUMN catalog_json TEXT NOT NULL DEFAULT '[]'",
+                "ALTER TABLE pack_meta ADD COLUMN recent_activity_json TEXT NOT NULL DEFAULT '[]'",
+                "ALTER TABLE cached_customers ADD COLUMN credit_guard_json TEXT NOT NULL DEFAULT '{}'"
+            )) {
+                try {
+                    db.execSQL(stmt)
+                } catch (_: Exception) {
+                }
+            }
+        }
     }
 
     private fun createOutboxTable(db: SQLiteDatabase) {
@@ -106,6 +120,8 @@ class MobileDbHelper(context: Context) :
                 scheduled_visits_json TEXT NOT NULL DEFAULT '[]',
                 visit_tickets_json TEXT NOT NULL DEFAULT '[]',
                 message_templates_json TEXT NOT NULL DEFAULT '[]',
+                catalog_json TEXT NOT NULL DEFAULT '[]',
+                recent_activity_json TEXT NOT NULL DEFAULT '[]',
                 updated_at TEXT NOT NULL
             )"""
         )
@@ -134,7 +150,8 @@ class MobileDbHelper(context: Context) :
                 visit_gap_days INTEGER NOT NULL DEFAULT 0,
                 next_visit_date TEXT NOT NULL DEFAULT '',
                 whatsapp_number TEXT NOT NULL DEFAULT '',
-                top_skus_json TEXT NOT NULL
+                top_skus_json TEXT NOT NULL,
+                credit_guard_json TEXT NOT NULL DEFAULT '{}'
             )"""
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_cached_cust_ord ON cached_customers(sort_ord)")
@@ -269,6 +286,38 @@ class MobileDbHelper(context: Context) :
         val snapKey = snap?.optString("snapshot_key") ?: ""
         val cutoff = snap?.optString("cutoff_date") ?: "No snapshot"
 
+        val recentActArr = JSONArray()
+        val ords = root.optJSONArray("recent_orders") ?: JSONArray()
+        for (i in 0 until minOf(ords.length(), 15)) {
+            val o = ords.getJSONObject(i)
+            recentActArr.put(
+                JSONObject()
+                    .put("id", "ord-${o.optInt("order_id")}")
+                    .put("title", "Order #${o.optInt("order_id")} · ${o.optString("customer_name")} (${o.optString("status")})")
+                    .put("subtitle", "${o.optString("order_date")} · Net ${formatInr(o.optDouble("estimated_net", 0.0))} (+${o.optDouble("total_free_qty", 0.0)} free)")
+            )
+        }
+        val rcpts = root.optJSONArray("recent_receipts") ?: JSONArray()
+        for (i in 0 until minOf(rcpts.length(), 15)) {
+            val o = rcpts.getJSONObject(i)
+            recentActArr.put(
+                JSONObject()
+                    .put("id", "rcpt-${o.optInt("receipt_id")}")
+                    .put("title", "Receipt #${o.optInt("receipt_id")} · ${o.optString("customer_name")} (${o.optString("verification_status")})")
+                    .put("subtitle", "${o.optString("collected_date")} · ${o.optString("payment_mode")} ${formatInr(o.optDouble("amount", 0.0))}")
+            )
+        }
+        val clms = root.optJSONArray("recent_claims") ?: JSONArray()
+        for (i in 0 until minOf(clms.length(), 10)) {
+            val o = clms.getJSONObject(i)
+            recentActArr.put(
+                JSONObject()
+                    .put("id", "clm-${o.optInt("claim_id")}")
+                    .put("title", "Claim #${o.optInt("claim_id")} · ${o.optString("product_name")} (${o.optString("status")})")
+                    .put("subtitle", "${o.optString("customer_name")} · Qty ${o.optDouble("qty", 0.0)} (${o.optString("reason")})")
+            )
+        }
+
         val metaCv = ContentValues().apply {
             put("id", 1)
             put("synced_at", root.optString("synced_at"))
@@ -282,6 +331,8 @@ class MobileDbHelper(context: Context) :
             put("scheduled_visits_json", (root.optJSONArray("scheduled_visits") ?: JSONArray()).toString())
             put("visit_tickets_json", (root.optJSONArray("visit_tickets") ?: JSONArray()).toString())
             put("message_templates_json", (root.optJSONArray("message_templates") ?: JSONArray()).toString())
+            put("catalog_json", (root.optJSONArray("catalog") ?: JSONArray()).toString())
+            put("recent_activity_json", recentActArr.toString())
             put("updated_at", updatedAt)
         }
         db.insertWithOnConflict("pack_meta", null, metaCv, SQLiteDatabase.CONFLICT_REPLACE)
@@ -327,6 +378,7 @@ class MobileDbHelper(context: Context) :
                 put("next_visit_date", o.optString("next_visit_date", ""))
                 put("whatsapp_number", o.optString("whatsapp_number", ""))
                 put("top_skus_json", (o.optJSONArray("top_skus") ?: JSONArray()).toString())
+                put("credit_guard_json", (o.optJSONObject("credit_guard") ?: JSONObject()).toString())
             }
             db.insertWithOnConflict("cached_customers", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
         }
@@ -504,11 +556,14 @@ class MobileDbHelper(context: Context) :
         var schedRaw = "[]"
         var ticketRaw = "[]"
         var tplRaw = "[]"
+        var catRaw = "[]"
+        var actRaw = "[]"
 
         val hasMeta = db.rawQuery(
             """SELECT synced_at, snapshot_key, cutoff_date, scorecard_json, party_status_opts_json,
                       comm_status_opts_json, imp_users_json, recent_visits_json,
-                      scheduled_visits_json, visit_tickets_json, message_templates_json
+                      scheduled_visits_json, visit_tickets_json, message_templates_json,
+                      catalog_json, recent_activity_json
                FROM pack_meta WHERE id = 1""",
             null
         ).use { cur ->
@@ -524,6 +579,8 @@ class MobileDbHelper(context: Context) :
             schedRaw = cur.getString(8) ?: "[]"
             ticketRaw = cur.getString(9) ?: "[]"
             tplRaw = cur.getString(10) ?: "[]"
+            catRaw = cur.getString(11) ?: "[]"
+            actRaw = cur.getString(12) ?: "[]"
             true
         }
         if (!hasMeta) return null
@@ -534,13 +591,23 @@ class MobileDbHelper(context: Context) :
                       last_purchase, segment, total_sales, reconciliation_status, verified_overdue,
                       bucket_90_plus, financial_risk_band, assignment_status, assignment_notes,
                       status_updated_at, status_updated_by, first_visit_date, visit_gap_days,
-                      next_visit_date, whatsapp_number, top_skus_json
+                      next_visit_date, whatsapp_number, top_skus_json, credit_guard_json
                FROM cached_customers ORDER BY sort_ord ASC""",
             null
         ).use { cur ->
             while (cur.moveToNext()) {
                 val skuArr = try { JSONArray(cur.getString(22) ?: "[]") } catch (_: Exception) { JSONArray() }
                 val topSkus = (0 until skuArr.length()).mapNotNull { i -> skuArr.optString(i).takeIf { it.isNotBlank() } }
+                val cgObj = try { JSONObject(cur.getString(23) ?: "{}") } catch (_: Exception) { JSONObject() }
+                val cg = CreditGuardInfo(
+                    status = cgObj.optString("warning_level", "none"),
+                    utilizationPct = if (cgObj.isNull("utilization_pct")) null else cgObj.optDouble("utilization_pct"),
+                    creditLimit = if (cgObj.isNull("credit_limit")) null else cgObj.optDouble("credit_limit"),
+                    totalOutstanding = cgObj.optDouble("ledger_closing", 0.0),
+                    d90Plus = cgObj.optDouble("bucket_90_plus", 0.0),
+                    warningMessage = cgObj.optString("reason", ""),
+                    blockOrders = false
+                )
                 customers.add(
                     ChemistItem(
                         code = cur.getString(0),
@@ -565,7 +632,8 @@ class MobileDbHelper(context: Context) :
                         visitGapDays = cur.getInt(19),
                         nextVisitDate = cur.getString(20) ?: "",
                         whatsappNumber = cur.getString(21) ?: "",
-                        topSkus = topSkus
+                        topSkus = topSkus,
+                        creditGuard = cg
                     )
                 )
             }
@@ -876,6 +944,41 @@ class MobileDbHelper(context: Context) :
             )
         }
 
+        val catArr = try { JSONArray(catRaw) } catch (_: Exception) { JSONArray() }
+        val catalogItems = ArrayList<CatalogSkuItem>(catArr.length())
+        for (i in 0 until catArr.length()) {
+            val o = catArr.getJSONObject(i)
+            catalogItems.add(
+                CatalogSkuItem(
+                    productCode = o.optString("product_code"),
+                    productName = o.optString("product_name"),
+                    packing = o.optString("packing"),
+                    unit = o.optString("unit"),
+                    gcode = o.optString("gcode"),
+                    ratePtr = o.optDouble("rate_ptr", 0.0),
+                    mrp = o.optDouble("mrp", 0.0),
+                    dealQty = o.optDouble("deal_qty", 0.0),
+                    freeQty = o.optDouble("free_qty", 0.0),
+                    halfScheme = o.optInt("half_scheme", 0),
+                    balanceQty = o.optDouble("balance_qty", 0.0),
+                    nearExpiryFlag = o.optString("near_expiry_flag", "")
+                )
+            )
+        }
+
+        val recentActArr = try { JSONArray(actRaw) } catch (_: Exception) { JSONArray() }
+        val recentAct = ArrayList<SimpleRowItem>(recentActArr.length())
+        for (i in 0 until recentActArr.length()) {
+            val o = recentActArr.getJSONObject(i)
+            recentAct.add(
+                SimpleRowItem(
+                    id = o.optString("id"),
+                    title = o.optString("title"),
+                    subtitle = o.optString("subtitle")
+                )
+            )
+        }
+
         return BootstrapPack(
             syncedAt = syncedAt,
             snapshotKey = snapKey,
@@ -892,6 +995,8 @@ class MobileDbHelper(context: Context) :
             scheduledVisits = scheduledVisits,
             visitTickets = visitTickets,
             messageTemplates = messageTemplates,
+            catalog = catalogItems,
+            recentActivity = recentAct,
             partyStatusOptions = stOpts,
             commitmentStatusOptions = csOpts
         )

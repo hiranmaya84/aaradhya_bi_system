@@ -25,6 +25,7 @@ from core.auth import (
 from core.data_quality import load_unit_conversions
 from core.database import (
     PARTY_ASSIGNMENT_STATUSES,
+    ensure_commercial_catalog,
     get_app_paths,
     insert_field_visit,
     load_customer_assignments,
@@ -41,9 +42,21 @@ from core.database import (
     update_visit_followup,
     update_visit_ticket_outcome,
 )
+from core.field_ops_engine import (
+    load_field_receipts,
+    load_return_claims,
+    record_field_receipt,
+    record_return_claim,
+)
 from core.messaging_engine import (
     load_message_templates,
     record_message_dispatch,
+)
+from core.order_engine import (
+    evaluate_party_credit_guard,
+    load_commercial_catalog,
+    load_mobile_orders,
+    save_mobile_order,
 )
 from core.financial_reconciliation import (
     COMMITMENT_STATUSES,
@@ -64,6 +77,20 @@ from core.rep_intelligence import compute_rep_scorecard, filter_dataframe_for_re
 from core.target_engine import load_sales_targets
 
 _TOKEN_TTL_DAYS = 14
+
+
+def _resolve_data_dir(con: sqlite3.Connection) -> Path:
+    """Resolve active SQLite database parent data directory safely (respects isolated test DBs)."""
+    try:
+        rows = con.execute("PRAGMA database_list").fetchall()
+        for _, name, file_path in rows:
+            if name == "main" and file_path:
+                p = Path(str(file_path)).resolve()
+                if p.parent.exists():
+                    return p.parent
+    except Exception:
+        pass
+    return get_app_paths()["data_dir"]
 
 
 def _get_or_init_token_secret(con: sqlite3.Connection) -> str:
@@ -407,6 +434,9 @@ def build_mobile_bootstrap_payload(
                 "visit_gap_days": int(r.get("visit_gap_days") or 0),
                 "next_visit_date": str(r.get("next_visit_date") or "").strip(),
                 "whatsapp_number": str(r.get("whatsapp_number") or "").strip(),
+                "store_lat": None if pd.isna(r.get("store_lat")) else float(r["store_lat"]),
+                "store_lng": None if pd.isna(r.get("store_lng")) else float(r["store_lng"]),
+                "geofence_radius_m": int(r.get("geofence_radius_m") or 150) if pd.notna(r.get("geofence_radius_m")) else 150,
             }
 
     is_rep_only = str(user.get("role", "")) == "Sales Representative"
@@ -480,6 +510,10 @@ def build_mobile_bootstrap_payload(
                     "visit_gap_days": int(ainfo.get("visit_gap_days", 0) or 0),
                     "next_visit_date": ainfo.get("next_visit_date", ""),
                     "whatsapp_number": ainfo.get("whatsapp_number", ""),
+                    "store_lat": ainfo.get("store_lat"),
+                    "store_lng": ainfo.get("store_lng"),
+                    "geofence_radius_m": int(ainfo.get("geofence_radius_m", 150) or 150),
+                    "credit_guard": evaluate_party_credit_guard(con, code, cfg=cfg),
                     "days_since": int(r.get("days_since", 0) or 0),
                     "last_purchase": str(r.get("last_purchase", "") or ""),
                     "segment": str(r.get("segment", "") or ""),
@@ -999,6 +1033,79 @@ def build_mobile_bootstrap_payload(
                 }
             )
 
+    eff_arch = archive_dir or get_app_paths()["archive_dir"]
+    ensure_commercial_catalog(con, eff_arch, sel)
+    cat_df = load_commercial_catalog(con, key, limit=800)
+    near_exp_by_code: dict[str, str] = {}
+    for ne in near_exp:
+        pc_u = str(ne.get("product_code") or "").strip().upper()
+        if pc_u and pc_u not in near_exp_by_code:
+            near_exp_by_code[pc_u] = f"{ne.get('batch_number', '')} ({ne.get('expiry_bucket', '')})"
+    catalog_records: list[dict[str, Any]] = []
+    if not cat_df.empty:
+        for _, cr in cat_df.iterrows():
+            pc = str(cr["product_code"])
+            catalog_records.append(
+                {
+                    "product_code": pc,
+                    "product_name": str(cr["product_name"]),
+                    "packing": str(cr.get("packing") or ""),
+                    "unit": str(cr.get("unit") or ""),
+                    "gcode": str(cr.get("gcode") or ""),
+                    "rate_ptr": round(float(cr.get("rate_ptr") or 0.0), 2),
+                    "mrp": round(float(cr.get("mrp") or 0.0), 2),
+                    "deal_qty": float(cr.get("deal_qty") or 0.0),
+                    "free_qty": float(cr.get("free_qty") or 0.0),
+                    "half_scheme": int(cr.get("half_scheme") or 0),
+                    "balance_qty": float(cr.get("balance_qty") or 0.0),
+                    "near_expiry_flag": near_exp_by_code.get(pc.strip().upper(), ""),
+                }
+            )
+
+    def _scope_df_for_rep(df_in: pd.DataFrame, *, rep_col: str, cust_col: str) -> pd.DataFrame:
+        if df_in.empty or not is_rep_only:
+            return df_in
+        mask = df_in[rep_col].fillna("").astype(str).str.strip().str.lower().isin(rep_names)
+        if allowed_codes is not None:
+            mask = mask | df_in[cust_col].fillna("").astype(str).str.strip().str.upper().isin(allowed_codes)
+        return df_in[mask].copy()
+
+    orders_df = _scope_df_for_rep(load_mobile_orders(con, limit=80), rep_col="associate_name", cust_col="customer_code")
+    recent_orders: list[dict[str, Any]] = []
+    if not orders_df.empty:
+        for _, orow in orders_df.head(40).iterrows():
+            oid = int(orow["order_id"])
+            line_rows = pd.read_sql_query(
+                """SELECT product_code, product_name, qty, free_qty, rate_ptr, mrp, line_total, is_near_expiry
+                   FROM mobile_order_lines WHERE order_id=? ORDER BY line_id""",
+                con,
+                params=(oid,),
+            )
+            recent_orders.append(
+                {
+                    "order_id": oid,
+                    "order_date": str(orow["order_date"]),
+                    "customer_code": str(orow["customer_code"]),
+                    "customer_name": str(orow["customer_name"]),
+                    "associate_name": str(orow["associate_name"]),
+                    "gross_amount": round(float(orow["gross_amount"] or 0.0), 2),
+                    "estimated_net": round(float(orow["estimated_net"] or 0.0), 2),
+                    "total_free_qty": float(orow["total_free_qty"] or 0.0),
+                    "status": str(orow["status"]),
+                    "notes": str(orow.get("notes") or ""),
+                    "lines": json.loads(line_rows.to_json(orient="records")) if not line_rows.empty else [],
+                }
+            )
+
+    receipts_df = _scope_df_for_rep(load_field_receipts(con, limit=80), rep_col="associate_name", cust_col="customer_code")
+    recent_receipts = (
+        json.loads(receipts_df.head(40).to_json(orient="records")) if not receipts_df.empty else []
+    )
+    claims_df = _scope_df_for_rep(load_return_claims(con, limit=80), rep_col="associate_name", cust_col="customer_code")
+    recent_claims = (
+        json.loads(claims_df.head(40).to_json(orient="records")) if not claims_df.empty else []
+    )
+
     return {
         "synced_at": datetime.now().isoformat(timespec="seconds"),
         "snapshot": {
@@ -1027,6 +1134,8 @@ def build_mobile_bootstrap_payload(
                 "notes": str(tr.get("notes") or ""),
                 "visit_id": int(tr["visit_id"]) if pd.notna(tr.get("visit_id")) else None,
                 "next_ticket_id": int(tr["next_ticket_id"]) if pd.notna(tr.get("next_ticket_id")) else None,
+                "gps_status": str(tr.get("gps_status") or "Unverified"),
+                "distance_from_store_m": None if pd.isna(tr.get("distance_from_store_m")) else float(tr["distance_from_store_m"]),
             }
             for _, tr in load_visit_tickets(
                 con,
@@ -1040,6 +1149,11 @@ def build_mobile_bootstrap_payload(
         "priority_expiry_batches": near_exp,
         "party_ledgers": party_ledgers,
         "message_templates": tpl_records,
+        "catalog": catalog_records,
+        "recent_orders": recent_orders,
+        "recent_receipts": recent_receipts,
+        "recent_claims": recent_claims,
+        "field_ops_config": (cfg or {}).get("field_ops", {}),
         "party_status_options": list(PARTY_ASSIGNMENT_STATUSES),
         "commitment_status_options": list(COMMITMENT_STATUSES),
         "followup_status_options": ["Pending", "In Progress", "Completed", "Cancelled"],
@@ -1122,6 +1236,9 @@ def process_mobile_sync_batch(
                     snapshot_key=str(payload.get("snapshot_key") or eff_snap),
                     territory=str(payload.get("territory") or ""),
                     priority=str(payload.get("priority") or "Medium"),
+                    checkin_lat=float(payload["checkin_lat"]) if payload.get("checkin_lat") is not None else None,
+                    checkin_lng=float(payload["checkin_lng"]) if payload.get("checkin_lng") is not None else None,
+                    checkin_accuracy_m=float(payload["checkin_accuracy_m"]) if payload.get("checkin_accuracy_m") is not None else None,
                     acting_user_id=uid,
                 )
                 entity_id = str(vid)
@@ -1275,6 +1392,9 @@ def process_mobile_sync_batch(
                     order_value=new_val,
                     notes=new_notes,
                     next_followup=nf_date,
+                    checkin_lat=float(payload["checkin_lat"]) if payload.get("checkin_lat") is not None else None,
+                    checkin_lng=float(payload["checkin_lng"]) if payload.get("checkin_lng") is not None else None,
+                    checkin_accuracy_m=float(payload["checkin_accuracy_m"]) if payload.get("checkin_accuracy_m") is not None else None,
                     acting_user_id=uid,
                 )
                 entity_id = str(vid)
@@ -1290,11 +1410,98 @@ def process_mobile_sync_batch(
                     notes=str(payload.get("notes") or "Updated offline from mobile companion"),
                     next_followup=str(payload.get("next_followup") or "").strip() or None,
                     reschedule_date=str(payload.get("reschedule_date") or "").strip() or None,
+                    checkin_lat=float(payload["checkin_lat"]) if payload.get("checkin_lat") is not None else None,
+                    checkin_lng=float(payload["checkin_lng"]) if payload.get("checkin_lng") is not None else None,
+                    checkin_accuracy_m=float(payload["checkin_accuracy_m"]) if payload.get("checkin_accuracy_m") is not None else None,
                     snapshot_key=eff_snap,
                     acting_user_id=uid,
                     actor=uname,
                 )
                 entity_id = str(res_t["ticket_id"])
+
+            elif etype == "order_create":
+                ccode = str(payload.get("customer_code") or "").strip()
+                cname = str(payload.get("customer_name") or "").strip() or ccode
+                if not ccode:
+                    raise ValueError("customer_code is required for order_create.")
+                if allowed_codes is not None and ccode.upper() not in allowed_codes:
+                    raise PermissionError(f"Customer '{ccode}' is outside your assigned territory scope.")
+                eff_rep = rep_label if is_rep_only else (str(payload.get("associate_name") or rep_label).strip())
+                lines_in = payload.get("lines") or []
+                if not isinstance(lines_in, list) or not lines_in:
+                    raise ValueError("Order must contain at least one SKU line.")
+                res_ord = save_mobile_order(
+                    con,
+                    client_uuid=cid,
+                    order_date=str(payload.get("order_date") or datetime.now().strftime("%Y-%m-%d")),
+                    customer_code=ccode,
+                    customer_name=cname,
+                    associate_name=eff_rep,
+                    ticket_id=int(payload["ticket_id"]) if payload.get("ticket_id") is not None else None,
+                    visit_id=int(payload["visit_id"]) if payload.get("visit_id") is not None else None,
+                    lines=lines_in,
+                    notes=str(payload.get("notes") or ""),
+                    snapshot_key=str(payload.get("snapshot_key") or eff_snap),
+                    acting_user_id=uid,
+                )
+                entity_id = str(res_ord["order_id"])
+
+            elif etype == "receipt_capture":
+                ccode = str(payload.get("customer_code") or "").strip()
+                cname = str(payload.get("customer_name") or "").strip() or ccode
+                if not ccode:
+                    raise ValueError("customer_code is required for receipt_capture.")
+                if allowed_codes is not None and ccode.upper() not in allowed_codes:
+                    raise PermissionError(f"Customer '{ccode}' is outside your assigned territory scope.")
+                eff_rep = rep_label if is_rep_only else (str(payload.get("associate_name") or rep_label).strip())
+                rid = record_field_receipt(
+                    con,
+                    data_dir=_resolve_data_dir(con),
+                    client_uuid=cid,
+                    customer_code=ccode,
+                    customer_name=cname,
+                    associate_name=eff_rep,
+                    collected_date=str(payload.get("collected_date") or datetime.now().strftime("%Y-%m-%d")),
+                    payment_mode=str(payload.get("payment_mode") or "UPI"),
+                    amount=float(payload.get("amount") or 0.0),
+                    reference_no=str(payload.get("reference_no") or ""),
+                    commitment_id=int(payload["commitment_id"]) if payload.get("commitment_id") is not None else None,
+                    attachment_b64=str(payload.get("attachment_b64") or ""),
+                    notes=str(payload.get("notes") or ""),
+                    snapshot_key=str(payload.get("snapshot_key") or eff_snap),
+                    acting_user_id=uid,
+                )
+                entity_id = str(rid)
+
+            elif etype == "return_claim":
+                ccode = str(payload.get("customer_code") or "").strip()
+                cname = str(payload.get("customer_name") or "").strip() or ccode
+                pcode = str(payload.get("product_code") or "").strip()
+                if not ccode or not pcode:
+                    raise ValueError("customer_code and product_code are required for return_claim.")
+                if allowed_codes is not None and ccode.upper() not in allowed_codes:
+                    raise PermissionError(f"Customer '{ccode}' is outside your assigned territory scope.")
+                eff_rep = rep_label if is_rep_only else (str(payload.get("associate_name") or rep_label).strip())
+                clid = record_return_claim(
+                    con,
+                    data_dir=_resolve_data_dir(con),
+                    client_uuid=cid,
+                    customer_code=ccode,
+                    customer_name=cname,
+                    associate_name=eff_rep,
+                    claim_date=str(payload.get("claim_date") or datetime.now().strftime("%Y-%m-%d")),
+                    product_code=pcode,
+                    product_name=str(payload.get("product_name") or ""),
+                    batch_number=str(payload.get("batch_number") or ""),
+                    expiry_date=str(payload.get("expiry_date") or ""),
+                    qty=float(payload.get("qty") or 0.0),
+                    reason=str(payload.get("reason") or "Expired"),
+                    attachment_b64=str(payload.get("attachment_b64") or ""),
+                    notes=str(payload.get("notes") or ""),
+                    snapshot_key=str(payload.get("snapshot_key") or eff_snap),
+                    acting_user_id=uid,
+                )
+                entity_id = str(clid)
 
             elif etype == "message_log":
                 ccode = str(payload.get("customer_code") or "").strip()
@@ -1417,3 +1624,28 @@ def get_single_party_ledger(
             ]
             matched["total_open_bills"] = len(matched["open_bills"])
     return matched
+
+
+def search_mobile_catalog(
+    con: sqlite3.Connection,
+    *,
+    query: str = "",
+    limit: int = 100,
+    snapshot_key: str | None = None,
+    archive_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Search commercial SKU catalog for mobile on-demand lookup."""
+    snaps = load_snapshots(con)
+    if snaps.empty:
+        return []
+    if snapshot_key and snapshot_key in set(snaps["snapshot_key"]):
+        sel = snaps[snaps["snapshot_key"] == snapshot_key].iloc[0]
+    else:
+        sel = snaps.iloc[0]
+    key = str(sel["snapshot_key"])
+    eff_arch = archive_dir or get_app_paths()["archive_dir"]
+    ensure_commercial_catalog(con, eff_arch, sel)
+    df = load_commercial_catalog(con, key, search=query, limit=limit)
+    if df.empty:
+        return []
+    return json.loads(df.to_json(orient="records"))

@@ -24,6 +24,7 @@ INCLUDE_PATHS = [
     "RELEASE_NOTES_v2.2.0.md",
     "RELEASE_NOTES_v2.3.0.md",
     "RELEASE_NOTES_v2.5.0.md",
+    "RELEASE_NOTES_v3.0.0.md",
     "config.yaml",
     "requirements.txt",
     "run_windows.bat",
@@ -41,7 +42,7 @@ INCLUDE_PATHS = [
 
 
 def build_release_zip(project_root: Path | None = None, output_zip: Path | None = None) -> Path:
-    """Create dist/aaradhya_bi_system_v2.5.0.zip and return its path."""
+    """Create dist/aaradhya_bi_system_v3.0.0.zip and return its path."""
     root = (project_root or Path(__file__).resolve().parent.parent).resolve()
     dest = output_zip or (root / "dist" / f"{RELEASE_ROOT_NAME}.zip")
     dest.parent.mkdir(parents=True, exist_ok=True)

@@ -23,11 +23,13 @@ import com.aaradhya.fieldcompanion.databinding.ItemSimpleRowBinding
 import com.aaradhya.fieldcompanion.model.ExpiryBatchItem
 import com.aaradhya.fieldcompanion.model.ImpersonatableUser
 import com.aaradhya.fieldcompanion.model.OutboxItem
+import com.aaradhya.fieldcompanion.model.SimpleRowItem
 import com.google.android.material.snackbar.Snackbar
 
 class SyncKpiFragment : Fragment() {
     private var _binding: FragmentSyncKpiBinding? = null
     private val binding get() = _binding!!
+    private lateinit var activityAdapter: SimpleRowAdapter
     private lateinit var outboxAdapter: OutboxAdapter
     private lateinit var expiryAdapter: ExpiryAdapter
     private var expiryQuery: String = ""
@@ -49,6 +51,9 @@ class SyncKpiFragment : Fragment() {
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        activityAdapter = SimpleRowAdapter()
+        binding.rvRecentActivity.layoutManager = LinearLayoutManager(requireContext())
+        binding.rvRecentActivity.adapter = activityAdapter
         outboxAdapter = OutboxAdapter(
             onRetry = { (activity as? MainActivity)?.repo?.syncNow() },
             onDiscard = { item ->
@@ -182,6 +187,10 @@ class SyncKpiFragment : Fragment() {
         }
 
         renderExpiry()
+
+        val actList = pack?.recentActivity ?: emptyList()
+        b.tvNoRecentActivity.visibility = if (actList.isEmpty()) View.VISIBLE else View.GONE
+        activityAdapter.submitList(actList)
 
         outboxAdapter.submitList(repo.getOutbox())
 

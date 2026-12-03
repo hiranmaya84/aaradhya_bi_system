@@ -196,5 +196,20 @@ class MainActivity : AppCompatActivity() {
         val outCount = repo.getOutbox().size
         binding.tvNetStatus.text = if (online) "Online • LAN/Tailscale" else "Offline • Local SQLite"
         binding.chipOutboxCount.text = "$outCount queued"
+
+        fun setTabBadge(itemId: Int, count: Int) {
+            if (count > 0) {
+                binding.bottomNav.getOrCreateBadge(itemId).apply {
+                    isVisible = true
+                    number = count
+                }
+            } else {
+                binding.bottomNav.removeBadge(itemId)
+            }
+        }
+        val pack = repo.cachedPack
+        setTabBadge(R.id.nav_visit, pack?.visitTickets?.size ?: 0)
+        setTabBadge(R.id.nav_followups, (pack?.openFollowups?.size ?: 0) + (pack?.assignedActions?.size ?: 0))
+        setTabBadge(R.id.nav_sync, outCount)
     }
 }

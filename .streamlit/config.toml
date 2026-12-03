@@ -2,3 +2,49 @@
 address = "0.0.0.0"
 port = 8501
 headless = true
+
+[theme]
+base = "light"
+primaryColor = "#0F4C81"
+backgroundColor = "#F8FAFC"
+secondaryBackgroundColor = "#EEF2F6"
+textColor = "#0F172A"
+linkColor = "#0F4C81"
+borderColor = "#CBD5E1"
+dataframeBorderColor = "#CBD5E1"
+dataframeHeaderBackgroundColor = "#0F4C81"
+dataframeHeaderTextColor = "#FFFFFF"
+chartCategoricalColors = ["#0F4C81", "#0D9488", "#2563EB", "#D97706", "#DC2626", "#7C3AED", "#475569"]
+baseRadius = "8px"
+buttonRadius = "8px"
+showWidgetBorder = true
+showSidebarBorder = true
+baseFontSize = 15
+metricValueFontSize = "1.75rem"
+metricValueFontWeight = 700
+paddingTop = "1.25rem"
+paddingBottom = "2rem"
+
+[theme.sidebar]
+backgroundColor = "#0B2948"
+secondaryBackgroundColor = "#133960"
+textColor = "#F8FAFC"
+linkColor = "#7DD3FC"
+borderColor = "#1E4B7A"
+primaryColor = "#0EA5E9"
+codeBackgroundColor = "#133960"
+codeTextColor = "#E2E8F0"
+paddingTop = "0.75rem"
+paddingBottom = "1.25rem"
+
+[theme.dark]
+backgroundColor = "#0F172A"
+secondaryBackgroundColor = "#1E293B"
+textColor = "#F8FAFC"
+primaryColor = "#38BDF8"
+linkColor = "#7DD3FC"
+borderColor = "#334155"
+dataframeBorderColor = "#334155"
+dataframeHeaderBackgroundColor = "#1E3A5F"
+dataframeHeaderTextColor = "#F8FAFC"
+chartCategoricalColors = ["#38BDF8", "#2DD4BF", "#60A5FA", "#FBBF24", "#F87171", "#A78BFA", "#94A3B8"]

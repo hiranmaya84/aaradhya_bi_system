@@ -1,7 +1,9 @@
 package com.aaradhya.fieldcompanion
 
+import com.aaradhya.fieldcompanion.BuildConfig
 import com.aaradhya.fieldcompanion.model.BootstrapPack
 import com.aaradhya.fieldcompanion.model.ChemistItem
+import com.aaradhya.fieldcompanion.model.FieldOpsCalculator
 import com.aaradhya.fieldcompanion.model.VisitTicketItem
 import com.aaradhya.fieldcompanion.network.ApiClient
 import org.junit.Assert.assertEquals
@@ -67,7 +69,22 @@ class FieldCompanionUnitTest {
     fun urlCleartextGuardAllowsOnlyLanTailscaleAndLocalhost() {
         val client = ApiClient()
         assertFalse(client.ping("ftp://invalid-scheme.local:8501", 50))
-        // Verified host check helper behavior via public ping timeout bounds on private vs disallowed public http
-        assertTrue(BuildConfig.VERSION_NAME.startsWith("2."))
+        assertTrue(BuildConfig.VERSION_NAME.startsWith("3."))
+    }
+
+    @Test
+    fun schemeFreeQtyAndHaversineGeofenceWorkAccurately() {
+        // 10+3 deal
+        assertEquals(3.0, FieldOpsCalculator.calcSchemeFreeQty(10.0, 10.0, 3.0, false), 0.01)
+        assertEquals(6.0, FieldOpsCalculator.calcSchemeFreeQty(25.0, 10.0, 3.0, false), 0.01)
+        assertEquals(7.5, FieldOpsCalculator.calcSchemeFreeQty(25.0, 10.0, 3.0, true), 0.01)
+        assertEquals(0.0, FieldOpsCalculator.calcSchemeFreeQty(4.0, 10.0, 3.0, true), 0.01)
+
+        // ~111m latitude separation inside 150m geofence
+        val nearMeters = FieldOpsCalculator.haversineMeters(21.000, 83.000, 21.001, 83.000)
+        assertTrue(nearMeters in 105.0..120.0)
+        // ~1110m outside 150m geofence
+        val farMeters = FieldOpsCalculator.haversineMeters(21.000, 83.000, 21.010, 83.000)
+        assertTrue(farMeters > 1000.0)
     }
 }
