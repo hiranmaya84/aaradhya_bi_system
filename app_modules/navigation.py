@@ -15,6 +15,8 @@ from core.auth import (
     get_user_by_id,
     impersonate_user,
     list_users,
+    redeem_password_reset_code,
+    request_password_reset,
     stop_impersonation,
     validate_session_user,
 )
@@ -103,6 +105,43 @@ def render_login_screen(con, *, db_path: object | None = None) -> None:
                         st.rerun()
             if db_path is not None:
                 st.caption(f"Active database: `{db_path}`")
+            with st.expander("Forgot password?"):
+                fp_tab1, fp_tab2 = st.tabs(["Request Reset", "Redeem Reset Code"])
+                with fp_tab1:
+                    with st.form("forgot_pw_req_form", clear_on_submit=True):
+                        fp_uname = st.text_input("Username", key="fp_req_uname")
+                        fp_note = st.text_input("Note for Administrator (optional)", key="fp_req_note")
+                        if st.form_submit_button("Submit Reset Request"):
+                            try:
+                                rid = request_password_reset(con, username=fp_uname, note=fp_note)
+                                st.success(
+                                    f"Reset request #{rid} submitted for '{fp_uname.strip().lower()}'. "
+                                    "Ask your Administrator for your one-time reset code."
+                                )
+                            except Exception as exc:
+                                st.error(str(exc))
+                with fp_tab2:
+                    with st.form("forgot_pw_redeem_form", clear_on_submit=True):
+                        rc_uname = st.text_input("Username", key="fp_red_uname")
+                        rc_code = st.text_input("8-character One-Time Reset Code", key="fp_red_code")
+                        rc_pw = st.text_input(
+                            f"New Password ({MIN_PASSWORD_LENGTH}-{MAX_PASSWORD_LENGTH} chars)",
+                            type="password",
+                            key="fp_red_pw",
+                        )
+                        rc_pw2 = st.text_input("Confirm New Password", type="password", key="fp_red_pw2")
+                        if st.form_submit_button("Reset Password & Continue", type="primary"):
+                            try:
+                                redeem_password_reset_code(
+                                    con,
+                                    username=rc_uname,
+                                    reset_code=rc_code,
+                                    new_password=rc_pw,
+                                    password_confirmation=rc_pw2,
+                                )
+                                st.success("Password updated! Sign in above with your new password.")
+                            except Exception as exc:
+                                st.error(str(exc))
             with st.expander("Trouble signing in or upgrading?"):
                 st.markdown(
                     "- Sign in with your **Username** (case-insensitive), not your Display Name.\n"

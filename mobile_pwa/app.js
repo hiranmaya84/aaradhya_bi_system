@@ -2354,6 +2354,59 @@
       showBanner("Collection commitment queued.", "");
       if (navigator.onLine) await syncOutbox();
     });
+
+    const fgToggle = document.getElementById("btn-forgot-toggle");
+    const fgBox = document.getElementById("forgot-pw-box");
+    if (fgToggle && fgBox) {
+      fgToggle.addEventListener("click", () => fgBox.classList.toggle("hidden"));
+    }
+    const fpReq = document.getElementById("fp-req-form");
+    if (fpReq) {
+      fpReq.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        try {
+          const resp = await fetch("/api/mobile/forgot_password/request", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              username: document.getElementById("fp-req-user").value.trim(),
+              note: document.getElementById("fp-req-note").value.trim()
+            })
+          });
+          const data = await resp.json();
+          if (!resp.ok) throw new Error(data.error || "Request failed");
+          showBanner(data.message || "Reset request submitted.", "");
+          fpReq.reset();
+        } catch (err) {
+          showBanner(err.message || "Failed to submit reset request.", "err");
+        }
+      });
+    }
+    const fpRed = document.getElementById("fp-redeem-form");
+    if (fpRed) {
+      fpRed.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        try {
+          const resp = await fetch("/api/mobile/forgot_password/redeem", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              username: document.getElementById("fp-red-user").value.trim(),
+              reset_code: document.getElementById("fp-red-code").value.trim(),
+              new_password: document.getElementById("fp-red-pw").value,
+              password_confirmation: document.getElementById("fp-red-pw2").value
+            })
+          });
+          const data = await resp.json();
+          if (!resp.ok) throw new Error(data.error || "Reset failed");
+          showBanner(data.message || "Password updated! Sign in above.", "");
+          fpRed.reset();
+          if (fgBox) fgBox.classList.add("hidden");
+        } catch (err) {
+          showBanner(err.message || "Failed to reset password.", "err");
+        }
+      });
+    }
   }
 
   init();

@@ -171,6 +171,53 @@ async def api_mobile_logout(request: Request):
         con.close()
 
 
+async def api_mobile_forgot_request(request: Request):
+    from core.auth import request_password_reset
+
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+    uname = str(body.get("username", "")).strip()
+    note = str(body.get("note", "")).strip()
+    if not uname:
+        return JSONResponse({"error": "Username is required."}, status_code=400)
+    con = _open_db()
+    try:
+        rid = request_password_reset(con, username=uname, note=note)
+        return JSONResponse(
+            {"request_id": rid, "message": f"Reset request #{rid} submitted. Contact your Administrator for a reset code."},
+            status_code=200,
+        )
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    finally:
+        con.close()
+
+
+async def api_mobile_forgot_redeem(request: Request):
+    from core.auth import redeem_password_reset_code
+
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+    con = _open_db()
+    try:
+        redeem_password_reset_code(
+            con,
+            username=str(body.get("username", "")),
+            reset_code=str(body.get("reset_code", "")),
+            new_password=str(body.get("new_password", "")),
+            password_confirmation=str(body.get("password_confirmation", "")),
+        )
+        return JSONResponse({"ok": True, "message": "Password updated. Sign in with your new password."}, status_code=200)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    finally:
+        con.close()
+
+
 async def api_mobile_bootstrap(request: Request):
     token = _extract_bearer(request)
     con = _open_db()
@@ -451,6 +498,8 @@ def build_mobile_routes() -> list[Route]:
         Route("/api/mobile/ping", api_mobile_ping, methods=["GET"]),
         Route("/api/mobile/login", api_mobile_login, methods=["POST"]),
         Route("/api/mobile/logout", api_mobile_logout, methods=["POST"]),
+        Route("/api/mobile/forgot_password/request", api_mobile_forgot_request, methods=["POST"]),
+        Route("/api/mobile/forgot_password/redeem", api_mobile_forgot_redeem, methods=["POST"]),
         Route("/api/mobile/bootstrap", api_mobile_bootstrap, methods=["GET"]),
         Route("/api/mobile/catalog", api_mobile_catalog, methods=["GET"]),
         Route("/api/mobile/attachment/{kind}/{rec_id}", api_mobile_attachment, methods=["GET"]),

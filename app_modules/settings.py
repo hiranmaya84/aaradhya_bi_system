@@ -14,9 +14,11 @@ from core.auth import (
     ROLES,
     change_user_password,
     create_user,
+    generate_password_reset_code,
     has_permission,
     impersonate_user,
     list_users,
+    load_password_reset_requests,
     update_user_role,
 )
 from core.data_quality import (
@@ -128,6 +130,24 @@ def render_settings_admin_section(
         users_df = list_users(con)
         if not users_df.empty:
             st.dataframe(users_df, width="stretch", alt="Registered user accounts")
+
+            with st.expander("Password Reset Requests & One-Time Reset Codes"):
+                pwr_df = load_password_reset_requests(con)
+                if not pwr_df.empty:
+                    st.dataframe(pwr_df, width="stretch", hide_index=True, height=200)
+                active_unames = users_df[users_df["is_active"] == 1]["username"].tolist()
+                if active_unames:
+                    rc1, rc2 = st.columns([2, 1])
+                    gen_u = rc1.selectbox("Issue one-time reset code for user", active_unames, key="adm_gen_rc_user")
+                    if rc2.button("Generate Reset Code", key="adm_gen_rc_btn"):
+                        try:
+                            res_c = generate_password_reset_code(con, username=gen_u, acting_user_id=user_id)
+                            st.success(
+                                f"One-time reset code for **{res_c['username']}**: `{res_c['reset_code']}` "
+                                f"(expires {res_c['expires_at']}). Share this code with the user."
+                            )
+                        except Exception as exc:
+                            st.error(str(exc))
 
         u1, u2 = st.columns(2)
         with u1:

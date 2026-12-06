@@ -573,3 +573,150 @@ def get_allowed_sections(role: str | None) -> tuple[str, ...]:
     if not role:
         return ()
     return ROLE_PERMISSIONS.get(role, ROLE_PERMISSIONS["Read-only"])
+
+
+def request_password_reset(
+    con: sqlite3.Connection,
+    *,
+    username: str,
+    note: str = "",
+) -> int:
+    """Submit a Forgot Password request for a username (audited, no password leaked)."""
+    uname = username.strip().lower()
+    if not uname:
+        raise ValueError("Username is required.")
+    row = con.execute(
+        "SELECT user_id FROM users WHERE LOWER(username)=? AND is_active=1",
+        (uname,),
+    ).fetchone()
+    uid = int(row[0]) if row else None
+    now = datetime.now().isoformat(timespec="seconds")
+    cur = con.execute(
+        """INSERT INTO password_reset_requests
+           (username, user_id, note, reset_code_hash, status, requested_at)
+           VALUES (?, ?, ?, '', 'Pending', ?)""",
+        (uname, uid, note.strip(), now),
+    )
+    rid = int(cur.lastrowid)
+    con.execute(
+        """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
+           VALUES (?, ?, 'password_reset_requested', 'user', ?, ?)""",
+        (now, uname, uname, json.dumps({"request_id": rid})),
+    )
+    con.commit()
+    return rid
+
+
+def generate_password_reset_code(
+    con: sqlite3.Connection,
+    *,
+    username: str,
+    acting_user_id: int | None = None,
+    ttl_hours: int = 24,
+) -> dict:
+    """Administrator: issue a one-time 8-char reset code valid for ttl_hours."""
+    import secrets
+    from datetime import timedelta
+
+    admin = require_permission(con, acting_user_id, "manage_users")
+    uname = username.strip().lower()
+    row = con.execute(
+        "SELECT user_id FROM users WHERE LOWER(username)=? AND is_active=1",
+        (uname,),
+    ).fetchone()
+    if not row:
+        raise ValueError(f"Active user '{uname}' not found.")
+    uid = int(row[0])
+
+    raw_code = secrets.token_hex(4).upper()
+    code_hash = hashlib.sha256(f"{uname}:{raw_code}".encode("utf-8")).hexdigest()
+    now_dt = datetime.now()
+    now = now_dt.isoformat(timespec="seconds")
+    exp = (now_dt + timedelta(hours=max(1, int(ttl_hours)))).isoformat(timespec="seconds")
+
+    con.execute(
+        "UPDATE password_reset_requests SET status='Superseded' WHERE LOWER(username)=? AND status IN ('Pending', 'Code Issued')",
+        (uname,),
+    )
+    cur = con.execute(
+        """INSERT INTO password_reset_requests
+           (username, user_id, note, reset_code_hash, status, requested_at, expires_at, resolved_by)
+           VALUES (?, ?, 'Admin issued one-time code', ?, 'Code Issued', ?, ?, ?)""",
+        (uname, uid, code_hash, now, exp, admin["username"]),
+    )
+    rid = int(cur.lastrowid)
+    con.execute(
+        """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
+           VALUES (?, ?, 'password_reset_code_issued', 'user', ?, ?)""",
+        (now, admin["username"], uname, json.dumps({"request_id": rid, "expires_at": exp})),
+    )
+    con.commit()
+    return {"request_id": rid, "username": uname, "reset_code": raw_code, "expires_at": exp}
+
+
+def redeem_password_reset_code(
+    con: sqlite3.Connection,
+    *,
+    username: str,
+    reset_code: str,
+    new_password: str,
+    password_confirmation: str,
+) -> None:
+    """Redeem an Admin-issued one-time reset code and update the user's password."""
+    uname = username.strip().lower()
+    code_clean = reset_code.strip().upper()
+    if not uname or not code_clean:
+        raise ValueError("Username and one-time reset code are required.")
+    if new_password != password_confirmation:
+        raise ValueError("New password and confirmation do not match.")
+    if len(new_password) < 8:
+        raise ValueError("Password must be at least 8 characters.")
+
+    row = con.execute(
+        """SELECT request_id, user_id, reset_code_hash, expires_at
+           FROM password_reset_requests
+           WHERE LOWER(username)=? AND status='Code Issued'
+           ORDER BY request_id DESC LIMIT 1""",
+        (uname,),
+    ).fetchone()
+    if not row:
+        raise ValueError("No active reset code found for this username.")
+    rid, uid, expected_hash, expires_at = int(row[0]), row[1], str(row[2] or ""), str(row[3] or "")
+    now = datetime.now().isoformat(timespec="seconds")
+    if expires_at and now > expires_at:
+        con.execute("UPDATE password_reset_requests SET status='Expired' WHERE request_id=?", (rid,))
+        con.commit()
+        raise ValueError("Reset code has expired. Request a new code from your Administrator.")
+
+    actual_hash = hashlib.sha256(f"{uname}:{code_clean}".encode("utf-8")).hexdigest()
+    if not hmac.compare_digest(actual_hash, expected_hash):
+        raise ValueError("Invalid one-time reset code.")
+
+    pw_hash = hash_password(new_password)
+    con.execute(
+        "UPDATE users SET password_hash=?, updated_at=? WHERE user_id=?",
+        (pw_hash, now, int(uid)),
+    )
+    con.execute(
+        "UPDATE password_reset_requests SET status='Completed', resolved_at=? WHERE request_id=?",
+        (now, rid),
+    )
+    con.execute(
+        """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
+           VALUES (?, ?, 'password_reset_redeemed', 'user', ?, ?)""",
+        (now, uname, uname, json.dumps({"request_id": rid})),
+    )
+    con.commit()
+
+
+def load_password_reset_requests(con: sqlite3.Connection) -> pd.DataFrame:
+    """Load recent password reset requests for Administrator review."""
+    try:
+        return pd.read_sql_query(
+            """SELECT request_id, username, note, status, requested_at, expires_at, resolved_by, resolved_at
+               FROM password_reset_requests
+               ORDER BY request_id DESC LIMIT 100""",
+            con,
+        )
+    except Exception:
+        return pd.DataFrame()

@@ -399,3 +399,59 @@ def test_rep_morning_digest_and_migration20_indexes(seed_db_template, tmp_path: 
         assert "Morning collection call" in digest["message_text"]
     finally:
         con.close()
+
+
+def test_forgot_password_request_issue_and_redeem(seed_db_template, tmp_path: Path):
+    import sqlite3
+    import pytest
+    from tests.conftest import clone_seed_db
+    from core.auth import (
+        authenticate_user,
+        create_user,
+        generate_password_reset_code,
+        load_password_reset_requests,
+        redeem_password_reset_code,
+        request_password_reset,
+    )
+
+    db_path = clone_seed_db(seed_db_template, tmp_path)
+    con = sqlite3.connect(str(db_path))
+    try:
+        admin_id = seed_db_template["admin_id"]
+        create_user(
+            con,
+            username="rep_fp",
+            display_name="Rep Forgot",
+            role="Sales Representative",
+            password="OldPassword#1",
+            password_confirmation="OldPassword#1",
+            acting_user_id=admin_id,
+        )
+        rid = request_password_reset(con, username="rep_fp", note="Forgot on field")
+        assert rid > 0
+        issued = generate_password_reset_code(con, username="rep_fp", acting_user_id=admin_id)
+        code = issued["reset_code"]
+        assert len(code) == 8
+
+        with pytest.raises(ValueError):
+            redeem_password_reset_code(
+                con,
+                username="rep_fp",
+                reset_code="WRONGCODE",
+                new_password="NewPassword#2",
+                password_confirmation="NewPassword#2",
+            )
+
+        redeem_password_reset_code(
+            con,
+            username="rep_fp",
+            reset_code=code,
+            new_password="NewPassword#2",
+            password_confirmation="NewPassword#2",
+        )
+        assert authenticate_user(con, "rep_fp", "OldPassword#1") is None
+        assert authenticate_user(con, "rep_fp", "NewPassword#2") is not None
+        df = load_password_reset_requests(con)
+        assert (df["status"] == "Completed").any()
+    finally:
+        con.close()

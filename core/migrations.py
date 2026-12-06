@@ -8,7 +8,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-CURRENT_SCHEMA_VERSION = 20
+CURRENT_SCHEMA_VERSION = 21
 _MIGRATION_LOCK = threading.RLock()
 
 
@@ -1345,6 +1345,27 @@ def _migration_20_v30_performance_indexes(con: sqlite3.Connection) -> None:
             con.execute(stmt)
 
 
+def _migration_21_v30_password_reset_requests(con: sqlite3.Connection) -> None:
+    """Add v3.0 password_reset_requests table for Forgot Password & one-time reset codes."""
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS password_reset_requests (
+            request_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL,
+            user_id INTEGER,
+            note TEXT NOT NULL DEFAULT '',
+            reset_code_hash TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'Pending',
+            requested_at TEXT NOT NULL,
+            expires_at TEXT,
+            resolved_by TEXT NOT NULL DEFAULT '',
+            resolved_at TEXT
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_pwr_user_status ON password_reset_requests(username, status)"
+    )
+
+
 MIGRATIONS: list[tuple[int, str, callable]] = [
     (1, "v1.5 baseline tables and query indexes", _migration_1_v15_baseline_indexes),
     (2, "v1.6 phase 2 normalized master/lines and audit tables", _migration_2_v16_phase2_tables),
@@ -1366,6 +1387,7 @@ MIGRATIONS: list[tuple[int, str, callable]] = [
     (18, "v3.0 commercial catalog, mobile order cart, GPS geofencing, field receipts, and return claims", _migration_18_v30_orders_gps_receipts_returns),
     (19, "v3.0 customer 1-20 Lac reward gift fulfilment tracking", _migration_19_v30_reward_deliveries),
     (20, "v3.0 composite performance indexes for invoices, actions, tickets, and batches", _migration_20_v30_performance_indexes),
+    (21, "v3.0 forgot password requests and one-time reset codes", _migration_21_v30_password_reset_requests),
 ]
 
 

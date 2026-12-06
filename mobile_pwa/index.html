@@ -287,6 +287,31 @@
         <input id="login-device" value="Field Mobile PWA" />
         <button type="submit" class="btn-primary btn-block">Sign in &amp; Download Field Pack</button>
       </form>
+      <div style="margin-top:10px;text-align:center;">
+        <button type="button" id="btn-forgot-toggle" class="btn-secondary btn-sm">Forgot password?</button>
+      </div>
+      <div id="forgot-pw-box" class="hidden" style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--border);">
+        <form id="fp-req-form">
+          <strong>1. Request Password Reset</strong>
+          <label for="fp-req-user">Username</label>
+          <input id="fp-req-user" required placeholder="e.g. rahul" />
+          <label for="fp-req-note">Note for Administrator (optional)</label>
+          <input id="fp-req-note" placeholder="Locked out on field..." />
+          <button type="submit" class="btn-secondary btn-block">Submit Reset Request</button>
+        </form>
+        <form id="fp-redeem-form" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);">
+          <strong>2. Redeem One-Time Reset Code</strong>
+          <label for="fp-red-user">Username</label>
+          <input id="fp-red-user" required placeholder="e.g. rahul" />
+          <label for="fp-red-code">8-Char Reset Code</label>
+          <input id="fp-red-code" required placeholder="e.g. A1B2C3D4" />
+          <label for="fp-red-pw">New Password (min 8 chars)</label>
+          <input id="fp-red-pw" type="password" required />
+          <label for="fp-red-pw2">Confirm New Password</label>
+          <input id="fp-red-pw2" type="password" required />
+          <button type="submit" class="btn-ok btn-block">Reset Password</button>
+        </form>
+      </div>
       <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);text-align:center;">
         <a href="/mobile/download/apk" style="color:var(--primary);font-weight:600;font-size:0.86rem;text-decoration:none;">Download Native Android APK (v3.0.0)</a>
       </div>
