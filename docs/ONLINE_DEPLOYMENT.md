@@ -1,31 +1,50 @@
-# Accessing Aaradhya BI System Online via Git
+# Accessing Aaradhya BI System Online (100% Free — No Credit Card Required)
 
-This repository (`https://github.com/hiranmaya84/aaradhya_bi_system.git`) includes `Dockerfile` and `render.yaml` so you can deploy and access both the **Web BI** and **Mobile PWA / Android API** online over HTTPS directly from Git.
-
----
-
-## Option A: Deploy on Render.com (Recommended — Persistent SQLite Storage)
-
-1. Sign in to [Render](https://render.com) with your GitHub account.
-2. Click **New +** -> **Blueprint** (or **Web Service**).
-3. Select repository `hiranmaya84/aaradhya_bi_system` (`main` branch).
-4. Render automatically reads `render.yaml` + `Dockerfile`, attaches a persistent disk at `/var/data` (so your SQLite database, snapshots, and receipts survive redeploys), and builds the app.
-5. Once live, you get an HTTPS URL such as `https://aaradhya-bi-system.onrender.com`:
-   - **Web BI Dashboard**: `https://aaradhya-bi-system.onrender.com/`
-   - **Mobile Field PWA**: `https://aaradhya-bi-system.onrender.com/mobile/`
-   - **Android APK Server URL**: Enter `https://aaradhya-bi-system.onrender.com` on the Android app login screen.
-6. Every future `git push origin main` automatically updates the live online app.
+This repository (`https://github.com/hiranmaya84/aaradhya_bi_system.git`) can be accessed online over HTTPS **without any credit card or payment details** using any of the 3 options below.
 
 ---
 
-## Option B: Deploy on Railway / Fly.io / Any Docker Host
+## Option 1: Hugging Face Spaces (Recommended — Free Docker Hosting, No Credit Card)
 
-Any container host that supports `Dockerfile` can run the repo directly:
-- Build from `Dockerfile`
-- Mount a persistent volume and set:
-  - `AARADHYA_DATA_DIR=/var/data/data`
-  - `AARADHYA_ARCHIVE_DIR=/var/data/snapshots`
-  - `AARADHYA_BACKUP_DIR=/var/data/backups`
-  - `AARADHYA_LOG_DIR=/var/data/logs`
-  - `AARADHYA_DB_PATH=/var/data/data/aaradhya_intelligence.sqlite`
-- Expose port `8501` (or `$PORT`).
+Hugging Face Spaces gives you **free Docker hosting (2 vCPU, 16 GB RAM)** with zero credit card required and supports both the **Web BI (`/`)** and **Mobile PWA (`/mobile/`)**.
+
+1. Create a free account at [huggingface.co](https://huggingface.co) (no credit card needed).
+2. Click **New Space**:
+   - **Space name**: `aaradhya-bi-system`
+   - **SDK**: **Docker** -> **Blank**
+   - **Hardware**: **CPU basic (Free)**
+3. Connect or push your GitHub repo (`hiranmaya84/aaradhya_bi_system`, `main` branch) to the Space, or add a `README.md` header in the Space with:
+   ```yaml
+   sdk: docker
+   app_port: 8501
+   ```
+4. Once built, your app is live at:
+   - **Web BI**: `https://<your-username>-aaradhya-bi-system.hf.space/`
+   - **Mobile PWA**: `https://<your-username>-aaradhya-bi-system.hf.space/mobile/`
+   - **Android APK Server URL**: `https://<your-username>-aaradhya-bi-system.hf.space`
+
+---
+
+## Option 2: Streamlit Community Cloud (100% Free, No Credit Card — Web BI)
+
+1. Go to [share.streamlit.io](https://share.streamlit.io) and sign in with GitHub (no credit card required).
+2. Click **Create app** -> **Yup, I have an app**.
+3. Select:
+   - **Repository**: `hiranmaya84/aaradhya_bi_system`
+   - **Branch**: `main`
+   - **Main file path**: `app.py`
+4. Click **Deploy!** — your Web BI dashboard will be live on a free `*.streamlit.app` HTTPS URL.
+
+---
+
+## Option 3: Cloudflare Quick Tunnel (100% Free, No Account, Keeps Data on Your PC)
+
+If you want your **local SQLite database, Marg ZIPs, and receipts** to stay on your office Windows PC while giving field reps online HTTPS access:
+
+1. Start the app locally (`run_windows.bat` or `streamlit run asgi_app.py --server.port 8501 --server.headless true`).
+2. Run Cloudflare Tunnel (no credit card or account needed):
+   ```powershell
+   winget install Cloudflare.cloudflared
+   cloudflared tunnel --url http://localhost:8501
+   ```
+3. Share the generated `https://....trycloudflare.com` URL for `/` (Web BI), `/mobile/` (Mobile PWA), and the Android APK.
