@@ -417,8 +417,28 @@ def create_user(
     return uid
 
 
+def _ensure_otp_schema(con: sqlite3.Connection) -> None:
+    """Guarantee otp_only, otp_phone, and otp_challenges exist even on skipped-migration connections."""
+    u_cols = {r[1] for r in con.execute("PRAGMA table_info(users)").fetchall()}
+    if "otp_only" not in u_cols:
+        con.execute("ALTER TABLE users ADD COLUMN otp_only INTEGER NOT NULL DEFAULT 0")
+    if "otp_phone" not in u_cols:
+        con.execute("ALTER TABLE users ADD COLUMN otp_phone TEXT NOT NULL DEFAULT ''")
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS otp_challenges (
+            challenge_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL,
+            otp_hash TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            used INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        )"""
+    )
+
+
 def authenticate_user(con: sqlite3.Connection, username: str, password: str) -> dict | None:
     """Authenticate an active user and return user metadata without password_hash."""
+    _ensure_otp_schema(con)
     uname = username.strip().lower()
     row = con.execute(
         "SELECT user_id, username, display_name, role, password_hash, is_active, COALESCE(otp_only, 0) FROM users WHERE username=?",
@@ -749,6 +769,7 @@ def create_super_admin(
     """Create or update the OTP-only Super Admin account with full access."""
     import secrets
 
+    _ensure_otp_schema(con)
     uname = username.strip().lower()
     if not uname:
         raise ValueError("Username is required.")
@@ -788,6 +809,7 @@ def request_login_otp(
     import secrets
     from datetime import timedelta
 
+    _ensure_otp_schema(con)
     uname = username.strip().lower()
     row = con.execute(
         "SELECT user_id, role, is_active, COALESCE(otp_only, 0), COALESCE(otp_phone, '') FROM users WHERE username=?",
