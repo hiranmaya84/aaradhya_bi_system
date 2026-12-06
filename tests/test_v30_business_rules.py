@@ -483,9 +483,11 @@ def test_super_admin_otp_only_login_and_full_permissions(seed_db_template, tmp_p
         assert authenticate_user(con, "superadmin", "") is None
         assert authenticate_user(con, "superadmin", "AdminPass#2026") is None
 
-        # OTP login succeeds once
+        # OTP login succeeds once & targets +919533762508
         otp_info = request_login_otp(con, username="superadmin")
         assert len(otp_info["otp"]) == 6
+        assert otp_info["otp_phone"] == "+919533762508"
+        assert otp_info["masked_phone"] == "+91******2508"
         assert verify_login_otp(con, username="superadmin", otp="000000") is None
         u = verify_login_otp(con, username="superadmin", otp=otp_info["otp"])
         assert u is not None

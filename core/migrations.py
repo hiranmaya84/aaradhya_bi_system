@@ -8,7 +8,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-CURRENT_SCHEMA_VERSION = 22
+CURRENT_SCHEMA_VERSION = 23
 _MIGRATION_LOCK = threading.RLock()
 
 
@@ -1386,6 +1386,13 @@ def _migration_22_v30_super_admin_otp(con: sqlite3.Connection) -> None:
     )
 
 
+def _migration_23_v30_super_admin_otp_phone(con: sqlite3.Connection) -> None:
+    """Add otp_phone column to users for Super Admin OTP delivery (+919533762508)."""
+    u_cols = {r[1] for r in con.execute("PRAGMA table_info(users)").fetchall()}
+    if "otp_phone" not in u_cols:
+        con.execute("ALTER TABLE users ADD COLUMN otp_phone TEXT NOT NULL DEFAULT ''")
+
+
 MIGRATIONS: list[tuple[int, str, callable]] = [
     (1, "v1.5 baseline tables and query indexes", _migration_1_v15_baseline_indexes),
     (2, "v1.6 phase 2 normalized master/lines and audit tables", _migration_2_v16_phase2_tables),
@@ -1409,6 +1416,7 @@ MIGRATIONS: list[tuple[int, str, callable]] = [
     (20, "v3.0 composite performance indexes for invoices, actions, tickets, and batches", _migration_20_v30_performance_indexes),
     (21, "v3.0 forgot password requests and one-time reset codes", _migration_21_v30_password_reset_requests),
     (22, "v3.0 super admin otp_only flag and otp_challenges", _migration_22_v30_super_admin_otp),
+    (23, "v3.0 super admin otp_phone for SMS/WhatsApp OTP delivery", _migration_23_v30_super_admin_otp_phone),
 ]
 
 

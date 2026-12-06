@@ -113,10 +113,17 @@ def render_login_screen(con, *, db_path: object | None = None) -> None:
                 if otp_c2.button("Send 6-Digit OTP", key="otp_send_btn"):
                     try:
                         otp_res = request_login_otp(con, username=otp_uname)
-                        st.info(
-                            f"OTP for **{otp_res['username']}**: `{otp_res['otp']}` "
-                            f"(valid until {otp_res['expires_at']})"
-                        )
+                        m_phone = otp_res.get("masked_phone", "+91******2508")
+                        if otp_res.get("dispatched_via") == "Webhook Gateway":
+                            st.success(
+                                f"6-digit OTP sent to **{m_phone}** via WhatsApp/SMS gateway "
+                                f"(valid until {otp_res['expires_at']})."
+                            )
+                        else:
+                            st.info(
+                                f"Target mobile: **{m_phone}** (WhatsApp/SMS gateway not configured yet — "
+                                f"local OTP: `{otp_res['otp']}`, valid until {otp_res['expires_at']})"
+                            )
                     except Exception as exc:
                         st.error(str(exc))
                 with st.form("otp_verify_form"):

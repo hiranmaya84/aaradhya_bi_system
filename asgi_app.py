@@ -208,7 +208,15 @@ async def api_mobile_otp_request(request: Request):
     con = _open_db()
     try:
         res = request_login_otp(con, username=uname)
-        return JSONResponse(res, status_code=200)
+        safe_res = {
+            "username": res["username"],
+            "masked_phone": res.get("masked_phone", ""),
+            "dispatched_via": res.get("dispatched_via", "Local Fallback"),
+            "expires_at": res["expires_at"],
+        }
+        if res.get("dispatched_via") != "Webhook Gateway":
+            safe_res["otp"] = res["otp"]
+        return JSONResponse(safe_res, status_code=200)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     finally:
@@ -282,7 +290,15 @@ async def api_mobile_otp_request(request: Request):
     con = _open_db()
     try:
         res = request_login_otp(con, username=uname)
-        return JSONResponse(res, status_code=200)
+        safe_res = {
+            "username": res["username"],
+            "masked_phone": res.get("masked_phone", ""),
+            "dispatched_via": res.get("dispatched_via", "Local Fallback"),
+            "expires_at": res["expires_at"],
+        }
+        if res.get("dispatched_via") != "Webhook Gateway":
+            safe_res["otp"] = res["otp"]
+        return JSONResponse(safe_res, status_code=200)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     finally:

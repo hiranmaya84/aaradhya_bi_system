@@ -729,11 +729,22 @@ def load_password_reset_requests(con: sqlite3.Connection) -> pd.DataFrame:
         return pd.DataFrame()
 
 
+SUPERADMIN_OTP_PHONE = "+919533762508"
+
+
+def _mask_phone(phone: str) -> str:
+    digits = "".join(ch for ch in str(phone or "") if ch.isdigit())
+    if len(digits) <= 4:
+        return "****"
+    return f"+{digits[:2]}{'*' * (len(digits) - 6)}{digits[-4:]}" if len(digits) > 6 else f"******{digits[-4:]}"
+
+
 def create_super_admin(
     con: sqlite3.Connection,
     *,
     username: str = "superadmin",
     display_name: str = "Super Administrator",
+    otp_phone: str = SUPERADMIN_OTP_PHONE,
 ) -> int:
     """Create or update the OTP-only Super Admin account with full access."""
     import secrets
@@ -741,26 +752,27 @@ def create_super_admin(
     uname = username.strip().lower()
     if not uname:
         raise ValueError("Username is required.")
+    phone_clean = otp_phone.strip() or SUPERADMIN_OTP_PHONE
     now = datetime.now().isoformat(timespec="seconds")
     unusable_hash = hash_password(secrets.token_urlsafe(32))
     existing = con.execute("SELECT user_id FROM users WHERE username=?", (uname,)).fetchone()
     if existing:
         uid = int(existing[0])
         con.execute(
-            "UPDATE users SET display_name=?, role='Super Admin', is_active=1, otp_only=1, password_hash=?, updated_at=? WHERE user_id=?",
-            (display_name.strip() or "Super Administrator", unusable_hash, now, uid),
+            "UPDATE users SET display_name=?, role='Super Admin', is_active=1, otp_only=1, otp_phone=?, password_hash=?, updated_at=? WHERE user_id=?",
+            (display_name.strip() or "Super Administrator", phone_clean, unusable_hash, now, uid),
         )
     else:
         cur = con.execute(
-            """INSERT INTO users(username, display_name, role, password_hash, is_active, otp_only, created_at, updated_at)
-               VALUES (?, ?, 'Super Admin', ?, 1, 1, ?, ?)""",
-            (uname, display_name.strip() or "Super Administrator", unusable_hash, now, now),
+            """INSERT INTO users(username, display_name, role, password_hash, is_active, otp_only, otp_phone, created_at, updated_at)
+               VALUES (?, ?, 'Super Admin', ?, 1, 1, ?, ?, ?)""",
+            (uname, display_name.strip() or "Super Administrator", unusable_hash, phone_clean, now, now),
         )
         uid = int(cur.lastrowid)
     con.execute(
         """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
            VALUES (?, 'system', 'super_admin_provisioned', 'user', ?, ?)""",
-        (now, uname, json.dumps({"user_id": uid, "otp_only": True})),
+        (now, uname, json.dumps({"user_id": uid, "otp_only": True, "otp_phone": _mask_phone(phone_clean)})),
     )
     con.commit()
     return uid
@@ -772,13 +784,13 @@ def request_login_otp(
     username: str,
     ttl_minutes: int = 10,
 ) -> dict:
-    """Generate a 6-digit login OTP for an active OTP-only (or Super Admin) user."""
+    """Generate a 6-digit login OTP for an active OTP-only / Super Admin user and dispatch to otp_phone."""
     import secrets
     from datetime import timedelta
 
     uname = username.strip().lower()
     row = con.execute(
-        "SELECT user_id, role, is_active, COALESCE(otp_only, 0) FROM users WHERE username=?",
+        "SELECT user_id, role, is_active, COALESCE(otp_only, 0), COALESCE(otp_phone, '') FROM users WHERE username=?",
         (uname,),
     ).fetchone()
     if not row or int(row[2]) != 1:
@@ -786,6 +798,7 @@ def request_login_otp(
     if int(row[3]) != 1 and str(row[1]) != "Super Admin":
         raise ValueError("OTP login is enabled only for OTP-only / Super Admin accounts.")
 
+    target_phone = str(row[4] or "").strip() or SUPERADMIN_OTP_PHONE
     otp = f"{secrets.randbelow(1_000_000):06d}"
     otp_hash = hashlib.sha256(f"{uname}:{otp}".encode("utf-8")).hexdigest()
     now_dt = datetime.now()
@@ -798,13 +811,54 @@ def request_login_otp(
            VALUES (?, ?, ?, 0, ?)""",
         (uname, otp_hash, exp, now),
     )
+
+    dispatched_via = "Local Fallback"
+    try:
+        from core.messaging_engine import dispatch_webhook_batch, load_messaging_webhook_settings
+
+        gw = load_messaging_webhook_settings(con)
+        gw_url = str(gw.get("webhook_url") or "").strip()
+        if gw.get("enabled") and gw_url:
+            otp_df = pd.DataFrame(
+                [
+                    {
+                        "customer_code": "SUPERADMIN",
+                        "customer_name": uname,
+                        "whatsapp_number": target_phone,
+                        "segment": "Super Admin",
+                        "campaign_type": "Login OTP",
+                        "template_name": "Super Admin OTP",
+                        "rendered_message": f"Your Aaradhya BI Super Admin login OTP is {otp}. Valid for {int(ttl_minutes)} minutes.",
+                    }
+                ]
+            )
+            res_gw = dispatch_webhook_batch(
+                con,
+                otp_df,
+                webhook_url=gw_url,
+                auth_token=str(gw.get("auth_token") or ""),
+                channel="Super Admin OTP Gateway",
+                actor=uname,
+            )
+            if int(res_gw.get("sent", 0)) > 0:
+                dispatched_via = "Webhook Gateway"
+    except Exception:
+        dispatched_via = "Local Fallback"
+
     con.execute(
         """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
            VALUES (?, ?, 'login_otp_requested', 'user', ?, ?)""",
-        (now, uname, uname, json.dumps({"expires_at": exp})),
+        (now, uname, uname, json.dumps({"expires_at": exp, "phone": _mask_phone(target_phone), "via": dispatched_via})),
     )
     con.commit()
-    return {"username": uname, "otp": otp, "expires_at": exp}
+    return {
+        "username": uname,
+        "otp": otp,
+        "otp_phone": target_phone,
+        "masked_phone": _mask_phone(target_phone),
+        "dispatched_via": dispatched_via,
+        "expires_at": exp,
+    }
 
 
 def verify_login_otp(con: sqlite3.Connection, *, username: str, otp: str) -> dict | None:
