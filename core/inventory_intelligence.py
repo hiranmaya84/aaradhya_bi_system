@@ -767,3 +767,105 @@ def build_purchase_order_proposals(
         ascending=[True, False],
     ).reset_index(drop=True)
     return reord
+
+
+def compute_batch_clearance_discounts(
+    batches_df: pd.DataFrame | None,
+    *,
+    reference_date: str = "",
+    cfg: dict | None = None,
+) -> pd.DataFrame:
+    """
+    Apply Aaradhya stock dilution & clearance discount policy on positive-stock batches:
+    - Purchased stock should be diluted within 60 days (else return or discount-sell)
+    - Stock lying 60-90 days old -> 5% discount
+    - Stock lying > 90 days old -> 8% discount
+    - Expiry within 3 months (<= 90 days, not yet expired) -> 10% discount
+    """
+    if batches_df is None or batches_df.empty:
+        return pd.DataFrame()
+
+    br = (cfg or {}).get("business_rules", {})
+    dilute_days = int(br.get("stock_dilution_max_days", 60) or 60)
+    disc_60_90 = float(br.get("stock_age_60_90_discount_pct", 5.0) or 5.0)
+    disc_90_plus = float(br.get("stock_age_90_plus_discount_pct", 8.0) or 8.0)
+    disc_exp_3m = float(br.get("near_expiry_3m_discount_pct", 10.0) or 10.0)
+
+    df = batches_df.copy()
+    if "quantity" in df.columns:
+        df = df[pd.to_numeric(df["quantity"], errors="coerce").fillna(0.0) > 0].copy()
+    if df.empty:
+        return df
+
+    ref_ts = pd.to_datetime(reference_date, errors="coerce") if reference_date else pd.Timestamp.today()
+    if pd.isna(ref_ts):
+        ref_ts = pd.Timestamp.today()
+
+    pur_ts = pd.to_datetime(df.get("purchase_date"), errors="coerce")
+    age_days = (ref_ts.normalize() - pur_ts.dt.normalize()).dt.days
+
+    days_exp = pd.to_numeric(df.get("days_to_expiry"), errors="coerce")
+    exp_bucket = df.get("expiry_bucket", pd.Series("", index=df.index)).fillna("").astype(str)
+
+    age_buckets: list[str] = []
+    age_discs: list[float] = []
+    exp_discs: list[float] = []
+    rec_discs: list[float] = []
+    rules: list[str] = []
+
+    for i in df.index:
+        ad = age_days.loc[i] if i in age_days.index else None
+        de = days_exp.loc[i] if i in days_exp.index else None
+        eb = exp_bucket.loc[i]
+
+        if pd.notna(ad) and float(ad) >= 0:
+            ad_i = int(ad)
+            if ad_i > 90:
+                ab = "> 90 days"
+                a_d = disc_90_plus
+            elif ad_i >= dilute_days:
+                ab = "60-90 days"
+                a_d = disc_60_90
+            else:
+                ab = "0-60 days"
+                a_d = 0.0
+        else:
+            ab = "Unknown"
+            a_d = 0.0
+
+        is_expired = (eb == "Expired") or (pd.notna(de) and float(de) < 0)
+        is_exp_3m = (not is_expired) and (
+            eb in {"0-30 days", "31-60 days", "61-90 days"}
+            or (pd.notna(de) and 0 <= float(de) <= 90)
+        )
+        e_d = disc_exp_3m if is_exp_3m else 0.0
+        rec_d = max(a_d, e_d)
+
+        if is_expired:
+            rule = "Expired — Quarantine / Return to Supplier"
+        elif e_d > 0 and e_d >= a_d:
+            rule = f"{int(e_d)}% Disc (Expiry <= 3m)"
+        elif a_d >= disc_90_plus:
+            rule = f"{int(a_d)}% Disc (Stock > 90d)"
+        elif a_d >= disc_60_90:
+            rule = f"{int(a_d)}% Disc (Stock 60-90d — Return/Dilute)"
+        else:
+            rule = "Standard (<= 60d)"
+
+        age_buckets.append(ab)
+        age_discs.append(a_d)
+        exp_discs.append(e_d)
+        rec_discs.append(rec_d)
+        rules.append(rule)
+
+    df["stock_age_days"] = age_days.astype("Int64")
+    df["stock_age_bucket"] = age_buckets
+    df["age_discount_pct"] = age_discs
+    df["expiry_discount_pct"] = exp_discs
+    df["recommended_discount_pct"] = rec_discs
+    df["clearance_rule"] = rules
+    return df.sort_values(
+        by=["recommended_discount_pct", "days_to_expiry", "stock_age_days"],
+        ascending=[False, True, False],
+        na_position="last",
+    ).reset_index(drop=True)

@@ -18,6 +18,7 @@
     selectedReceiptPartyCode: null,
     orderCartLines: [],
     orderCatalogSearch: "",
+    orderClearanceOnly: false,
     selectedScheduledVisitId: null,
     selectedVisitTicketId: null,
     chemistSortMode: "priority",
@@ -422,18 +423,21 @@
       : "";
     const catalog = (state.pack && state.pack.catalog) || [];
     const q = (state.orderCatalogSearch || "").trim().toLowerCase();
-    const matches = catalog.filter((s) =>
-      !q || s.product_name.toLowerCase().includes(q) || s.product_code.toLowerCase().includes(q)
-    ).slice(0, 25);
+    const matches = catalog.filter((s) => {
+      const mQ = !q || s.product_name.toLowerCase().includes(q) || s.product_code.toLowerCase().includes(q);
+      const mClr = !state.orderClearanceOnly || Number(s.recommended_discount_pct || 0) > 0 || Boolean(s.near_expiry_flag);
+      return mQ && mClr;
+    }).slice(0, 25);
 
     let netTotal = 0;
     const cartRowsHtml = state.orderCartLines.map((ln, idx) => {
       const freeQ = calcSchemeFreeQty(ln.qty, ln.deal_qty, ln.free_qty, ln.half_scheme);
-      const lineTot = Math.round(Number(ln.qty) * Number(ln.rate_ptr) * 100) / 100;
+      const discPct = Number(ln.discount_pct || 0);
+      const lineTot = Math.round(Number(ln.qty) * Number(ln.rate_ptr) * (1 - discPct / 100.0) * 100) / 100;
       netTotal += lineTot;
       return `
         <tr>
-          <td><strong>${esc(ln.product_name)}</strong><br><span class="muted">${esc(ln.product_code)}</span></td>
+          <td><strong>${esc(ln.product_name)}</strong>${discPct > 0 ? ` <span class="badge bad">${discPct}% OFF</span>` : ""}<br><span class="muted">${esc(ln.product_code)}</span></td>
           <td class="num"><input type="number" min="1" step="1" data-cart-qty="${idx}" value="${esc(ln.qty)}" style="width:70px;padding:4px;" /></td>
           <td class="num">${freeQ > 0 ? `+${freeQ} FREE` : "-"}</td>
           <td class="num">${fmtInr(lineTot)}</td>
@@ -448,6 +452,9 @@
         <button type="button" class="btn-secondary btn-sm" id="btn-close-order-modal">Close</button>
       </div>
       ${cgBanner}
+      <div class="row" style="margin:6px 0;">
+        <button type="button" id="btn-cart-clearance" class="btn-sm ${state.orderClearanceOnly ? "btn-primary" : "btn-secondary"}">Clearance / Near-Expiry (5–10% OFF)</button>
+      </div>
       <label for="ord-cat-search">Search Marg SKU Catalog (${catalog.length} active SKUs)</label>
       <input id="ord-cat-search" value="${esc(state.orderCatalogSearch)}" placeholder="Type brand name or SKU code..." />
       <div class="table-wrap" style="max-height:210px;overflow-y:auto;">
@@ -456,7 +463,7 @@
           <tbody id="ord-cat-tbody">
             ${matches.map((s) => `
               <tr>
-                <td><strong>${esc(s.product_name)}</strong>${s.near_expiry_flag ? ` <span class="badge warn">${esc(s.near_expiry_flag)}</span>` : ""}</td>
+                <td><strong>${esc(s.product_name)}</strong>${Number(s.recommended_discount_pct || 0) > 0 ? ` <span class="badge bad">${esc(s.recommended_discount_pct)}% OFF</span>` : ""}${s.near_expiry_flag ? ` <span class="badge warn">${esc(s.near_expiry_flag)}</span>` : ""}</td>
                 <td class="num">${fmtInr(s.rate_ptr)}</td>
                 <td class="num">${s.deal_qty > 0 ? `${s.deal_qty}+${s.free_qty}` : "-"}</td>
                 <td class="num">${esc(s.balance_qty)}</td>
@@ -486,19 +493,28 @@
       state.selectedOrderPartyCode = null;
       renderChemists();
     });
+    const clrBtn = document.getElementById("btn-cart-clearance");
+    if (clrBtn) {
+      clrBtn.addEventListener("click", () => {
+        state.orderClearanceOnly = !state.orderClearanceOnly;
+        renderOrderCartModal(custs);
+      });
+    }
     const srch = document.getElementById("ord-cat-search");
     if (srch) {
       srch.addEventListener("input", () => {
         state.orderCatalogSearch = srch.value;
         const lq = (srch.value || "").trim().toLowerCase();
-        const subM = catalog.filter((s) =>
-          !lq || s.product_name.toLowerCase().includes(lq) || s.product_code.toLowerCase().includes(lq)
-        ).slice(0, 25);
+        const subM = catalog.filter((s) => {
+          const mQ = !lq || s.product_name.toLowerCase().includes(lq) || s.product_code.toLowerCase().includes(lq);
+          const mClr = !state.orderClearanceOnly || Number(s.recommended_discount_pct || 0) > 0 || Boolean(s.near_expiry_flag);
+          return mQ && mClr;
+        }).slice(0, 25);
         const tbody = document.getElementById("ord-cat-tbody");
         if (tbody) {
           tbody.innerHTML = subM.map((s) => `
             <tr>
-              <td><strong>${esc(s.product_name)}</strong>${s.near_expiry_flag ? ` <span class="badge warn">${esc(s.near_expiry_flag)}</span>` : ""}</td>
+              <td><strong>${esc(s.product_name)}</strong>${Number(s.recommended_discount_pct || 0) > 0 ? ` <span class="badge bad">${esc(s.recommended_discount_pct)}% OFF</span>` : ""}${s.near_expiry_flag ? ` <span class="badge warn">${esc(s.near_expiry_flag)}</span>` : ""}</td>
               <td class="num">${fmtInr(s.rate_ptr)}</td>
               <td class="num">${s.deal_qty > 0 ? `${s.deal_qty}+${s.free_qty}` : "-"}</td>
               <td class="num">${esc(s.balance_qty)}</td>
@@ -514,7 +530,8 @@
                 product_code: sku.product_code, product_name: sku.product_name,
                 qty: sku.deal_qty > 0 ? Number(sku.deal_qty) : 10,
                 rate_ptr: Number(sku.rate_ptr || 0), deal_qty: Number(sku.deal_qty || 0),
-                free_qty: Number(sku.free_qty || 0), half_scheme: Number(sku.half_scheme || 0)
+                free_qty: Number(sku.free_qty || 0), half_scheme: Number(sku.half_scheme || 0),
+                discount_pct: Number(sku.recommended_discount_pct || 0)
               });
               renderOrderCartModal(custs);
             });
@@ -535,7 +552,8 @@
           rate_ptr: Number(sku.rate_ptr || 0),
           deal_qty: Number(sku.deal_qty || 0),
           free_qty: Number(sku.free_qty || 0),
-          half_scheme: Number(sku.half_scheme || 0)
+          half_scheme: Number(sku.half_scheme || 0),
+          discount_pct: Number(sku.recommended_discount_pct || 0)
         });
         renderOrderCartModal(custs);
       });
@@ -608,6 +626,21 @@
     const chosen = custs.find((c) => c.code === code);
     if (!chosen) { modal.classList.add("hidden"); modal.innerHTML = ""; return; }
 
+    const ledObj = ((state.pack && state.pack.party_ledgers) || []).find(
+      (l) => String(l.account_code || "").toUpperCase() === chosen.code.toUpperCase()
+    );
+    const openBills = (ledObj && ledObj.open_bills) ? ledObj.open_bills.slice(0, 8) : [];
+    const billsPickHtml = openBills.length
+      ? `<div style="margin:6px 0 8px;padding:8px;border:1px dashed var(--border);border-radius:8px;">
+          <div class="lbl" style="font-size:0.78rem;font-weight:600;margin-bottom:4px;">Select Pending Bills Being Paid (Optional Auto-Sum)</div>
+          ${openBills.map((b, bi) => `
+            <label style="display:flex;align-items:center;gap:8px;margin:3px 0;font-weight:400;font-size:0.84rem;">
+              <input type="checkbox" class="rc-bill-chk" data-bill-amt="${Number(b.outstanding_balance || 0)}" data-bill-ref="${esc(b.vcn || b.voucher)}" style="width:auto;" />
+              <span><strong>${esc(b.vcn || b.voucher)}</strong> &bull; Due ${esc(b.due_date || "-")} (${esc(b.overdue_days)}d) &bull; <strong>${fmtInr(b.outstanding_balance)}</strong></span>
+            </label>`).join("")}
+        </div>`
+      : "";
+
     modal.classList.remove("hidden");
     modal.innerHTML = `<div class="sheet-card">
       <div class="between">
@@ -616,12 +649,13 @@
       </div>
       <form id="rc-receipt-form" style="margin-top:8px;padding-bottom:12px;border-bottom:1px solid var(--border);">
         <h4>1. Record Collection Receipt</h4>
+        ${billsPickHtml}
         <label>Payment Mode</label>
         <select name="payment_mode"><option>UPI</option><option>Cash</option><option>Cheque</option><option>NEFT</option></select>
         <label>Amount Collected (INR)</label>
-        <input name="amount" type="number" min="1" step="10" required />
+        <input name="amount" id="rc-amt-input" type="number" min="1" step="10" required />
         <label>UTR / Cheque Reference No</label>
-        <input name="reference_no" placeholder="UPI UTR or Cheque No" />
+        <input name="reference_no" id="rc-ref-input" placeholder="UPI UTR or Cheque No" />
         <label>Photo Proof (Optional, auto-compressed)</label>
         <input type="file" name="proof_file" accept="image/*" capture="environment" />
         <label>Remarks</label>
@@ -648,6 +682,17 @@
       </form>
     </div>`;
     modal.onclick = (e) => { if (e.target === modal) { state.selectedReceiptPartyCode = null; renderChemists(); } };
+    modal.querySelectorAll(".rc-bill-chk").forEach((chk) => {
+      chk.addEventListener("change", () => {
+        const checked = Array.from(modal.querySelectorAll(".rc-bill-chk:checked"));
+        const tot = checked.reduce((s, el) => s + Number(el.dataset.billAmt || 0), 0);
+        const refs = checked.map((el) => el.dataset.billRef).filter(Boolean);
+        const amtInp = document.getElementById("rc-amt-input");
+        const refInp = document.getElementById("rc-ref-input");
+        if (amtInp && tot > 0) amtInp.value = Math.round(tot);
+        if (refInp && refs.length) refInp.value = `Bills: ${refs.join(", ")}`;
+      });
+    });
     document.getElementById("btn-close-rc-modal").addEventListener("click", () => {
       state.selectedReceiptPartyCode = null;
       renderChemists();
@@ -765,6 +810,14 @@
         const pBadgeCls = pStatus === "Completed" || pStatus === "Order Received"
           ? "ok"
           : (pStatus === "Deferred" ? "bad" : "warn");
+        const hasGps = c.store_lat != null && c.store_lng != null;
+        const rw = c.reward || {};
+        const rwCnt = Number(rw.unlocked_gifts_count || 0);
+        const rwTxt = rwCnt >= 20
+          ? `20/20 Gifts Unlocked (Max ₹20L)`
+          : (rwCnt > 0
+            ? `${rwCnt}/20 Gifts (₹${rwCnt}L) · ${fmtInr(rw.amount_to_next_reward || 0)} to ₹${rw.next_reward_lacs}L`
+            : `0/20 Gifts · ${fmtInr(rw.amount_to_next_reward || 100000)} to ₹1L Gift`);
         return `
           <div class="card">
             <div class="between">
@@ -774,12 +827,13 @@
             <div class="muted" style="margin:4px 0;">
               ${esc(c.code)} &bull; ${esc(c.city || "-")} / ${esc(c.area || "-")} &bull; Rep: ${esc(c.assigned_rep)}
             </div>
-            ${isAssigned ? `
             <div class="row" style="margin:6px 0 4px;">
-              <span class="badge ${pBadgeCls}">Party Status: ${esc(pStatus)}</span>
-              ${c.next_visit_date ? `<span class="badge">Next Visit: ${esc(c.next_visit_date)}${Number(c.visit_gap_days || 0) > 0 ? ` (Every ${c.visit_gap_days}d)` : ""}</span>` : ""}
-              ${c.assignment_notes ? `<span class="muted">${esc(c.assignment_notes)}</span>` : ""}
-            </div>` : ""}
+              ${isAssigned ? `<span class="badge ${pBadgeCls}">Party Status: ${esc(pStatus)}</span>` : ""}
+              ${isAssigned && c.next_visit_date ? `<span class="badge">Next Visit: ${esc(c.next_visit_date)}${Number(c.visit_gap_days || 0) > 0 ? ` (Every ${c.visit_gap_days}d)` : ""}</span>` : ""}
+              <span class="badge ${hasGps ? "ok" : ""}">${hasGps ? `GPS Pinned (${esc(c.geofence_radius_m || 150)}m)` : "No Store GPS"}</span>
+              <span class="badge ${rwCnt > 0 ? "ok" : ""}">&#127873; ${esc(rwTxt)}</span>
+              ${isAssigned && c.assignment_notes ? `<span class="muted">${esc(c.assignment_notes)}</span>` : ""}
+            </div>
             <div class="metric-pair">
               <div class="tile"><div class="lbl">Last Order</div><div class="val">${esc(c.days_since)}d ago</div></div>
               <div class="tile"><div class="lbl">Verified Overdue</div><div class="val ${riskClass}">${overdueTxt}</div></div>
@@ -795,6 +849,9 @@
               <button type="button" class="btn-secondary btn-sm" data-wa-campaign="${esc(c.code)}">WhatsApp</button>
               <button type="button" class="btn-secondary btn-sm" data-view-ledger="${esc(c.code)}">Ledger</button>
               <button type="button" class="btn-secondary btn-sm" data-log-comm="${esc(c.code)}">Promise Dues</button>
+              <button type="button" class="btn-secondary btn-sm" data-pin-gps="${esc(c.code)}">${hasGps ? "Update Store GPS" : "Pin Store GPS"}</button>
+              <button type="button" class="btn-secondary btn-sm" data-nav-gps="${esc(c.code)}">Navigate</button>
+              ${rwCnt > Number(rw.delivered_count || 0) ? `<button type="button" class="btn-ok btn-sm" data-deliver-gift="${esc(c.code)}">Mark Gift Delivered</button>` : ""}
             </div>
           </div>
         `;
@@ -869,6 +926,69 @@
         state.selectedLedgerCode = btn.dataset.viewLedger;
         renderLedgers();
         switchTab("tab-ledger");
+      });
+    });
+    box.querySelectorAll("[data-pin-gps]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const code = btn.dataset.pinGps;
+        const ch = (state.pack.customers || []).find((x) => x.code === code);
+        if (!ch) return;
+        const gps = await captureOptionalGps();
+        if (gps.checkin_lat == null || gps.checkin_lng == null) {
+          showBanner("Location permission unavailable or GPS timed out. Enable location and try again.", "warn");
+          return;
+        }
+        ch.store_lat = gps.checkin_lat;
+        ch.store_lng = gps.checkin_lng;
+        ch.geofence_radius_m = ch.geofence_radius_m || 150;
+        await queueOperation("store_gps", {
+          customer_code: ch.code,
+          store_lat: gps.checkin_lat,
+          store_lng: gps.checkin_lng,
+          geofence_radius_m: ch.geofence_radius_m,
+        });
+        await kvSet("pack", state.pack);
+        renderChemists();
+        showBanner(`Pinned GPS (${gps.checkin_lat.toFixed(5)}, ${gps.checkin_lng.toFixed(5)}) for ${ch.customer_name}.`, "");
+        if (navigator.onLine) await syncOutbox();
+      });
+    });
+    box.querySelectorAll("[data-nav-gps]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const code = btn.dataset.navGps;
+        const ch = (state.pack.customers || []).find((x) => x.code === code);
+        if (!ch) return;
+        const url = ch.store_lat != null && ch.store_lng != null
+          ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${ch.store_lat},${ch.store_lng}`)}`
+          : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${ch.customer_name} ${ch.city || ""} ${ch.area || ""}`.trim())}`;
+        window.open(url, "_blank", "noopener");
+      });
+    });
+    box.querySelectorAll("[data-deliver-gift]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const code = btn.dataset.deliverGift;
+        const ch = (state.pack.customers || []).find((x) => x.code === code);
+        if (!ch || !ch.reward) return;
+        const rw = ch.reward;
+        const deliv = new Set((rw.delivered_tiers || []).map(Number));
+        let nextTier = null;
+        for (let t = 1; t <= Number(rw.unlocked_gifts_count || 0); t += 1) {
+          if (!deliv.has(t)) { nextTier = t; break; }
+        }
+        if (!nextTier) { showBanner("All unlocked gifts already marked delivered.", ""); return; }
+        await queueOperation("reward_deliver", {
+          customer_code: ch.code,
+          customer_name: ch.customer_name,
+          tier_lacs: nextTier,
+          gift_label: `Tier ${nextTier} (₹${nextTier}L) Gift`,
+          notes: "Delivered via Mobile Companion"
+        });
+        rw.delivered_tiers = [...deliv, nextTier].sort((a, b) => a - b);
+        rw.delivered_count = rw.delivered_tiers.length;
+        await kvSet("pack", state.pack);
+        renderChemists();
+        showBanner(`Marked Tier ${nextTier} (₹${nextTier}L) Gift delivered for ${ch.customer_name}.`, "");
+        if (navigator.onLine) await syncOutbox();
       });
     });
   }
@@ -1154,6 +1274,8 @@
           </div>
           <div class="row" style="margin-top:10px;">
             <button type="button" class="btn-primary btn-sm" data-open-ledger="${esc(l.account_code)}">Open Full Ledger</button>
+            <button type="button" class="btn-secondary btn-sm" data-ledger-receipt="${esc(l.account_code)}">Receipt</button>
+            <button type="button" class="btn-secondary btn-sm" data-ledger-promise="${esc(l.account_code)}">Promise Dues</button>
           </div>
         </div>
       `;
@@ -1175,7 +1297,19 @@
       btn.addEventListener("click", () => {
         state.selectedLedgerCode = btn.dataset.openLedger;
         renderLedgers();
-        window.scrollTo({ top: 0, behavior: "smooth" });
+      });
+    });
+    box.querySelectorAll("[data-ledger-receipt]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.selectedReceiptPartyCode = btn.dataset.ledgerReceipt;
+        renderChemists();
+        switchTab("tab-chemists");
+      });
+    });
+    box.querySelectorAll("[data-ledger-promise]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.getElementById("c-customer").value = btn.dataset.ledgerPromise;
+        switchTab("tab-followups");
       });
     });
   }
@@ -1187,22 +1321,44 @@
       if (!acts.length) {
         actBox.innerHTML = `<div class="muted">No open assigned party actions.</div>`;
       } else {
+        const closureOpts = (state.pack && state.pack.task_closure_outcomes) || [
+          "Customer Not Available",
+          "Order Promise",
+          "Order Given",
+          "Payment Promise",
+          "No business discussion",
+          "Missed visit"
+        ];
         actBox.innerHTML = acts
-          .map(
-            (a) => `
+          .map((a) => {
+            const isClosing = Number(state.selectedActionId) === Number(a.action_id);
+            return `
             <div class="card" style="margin-bottom:8px;">
               <div class="between">
                 <strong>${esc(a.customer_name)}</strong>
                 <span class="badge ${a.priority === "Critical" || a.priority === "High" ? "bad" : "warn"}">${esc(a.priority)} &bull; ${esc(a.status)}</span>
               </div>
-              <div class="muted">${esc(a.action_category)} &bull; Due: ${esc(a.due_date || "-")}</div>
+              <div class="muted">${esc(a.action_category)} &bull; Assignee: ${esc(a.assigned_to || "-")} &bull; Due: ${esc(a.due_date || "-")}</div>
               <div class="muted">${esc(a.suggested_action || "")} ${a.notes ? `&bull; ${esc(a.notes)}` : ""}</div>
+              ${isClosing ? `
+              <form class="action-close-form" data-action-id="${a.action_id}" style="margin-top:8px;border-top:1px dashed var(--border);padding-top:8px;">
+                <label>Closure Outcome</label>
+                <select name="outcome">${closureOpts.map((o) => `<option>${esc(o)}</option>`).join("")}</select>
+                <label>Promise / Next Due Date (Required for Payment Promise / Missed visit)</label>
+                <input name="next_due_date" type="date" />
+                <label>Remarks</label>
+                <input name="notes" placeholder="Closure remark..." />
+                <div class="row" style="margin-top:8px;">
+                  <button type="submit" class="btn-ok btn-sm">Complete Task (Offline)</button>
+                  <button type="button" class="btn-secondary btn-sm" data-act-cancel="${a.action_id}">Cancel</button>
+                </div>
+              </form>` : `
               <div class="row" style="margin-top:8px;">
                 <button type="button" class="btn-secondary btn-sm" data-act-progress="${a.action_id}">In Progress</button>
-                <button type="button" class="btn-ok btn-sm" data-act-complete="${a.action_id}">Mark Completed</button>
-              </div>
-            </div>`
-          )
+                <button type="button" class="btn-ok btn-sm" data-act-complete="${a.action_id}">Close Task</button>
+              </div>`}
+            </div>`;
+          })
           .join("");
 
         actBox.querySelectorAll("[data-act-progress]").forEach((btn) => {
@@ -1223,18 +1379,44 @@
         });
 
         actBox.querySelectorAll("[data-act-complete]").forEach((btn) => {
-          btn.addEventListener("click", async () => {
-            const aid = Number(btn.dataset.actComplete);
+          btn.addEventListener("click", () => {
+            state.selectedActionId = Number(btn.dataset.actComplete);
+            renderFollowupsAndCommitments();
+          });
+        });
+        actBox.querySelectorAll("[data-act-cancel]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.selectedActionId = null;
+            renderFollowupsAndCommitments();
+          });
+        });
+        actBox.querySelectorAll(".action-close-form").forEach((form) => {
+          form.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const aid = Number(form.dataset.actionId);
+            const fd = new FormData(form);
+            const out = String(fd.get("outcome") || "Order Given");
+            const nextDue = String(fd.get("next_due_date") || "").trim();
+            const notes = String(fd.get("notes") || "").trim();
+            if ((out === "Payment Promise" || out === "Missed visit") && !nextDue) {
+              showBanner(`Please enter Promise / Next Due Date for "${out}".`, "warn");
+              return;
+            }
             await queueOperation("action_update", {
               action_id: aid,
               status: "Completed",
-              outcome: "Completed from mobile companion",
-              notes: "Completed from mobile companion"
+              outcome: out,
+              next_due_date: nextDue || null,
+              notes: notes || out
             });
+            state.selectedActionId = null;
             state.pack.assigned_actions = acts.filter((x) => x.action_id !== aid);
             await kvSet("pack", state.pack);
             renderFollowupsAndCommitments();
-            showBanner(`Action #${aid} queued as Completed.`, "");
+            const msg = nextDue
+              ? `Task #${aid} closed (${out}); Pending follow-up reassigned for ${nextDue} on sync.`
+              : `Task #${aid} closed (${out}).`;
+            showBanner(msg, "");
             if (navigator.onLine) syncOutbox();
           });
         });
@@ -1362,6 +1544,97 @@
   }
 
   function renderRecentVisits() {
+    const assocBody = document.getElementById("associate-daily-body");
+    if (assocBody) {
+      const sum = state.pack && state.pack.associate_summary;
+      if (!sum) {
+        assocBody.innerHTML = `<div class="muted">Sync pack to view today's assigned visits and target progress.</div>`;
+      } else {
+        const ms = sum.milestones || {};
+        const renderMsTile = (title, lbl, ach, tgt, pctVal) => {
+          const tStr = tgt != null ? fmtInr(tgt) : "Not Set";
+          const aStr = fmtInr(ach || 0);
+          const pNum = pctVal != null ? Number(pctVal) : null;
+          const barW = pNum != null ? Math.max(0, Math.min(100, pNum)) : 0;
+          return `
+            <div class="tile" style="margin-top:6px;">
+              <div class="between">
+                <span class="lbl">${esc(title)} (${esc(lbl || "-")})</span>
+                <span class="badge ${pNum != null && pNum >= 100 ? "ok" : "warn"}">${pNum != null ? `${pNum}%` : "N/A"}</span>
+              </div>
+              <div class="val" style="font-size:0.92rem;margin-top:2px;">${aStr} / ${tStr}</div>
+              ${pNum != null ? `<div style="height:6px;background:var(--border);border-radius:999px;margin-top:4px;overflow:hidden;"><div style="width:${barW}%;height:100%;background:var(--ok);"></div></div>` : ""}
+            </div>`;
+        };
+        const items = sum.today_visit_items || [];
+        const itemsHtml = items.length
+          ? `<div style="margin-top:8px;border-top:1px dashed var(--border);padding-top:6px;">
+              ${items.slice(0, 6).map((it) => `<div style="padding:5px 0;border-bottom:1px solid var(--border);font-size:0.84rem;">
+                <div class="between">
+                  <span><strong>${esc(it.customer_name)}</strong> (${esc(it.customer_code)})</span>
+                  <span class="badge ${it.scheduled_date < (sum.today_date || "") ? "bad" : "warn"}">${esc(it.scheduled_date)} &bull; ${esc(it.status)}</span>
+                </div>
+                <div class="row" style="margin-top:4px;gap:6px;">
+                  <button type="button" class="btn-primary btn-sm" data-myday-order="${esc(it.customer_code)}">Order</button>
+                  <button type="button" class="btn-secondary btn-sm" data-myday-receipt="${esc(it.customer_code)}">Collect</button>
+                  <button type="button" class="btn-secondary btn-sm" data-myday-visit="${esc(it.customer_code)}">Log Visit</button>
+                </div>
+              </div>`).join("")}
+            </div>`
+          : `<div class="muted" style="margin-top:6px;">No visits due today (${esc(sum.today_date)}).</div>`;
+        assocBody.innerHTML = `
+          <div class="between" style="margin-bottom:8px;">
+            <strong>${esc(sum.associate_name || (state.user && state.user.display_name) || "Associate")} &bull; ${esc(ms.scope_mode || "My Day")}</strong>
+            <span class="badge ok">${esc(sum.today_date)}</span>
+          </div>
+          <div class="kpi-grid">
+            <div class="kpi">
+              <div class="lbl">Today's Assigned Visits</div>
+              <div class="val">${esc(sum.today_assigned_total ?? 0)} <span class="muted" style="font-size:0.75rem;">on ${esc(sum.today_date)}</span></div>
+            </div>
+            <div class="kpi">
+              <div class="lbl">Visit Status (Till Today)</div>
+              <div class="val" style="font-size:0.92rem;"><span style="color:var(--ok);">${esc(sum.visits_completed_till_today ?? 0)} Done</span> vs <span style="color:var(--bad);">${esc(sum.visits_due_not_completed ?? 0)} Due</span></div>
+            </div>
+            <div class="kpi">
+              <div class="lbl">Visit Success %</div>
+              <div class="val">${esc(sum.visit_success_pct ?? 0)}% <span class="muted" style="font-size:0.74rem;">(${esc(sum.productive_visits_count ?? 0)} orders)</span></div>
+            </div>
+          </div>
+          <div style="margin-top:8px;">
+            ${renderMsTile("Monthly Target", ms.month_label || "-", ms.monthly_achieved ?? sum.sales_target_achieved, ms.monthly_target ?? sum.sales_target_assigned, ms.monthly_pct ?? sum.target_achievement_pct)}
+            ${renderMsTile("Quarterly Milestone", ms.quarter_label || "-", ms.quarterly_achieved, ms.quarterly_target, ms.quarterly_pct)}
+            ${renderMsTile("FY Annual Milestone", ms.fy_label || "FY2627", ms.fy_achieved, ms.fy_target, ms.fy_pct)}
+          </div>
+          ${itemsHtml}
+        `;
+        assocBody.querySelectorAll("[data-myday-order]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.selectedOrderPartyCode = btn.dataset.mydayOrder;
+            state.orderCartLines = [];
+            state.orderCatalogSearch = "";
+            renderChemists();
+            switchTab("tab-chemists");
+          });
+        });
+        assocBody.querySelectorAll("[data-myday-receipt]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.selectedReceiptPartyCode = btn.dataset.mydayReceipt;
+            renderChemists();
+            switchTab("tab-chemists");
+          });
+        });
+        assocBody.querySelectorAll("[data-myday-visit]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const sel = document.getElementById("v-customer");
+            if (sel) sel.value = btn.dataset.mydayVisit;
+            renderVisitContext();
+            document.getElementById("visit-form")?.scrollIntoView({ behavior: "smooth" });
+          });
+        });
+      }
+    }
+
     const tkBox = document.getElementById("visit-tickets-list");
     if (tkBox) {
       const tks = (state.pack && state.pack.visit_tickets) || [];
@@ -1656,9 +1929,9 @@
           (r) => `
           <div class="kpi-grid">
             <div class="kpi"><div class="lbl">Salesperson</div><div class="val">${esc(r.salesman_code)}</div></div>
+            <div class="kpi"><div class="lbl">Target Assigned vs Achieved</div><div class="val" style="font-size:0.92rem;">${r.sales_target != null ? fmtInr(r.sales_target) : "Not Set"} / ${fmtInr(r.validated_sales ?? r.net_sales ?? 0)}</div></div>
             <div class="kpi"><div class="lbl">Target Achievement</div><div class="val">${esc(r.target_achievement_pct ?? "N/A")}%</div></div>
-            <div class="kpi"><div class="lbl">Net Sales</div><div class="val">${fmtInr(r.net_sales)}</div></div>
-            <div class="kpi"><div class="lbl">Logged Visits</div><div class="val">${esc(r.visits_logged ?? 0)}</div></div>
+            <div class="kpi"><div class="lbl">Logged Visits</div><div class="val">${esc(r.total_visits ?? r.visits_logged ?? 0)}${r.visit_target != null ? ` / ${esc(r.visit_target)}` : ""}</div></div>
           </div>`
         )
         .join("");
@@ -1692,8 +1965,9 @@
           <div class="card" style="padding:11px;margin-bottom:8px;">
             <div class="between">
               <strong>${esc(b.product_name)}</strong>
-              <span class="badge ${b.expiry_bucket === "0-30 days" ? "bad" : "warn"}">${esc(b.expiry_bucket)} (${esc(b.days_to_expiry ?? "-")}d)</span>
+              <span class="badge ${b.expiry_bucket === "0-30 days" ? "bad" : "warn"}">${esc(b.expiry_bucket)} (${esc(b.days_to_expiry ?? "-")}d)${Number(b.recommended_discount_pct || 0) > 0 ? ` &bull; ${esc(b.recommended_discount_pct)}% OFF` : ""}</span>
             </div>
+            ${b.clearance_rule ? `<div class="muted" style="font-size:0.78rem;margin-top:2px;">Policy: ${esc(b.clearance_rule)}</div>` : ""}
             <div class="metric-pair">
               <div class="tile"><div class="lbl">Available Stock</div><div class="val pri">${esc(b.quantity)} ${esc(b.unit)}</div></div>
               <div class="tile"><div class="lbl">Batch &amp; Expiry</div><div class="val" style="font-size:0.86rem;">${esc(b.batch_number)} &bull; ${esc(b.expiry_date)}</div></div>

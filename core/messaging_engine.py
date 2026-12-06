@@ -423,6 +423,56 @@ def _load_top_skus_by_customer(con: sqlite3.Connection, snapshot_key: str) -> di
     return out
 
 
+def build_rep_morning_digest(
+    con: sqlite3.Connection,
+    *,
+    rep_name: str,
+    today_date: str | None = None,
+) -> dict[str, Any]:
+    """Build a morning WhatsApp/SMS digest for a field representative (today's visits + due tasks)."""
+    rep_clean = rep_name.strip()
+    rep_l = rep_clean.lower()
+    today_str = str(today_date or datetime.now().strftime("%Y-%m-%d")).strip()
+
+    tickets = con.execute(
+        """SELECT ticket_id, customer_code, customer_name, scheduled_date, status
+           FROM visit_tickets
+           WHERE LOWER(TRIM(associate_name)) = ?
+             AND status IN ('Open', 'In Progress', 'Rescheduled')
+             AND scheduled_date <= ?
+           ORDER BY scheduled_date ASC LIMIT 15""",
+        (rep_l, today_str),
+    ).fetchall()
+
+    tasks = con.execute(
+        """SELECT action_id, customer_code, customer_name, suggested_action, due_date, status
+           FROM actions
+           WHERE LOWER(TRIM(assigned_to)) = ?
+             AND status IN ('Pending', 'Open', 'Assigned', 'In Progress')
+             AND (due_date IS NULL OR due_date = '' OR due_date <= ?)
+           ORDER BY due_date ASC LIMIT 15""",
+        (rep_l, today_str),
+    ).fetchall()
+
+    lines = [
+        f"*Aaradhya Morning Digest — {rep_clean} ({today_str})*",
+        f"• Today's / Due Store Visits: {len(tickets)}",
+    ]
+    for tid, ccode, cname, sdt, st in tickets[:6]:
+        lines.append(f"  - #{tid} {cname} ({ccode}) • {sdt} [{st}]")
+    lines.append(f"• Due / Pending Tasks: {len(tasks)}")
+    for aid, ccode, cname, ctx, ddt, st in tasks[:6]:
+        lines.append(f"  - Task #{aid} {cname} ({ccode}): {str(ctx or '')[:45]} • Due {ddt or '-'}")
+
+    return {
+        "rep_name": rep_clean,
+        "today_date": today_str,
+        "tickets_due_count": len(tickets),
+        "tasks_due_count": len(tasks),
+        "message_text": "\n".join(lines),
+    }
+
+
 def _load_near_expiry_offer_skus(con: sqlite3.Connection, snapshot_key: str, limit: int = 5) -> str:
     """Return comma-separated near-expiry SKUs from inventory_batches if available."""
     try:
@@ -1129,3 +1179,53 @@ def run_due_server_campaign_automations(
                 )
             )
     return out
+
+
+def build_rep_morning_digest(
+    con: sqlite3.Connection,
+    *,
+    rep_name: str,
+    today_date: str | None = None,
+) -> dict[str, Any]:
+    """Build a morning WhatsApp/SMS digest for a field representative (today's visits + due tasks)."""
+    rep_clean = rep_name.strip()
+    rep_l = rep_clean.lower()
+    today_str = str(today_date or datetime.now().strftime("%Y-%m-%d")).strip()
+
+    tickets = con.execute(
+        """SELECT ticket_id, customer_code, customer_name, scheduled_date, status
+           FROM visit_tickets
+           WHERE LOWER(TRIM(associate_name)) = ?
+             AND status IN ('Open', 'In Progress', 'Rescheduled')
+             AND scheduled_date <= ?
+           ORDER BY scheduled_date ASC LIMIT 15""",
+        (rep_l, today_str),
+    ).fetchall()
+
+    tasks = con.execute(
+        """SELECT action_id, customer_code, customer_name, suggested_action, due_date, status
+           FROM actions
+           WHERE LOWER(TRIM(assigned_to)) = ?
+             AND status IN ('Pending', 'Open', 'Assigned', 'In Progress')
+             AND (due_date IS NULL OR due_date = '' OR due_date <= ?)
+           ORDER BY due_date ASC LIMIT 15""",
+        (rep_l, today_str),
+    ).fetchall()
+
+    lines = [
+        f"*Aaradhya Morning Digest — {rep_clean} ({today_str})*",
+        f"• Today's / Due Store Visits: {len(tickets)}",
+    ]
+    for tid, ccode, cname, sdt, st in tickets[:6]:
+        lines.append(f"  - #{tid} {cname} ({ccode}) • {sdt} [{st}]")
+    lines.append(f"• Due / Pending Tasks: {len(tasks)}")
+    for aid, ccode, cname, ctx, ddt, st in tasks[:6]:
+        lines.append(f"  - Task #{aid} {cname} ({ccode}): {str(ctx or '')[:45]} • Due {ddt or '-'}")
+
+    return {
+        "rep_name": rep_clean,
+        "today_date": today_str,
+        "tickets_due_count": len(tickets),
+        "tasks_due_count": len(tasks),
+        "message_text": "\n".join(lines),
+    }

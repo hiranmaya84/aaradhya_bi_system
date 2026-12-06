@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: aaradhya-bi-system
+    runtime: docker
+    plan: starter
+    autoDeploy: true
+    envVars:
+      - key: AARADHYA_DATA_DIR
+        value: /var/data/data
+      - key: AARADHYA_ARCHIVE_DIR
+        value: /var/data/snapshots
+      - key: AARADHYA_BACKUP_DIR
+        value: /var/data/backups
+      - key: AARADHYA_LOG_DIR
+        value: /var/data/logs
+      - key: AARADHYA_DB_PATH
+        value: /var/data/data/aaradhya_intelligence.sqlite
+    disk:
+      name: aaradhya-sqlite-disk
+      mountPath: /var/data
+      sizeGB: 5

@@ -1,9 +1,14 @@
 package com.aaradhya.fieldcompanion.ui
 
+import android.Manifest
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.location.Location
+import android.location.LocationManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -85,6 +90,33 @@ class ChemistsFragment : Fragment() {
             "data:image/jpeg;base64," + Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
         } catch (_: Exception) {
             ""
+        }
+    }
+
+    private val locationPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ -> }
+
+    private fun currentBestLocation(): Location? {
+        val ctx = context ?: return null
+        val hasFine = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) {
+            locationPermLauncher.launch(
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+            )
+            return null
+        }
+        return try {
+            val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+            var best: Location? = null
+            for (prov in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
+                val loc = try { lm.getLastKnownLocation(prov) } catch (_: SecurityException) { null }
+                if (loc != null && (best == null || loc.time > best.time)) best = loc
+            }
+            best
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -240,9 +272,23 @@ class ChemistsFragment : Fragment() {
             }
             append("Segment: ${item.segment.ifBlank { "-" }} • Days since order: ${item.daysSince}\n")
             append("Total Sales: ${MobileDbHelper.formatInr(item.totalSales)}\n")
+            val (rwTier, rwNextAmt) = FieldOpsCalculator.calcRewardStatus(item.totalSales)
+            val delivCnt = item.rewardDeliveredTiers.size
+            val rwLine = if (rwTier >= 20) {
+                "Reward Gifts: 20/20 Unlocked ($delivCnt Delivered • ₹20L Max Tier)"
+            } else {
+                "Reward Gifts: $rwTier/20 Unlocked ($delivCnt Delivered • ${MobileDbHelper.formatInr(rwNextAmt)} to ₹${rwTier + 1}L Gift)"
+            }
+            append("$rwLine\n")
             append("Overdue: $ovText\n")
-            append("Risk Band: ${item.financialRiskBand}")
+            append("Risk Band: ${item.financialRiskBand}\n")
+            if (item.storeLat != null && item.storeLng != null) {
+                append("Store GPS: Pinned (${String.format("%.5f, %.5f", item.storeLat, item.storeLng)} · ${item.geofenceRadiusM}m)")
+            } else {
+                append("Store GPS: Not pinned yet (tap Pin Store GPS at shop)")
+            }
         }
+        sb.bsBtnPinGps.text = if (item.storeLat != null && item.storeLng != null) "Update Store GPS" else "Pin Store GPS"
         sb.bsBtnOrder.setOnClickListener {
             dlg.dismiss()
             showOrderCartDialog(item)
@@ -281,6 +327,49 @@ class ChemistsFragment : Fragment() {
         sb.bsBtnPromise.setOnClickListener {
             dlg.dismiss()
             (activity as? MainActivity)?.jumpToChemistAction(item.code, R.id.nav_followups)
+        }
+        sb.bsBtnPinGps.setOnClickListener {
+            val loc = currentBestLocation()
+            if (loc == null) {
+                Snackbar.make(binding.root, "Location permission needed or GPS fix unavailable. Try again.", Snackbar.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            val lat = kotlin.math.round(loc.latitude * 1_000_000.0) / 1_000_000.0
+            val lng = kotlin.math.round(loc.longitude * 1_000_000.0) / 1_000_000.0
+            val payload = JSONObject()
+                .put("customer_code", item.code)
+                .put("store_lat", lat)
+                .put("store_lng", lng)
+                .put("geofence_radius_m", item.geofenceRadiusM)
+            (activity as? MainActivity)?.repo?.queueOperation("store_gps", payload)
+            dlg.dismiss()
+            Snackbar.make(binding.root, "Pinned GPS ($lat, $lng) for ${item.customerName}.", Snackbar.LENGTH_SHORT).show()
+        }
+        sb.bsBtnNavigate.setOnClickListener {
+            dlg.dismiss()
+            val uri = if (item.storeLat != null && item.storeLng != null) {
+                Uri.parse("geo:${item.storeLat},${item.storeLng}?q=${item.storeLat},${item.storeLng}(${Uri.encode(item.customerName)})")
+            } else {
+                Uri.parse("geo:0,0?q=${Uri.encode("${item.customerName} ${item.city} ${item.area}".trim())}")
+            }
+            startActivity(Intent(Intent.ACTION_VIEW, uri))
+        }
+        val (rwTierBtn, _) = FieldOpsCalculator.calcRewardStatus(item.totalSales)
+        val nextUndelivered = (1..rwTierBtn).firstOrNull { !item.rewardDeliveredTiers.contains(it) }
+        sb.bsBtnDeliverGift.visibility = if (nextUndelivered != null) View.VISIBLE else View.GONE
+        if (nextUndelivered != null) {
+            sb.bsBtnDeliverGift.text = "Mark Tier $nextUndelivered (₹${nextUndelivered}L) Gift Delivered"
+            sb.bsBtnDeliverGift.setOnClickListener {
+                val payload = JSONObject()
+                    .put("customer_code", item.code)
+                    .put("customer_name", item.customerName)
+                    .put("tier_lacs", nextUndelivered)
+                    .put("gift_label", "Tier $nextUndelivered (₹${nextUndelivered}L) Gift")
+                    .put("notes", "Delivered via Android Companion")
+                (activity as? MainActivity)?.repo?.queueOperation("reward_deliver", payload)
+                dlg.dismiss()
+                Snackbar.make(binding.root, "Marked Tier $nextUndelivered Gift delivered for ${item.customerName}.", Snackbar.LENGTH_SHORT).show()
+            }
         }
         dlg.setContentView(sb.root)
         dlg.show()
@@ -466,16 +555,23 @@ class ChemistsFragment : Fragment() {
         var filteredSkus: List<CatalogSkuItem> = catalog.take(60)
         fun refreshSpinner(q: String) {
             val lq = q.trim().lowercase()
-            filteredSkus = if (lq.isBlank()) catalog.take(60) else catalog.filter {
-                it.productName.lowercase().contains(lq) || it.productCode.lowercase().contains(lq)
+            val clrOnly = ob.chipCartClearance.isChecked
+            filteredSkus = catalog.filter {
+                val mQ = lq.isBlank() || it.productName.lowercase().contains(lq) || it.productCode.lowercase().contains(lq)
+                val mClr = !clrOnly || it.recommendedDiscountPct > 0.0 || it.nearExpiryFlag.isNotBlank()
+                mQ && mClr
             }.take(60)
             val labels = filteredSkus.map { s ->
                 val sch = if (s.dealQty > 0) " [${s.dealQty.toInt()}+${s.freeQty.toInt()}]" else ""
-                "${s.productName}$sch • PTR ${MobileDbHelper.formatInr(s.ratePtr)}"
+                val dsc = if (s.recommendedDiscountPct > 0.0) " • ${s.recommendedDiscountPct.toInt()}% OFF" else ""
+                "${s.productName}$sch$dsc • PTR ${MobileDbHelper.formatInr(s.ratePtr)}"
             }
             ob.ocSpSku.adapter = ArrayAdapter(requireContext(), android.R.layout.simple_spinner_dropdown_item, labels)
         }
         refreshSpinner("")
+        ob.chipCartClearance.setOnCheckedChangeListener { _, _ ->
+            refreshSpinner(ob.ocEtSearch.text?.toString() ?: "")
+        }
         ob.ocEtSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) = Unit
             override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) = Unit
@@ -493,7 +589,8 @@ class ChemistsFragment : Fragment() {
             val density = resources.displayMetrics.density
             cart.values.toList().forEach { (sku, qty) ->
                 val fq = FieldOpsCalculator.calcSchemeFreeQty(qty, sku.dealQty, sku.freeQty, sku.halfScheme == 1)
-                val lineTot = qty * sku.ratePtr
+                val disc = sku.recommendedDiscountPct
+                val lineTot = qty * sku.ratePtr * (1.0 - disc / 100.0)
                 net += lineTot
                 totFree += fq
                 val row = LinearLayout(requireContext()).apply {
@@ -504,7 +601,8 @@ class ChemistsFragment : Fragment() {
                 val infoTv = TextView(requireContext()).apply {
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                     val fStr = if (fq > 0) " + $fq FREE" else ""
-                    text = "${sku.productName}\n${qty.toInt()}$fStr @ ${MobileDbHelper.formatInr(sku.ratePtr)} = ${MobileDbHelper.formatInr(lineTot)}"
+                    val dStr = if (disc > 0.0) " (${disc.toInt()}% OFF)" else ""
+                    text = "${sku.productName}$dStr\n${qty.toInt()}$fStr @ ${MobileDbHelper.formatInr(sku.ratePtr)} = ${MobileDbHelper.formatInr(lineTot)}"
                     setTextColor(ContextCompat.getColor(requireContext(), R.color.text_primary))
                     textSize = 12.5f
                 }
@@ -575,14 +673,16 @@ class ChemistsFragment : Fragment() {
         val linesTxt = StringBuilder()
         cart.values.forEach { (sku, qty) ->
             val fq = FieldOpsCalculator.calcSchemeFreeQty(qty, sku.dealQty, sku.freeQty, sku.halfScheme == 1)
-            net += qty * sku.ratePtr
-            linesTxt.append("- ${sku.productName}: ${qty.toInt()}").append(if (fq > 0) " + $fq FREE" else "").append(" @ ${MobileDbHelper.formatInr(sku.ratePtr)}\n")
+            val disc = sku.recommendedDiscountPct
+            net += qty * sku.ratePtr * (1.0 - disc / 100.0)
+            linesTxt.append("- ${sku.productName}: ${qty.toInt()}").append(if (fq > 0) " + $fq FREE" else "").append(if (disc > 0.0) " (${disc.toInt()}% OFF)" else "").append(" @ ${MobileDbHelper.formatInr(sku.ratePtr)}\n")
             arr.put(
                 JSONObject()
                     .put("product_code", sku.productCode)
                     .put("product_name", sku.productName)
                     .put("qty", qty)
                     .put("free_qty", fq)
+                    .put("discount_pct", disc)
                     .put("scheme_label", if (sku.dealQty > 0) "${sku.dealQty.toInt()}+${sku.freeQty.toInt()}" else "")
                     .put("rate_ptr", sku.ratePtr)
             )
@@ -625,6 +725,32 @@ class ChemistsFragment : Fragment() {
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
         }
         val etRef = EditText(requireContext()).apply { hint = "UTR / Cheque Reference No" }
+        val openBills = repo.cachedPack?.partyLedgers
+            ?.firstOrNull { it.accountCode.equals(item.code, ignoreCase = true) }
+            ?.openBills?.take(6) ?: emptyList()
+        if (openBills.isNotEmpty()) {
+            val lblBills = TextView(requireContext()).apply {
+                text = "Select Pending Bills (Auto-Sum):"
+                textSize = 12.5f
+                setTextColor(ContextCompat.getColor(requireContext(), R.color.brand_primary))
+            }
+            container.addView(lblBills)
+            val selectedBills = linkedMapOf<String, Double>()
+            openBills.forEach { b ->
+                val ref = b.vcn.ifBlank { b.voucher }
+                val cb = android.widget.CheckBox(requireContext()).apply {
+                    text = "$ref (${b.overdueDays}d) • ${MobileDbHelper.formatInr(b.outstandingBalance)}"
+                    textSize = 12.5f
+                    setOnCheckedChangeListener { _, isChecked ->
+                        if (isChecked) selectedBills[ref] = b.outstandingBalance else selectedBills.remove(ref)
+                        val sumAmt = selectedBills.values.sum()
+                        if (sumAmt > 0.0) etAmt.setText(sumAmt.toInt().toString())
+                        if (selectedBills.isNotEmpty()) etRef.setText("Bills: ${selectedBills.keys.joinToString(", ")}")
+                    }
+                }
+                container.addView(cb)
+            }
+        }
         val etNotes = EditText(requireContext()).apply { hint = "Remarks (optional)" }
         var pickedB64 = ""
         val tvPhoto = TextView(requireContext()).apply { text = "No proof photo attached (optional)" }

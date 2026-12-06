@@ -255,3 +255,246 @@ def compute_target_attainment(
         )
 
     return pd.DataFrame(rows, columns=cols)
+
+
+def compute_business_targets_and_collection_kpis(
+    invdf: pd.DataFrame | None,
+    fin_metrics_df: pd.DataFrame | None,
+    *,
+    cutoff_date: str = "",
+    cfg: dict | None = None,
+) -> dict:
+    """
+    Compute monthly TARGET SALE, FY2627 annual target (monthly * 12), and monthly COLLECTION TARGET:
+    - Total Collection Target = Debtors outstanding > 30 days (31-60 + 61-90 + 90+)
+    - Smooth-Run Clearance = Outstandings > 60 days (61-90 + 90+, target = 0)
+    - Must Collect Value = Outstandings > 90 days (90+)
+    """
+    br = (cfg or {}).get("business_rules", {})
+    monthly_target = float(br.get("monthly_sales_target", 900000.0) or 900000.0)
+    fy_months = int(br.get("fy_target_months", 12) or 12)
+    fy_target = round(monthly_target * fy_months, 2)
+
+    ref_ts = pd.to_datetime(cutoff_date, errors="coerce") if cutoff_date else pd.NaT
+    if pd.isna(ref_ts) and invdf is not None and not invdf.empty and "invoice_date" in invdf.columns:
+        ref_ts = pd.to_datetime(invdf["invoice_date"], errors="coerce").max()
+    if pd.isna(ref_ts):
+        ref_ts = pd.Timestamp.today()
+
+    cur_month_label = ref_ts.strftime("%Y-%m")
+    # Indian FY (Apr - Mar): e.g. Apr 2026..Mar 2027 -> FY2627
+    fy_start_year = ref_ts.year if ref_ts.month >= 4 else ref_ts.year - 1
+    fy_end_year = fy_start_year + 1
+    derived_fy_label = f"FY{str(fy_start_year)[-2:]}{str(fy_end_year)[-2:]}"
+    fy_label = str(br.get("fy_label") or derived_fy_label)
+    fy_start_ts = pd.Timestamp(year=fy_start_year, month=4, day=1)
+    fy_end_ts = pd.Timestamp(year=fy_end_year, month=3, day=31, hour=23, minute=59, second=59)
+
+    cur_month_sales = 0.0
+    fy_achieved_sales = 0.0
+    if invdf is not None and not invdf.empty and "invoice_date" in invdf.columns and "final_amount" in invdf.columns:
+        iv = invdf.copy()
+        iv["_dt"] = pd.to_datetime(iv["invoice_date"], errors="coerce")
+        iv = iv[iv["_dt"].notna()]
+        if not iv.empty:
+            iv["_m"] = iv["_dt"].dt.strftime("%Y-%m")
+            cur_month_sales = float(iv[iv["_m"] == cur_month_label]["final_amount"].sum())
+            fy_achieved_sales = float(iv[(iv["_dt"] >= fy_start_ts) & (iv["_dt"] <= fy_end_ts)]["final_amount"].sum())
+
+    monthly_att_pct = round((cur_month_sales / monthly_target * 100.0), 1) if monthly_target > 0 else 0.0
+    fy_att_pct = round((fy_achieved_sales / fy_target * 100.0), 1) if fy_target > 0 else 0.0
+
+    rec_available = False
+    coll_gt_30 = 0.0
+    smooth_gt_60 = 0.0
+    must_collect_gt_90 = 0.0
+    if fin_metrics_df is not None and not fin_metrics_df.empty and "reconciliation_status" in fin_metrics_df.columns:
+        rec = fin_metrics_df[fin_metrics_df["reconciliation_status"] == "Reconciled"]
+        if not rec.empty:
+            rec_available = True
+            b31 = float(pd.to_numeric(rec.get("bucket_31_60", 0.0), errors="coerce").fillna(0.0).sum())
+            b61 = float(pd.to_numeric(rec.get("bucket_61_90", 0.0), errors="coerce").fillna(0.0).sum())
+            b90 = float(pd.to_numeric(rec.get("bucket_90_plus", 0.0), errors="coerce").fillna(0.0).sum())
+            coll_gt_30 = round(b31 + b61 + b90, 2)
+            smooth_gt_60 = round(b61 + b90, 2)
+            must_collect_gt_90 = round(b90, 2)
+
+    return {
+        "current_month_label": cur_month_label,
+        "monthly_sales_target": round(monthly_target, 2),
+        "current_month_sales": round(cur_month_sales, 2),
+        "monthly_attainment_pct": monthly_att_pct,
+        "fy_label": fy_label,
+        "fy_sales_target": fy_target,
+        "fy_achieved_sales": round(fy_achieved_sales, 2),
+        "fy_attainment_pct": fy_att_pct,
+        "reconciled_available": rec_available,
+        "collection_target_gt_30d": coll_gt_30,
+        "smooth_run_gt_60d": smooth_gt_60,
+        "must_collect_gt_90d": must_collect_gt_90,
+    }
+
+
+def compute_customer_reward_status(total_sales: float | int | None) -> dict:
+    """
+    Customer purchases unlock rewards starting from 1 Lac (1,00,000) up to 20 Lacs (20,00,000).
+    Each Lac unlocks a new gift (20 gift tiers total).
+    """
+    sales = max(0.0, float(total_sales or 0.0))
+    lac = 100000.0
+    tier = min(20, int(sales // lac))
+    if tier <= 0:
+        gift_lbl = "No gift unlocked yet"
+    elif tier == 20:
+        gift_lbl = "Tier 20 (₹20L) Grand Gift Unlocked"
+    else:
+        gift_lbl = f"Tier {tier} (₹{tier}L) Gift Unlocked"
+
+    next_lacs = tier + 1 if tier < 20 else None
+    amt_to_next = round((next_lacs * lac) - sales, 2) if next_lacs is not None else 0.0
+    if amt_to_next < 0:
+        amt_to_next = 0.0
+
+    return {
+        "reward_tier_lacs": tier,
+        "unlocked_gifts_count": tier,
+        "max_reward_tiers": 20,
+        "current_gift_label": gift_lbl,
+        "next_reward_lacs": next_lacs,
+        "amount_to_next_reward": amt_to_next,
+    }
+
+
+def compute_associate_milestone_summary(
+    *,
+    is_rep_only: bool,
+    rep_names: set[str],
+    allowed_codes: set[str] | None,
+    invdf: pd.DataFrame | None,
+    mobile_orders_df: pd.DataFrame | None,
+    targets_df: pd.DataFrame | None,
+    rep_records: list[dict],
+    today_date: str,
+    cfg: dict | None = None,
+) -> dict:
+    """
+    Compute role-aware Monthly, Quarterly Milestone, and Financial Year End Milestone progress:
+    - Associates: targets assigned to the rep & order value from their assigned chemists
+    - Administrators: generic company-wide targets & order value across all chemists
+    """
+    br = (cfg or {}).get("business_rules", {})
+    default_monthly = float(br.get("monthly_sales_target", 900000.0) or 900000.0)
+    fy_months = int(br.get("fy_target_months", 12) or 12)
+
+    ref_ts = pd.to_datetime(today_date, errors="coerce")
+    if pd.isna(ref_ts):
+        ref_ts = pd.Timestamp.today()
+
+    cur_month_label = ref_ts.strftime("%Y-%m")
+    # Indian FY Quarter: Q1 (Apr-Jun), Q2 (Jul-Sep), Q3 (Oct-Dec), Q4 (Jan-Mar)
+    m_num = ref_ts.month
+    if 4 <= m_num <= 6:
+        q_num, q_start_m, q_end_m = 1, 4, 6
+        q_year_start = ref_ts.year
+    elif 7 <= m_num <= 9:
+        q_num, q_start_m, q_end_m = 2, 7, 9
+        q_year_start = ref_ts.year
+    elif 10 <= m_num <= 12:
+        q_num, q_start_m, q_end_m = 3, 10, 12
+        q_year_start = ref_ts.year
+    else:
+        q_num, q_start_m, q_end_m = 4, 1, 3
+        q_year_start = ref_ts.year
+
+    fy_start_year = ref_ts.year if m_num >= 4 else ref_ts.year - 1
+    fy_end_year = fy_start_year + 1
+    fy_label = str(br.get("fy_label") or f"FY{str(fy_start_year)[-2:]}{str(fy_end_year)[-2:]}")
+    qtr_label = f"{fy_label} Q{q_num}"
+
+    q_start_ts = pd.Timestamp(year=q_year_start, month=q_start_m, day=1)
+    q_end_ts = (pd.Timestamp(year=q_year_start, month=q_end_m, day=1) + pd.offsets.MonthEnd(1)).replace(
+        hour=23, minute=59, second=59
+    )
+    fy_start_ts = pd.Timestamp(year=fy_start_year, month=4, day=1)
+    fy_end_ts = pd.Timestamp(year=fy_end_year, month=3, day=31, hour=23, minute=59, second=59)
+
+    def _sum_period(df_in: pd.DataFrame | None, date_col: str, val_col: str, cust_col: str) -> tuple[float, float, float]:
+        if df_in is None or df_in.empty or date_col not in df_in.columns or val_col not in df_in.columns:
+            return 0.0, 0.0, 0.0
+        sub = df_in.copy()
+        if is_rep_only and allowed_codes is not None and cust_col in sub.columns:
+            sub = sub[sub[cust_col].fillna("").astype(str).str.strip().str.upper().isin(allowed_codes)]
+        if sub.empty:
+            return 0.0, 0.0, 0.0
+        sub["_dt"] = pd.to_datetime(sub[date_col], errors="coerce")
+        sub = sub[sub["_dt"].notna()]
+        if sub.empty:
+            return 0.0, 0.0, 0.0
+        vals = pd.to_numeric(sub[val_col], errors="coerce").fillna(0.0)
+        m_val = float(vals[sub["_dt"].dt.strftime("%Y-%m") == cur_month_label].sum())
+        q_val = float(vals[(sub["_dt"] >= q_start_ts) & (sub["_dt"] <= q_end_ts)].sum())
+        fy_val = float(vals[(sub["_dt"] >= fy_start_ts) & (sub["_dt"] <= fy_end_ts)].sum())
+        return m_val, q_val, fy_val
+
+    inv_m, inv_q, inv_fy = _sum_period(invdf, "invoice_date", "final_amount", "customer_code")
+    ord_m, ord_q, ord_fy = _sum_period(mobile_orders_df, "order_date", "estimated_net", "customer_code")
+    m_ach = round(inv_m + ord_m, 2)
+    q_ach = round(inv_q + ord_q, 2)
+    fy_ach = round(inv_fy + ord_fy, 2)
+
+    m_tgt: float | None = None
+    q_tgt: float | None = None
+    fy_tgt: float | None = None
+
+    if is_rep_only:
+        rep_norm = {r.strip().lower() for r in rep_names if r.strip()}
+        if targets_df is not None and not targets_df.empty:
+            rt = targets_df[
+                (targets_df["target_scope"] == "Representative")
+                & (targets_df["scope_value"].fillna("").astype(str).str.strip().str.lower().isin(rep_norm))
+            ]
+            if not rt.empty:
+                rm = rt[(rt["period_type"] == "Monthly") & (rt["period_label"].astype(str).str.strip() == cur_month_label)]
+                if not rm.empty:
+                    m_tgt = round(float(rm["target_sales"].sum()), 2)
+                else:
+                    rm_any = rt[rt["period_type"] == "Monthly"]
+                    if not rm_any.empty:
+                        m_tgt = round(float(rm_any["target_sales"].mean()), 2)
+                cal_q = f"{ref_ts.year}-Q{(ref_ts.month - 1) // 3 + 1}"
+                rq = rt[(rt["period_type"] == "Quarterly") & (rt["period_label"].astype(str).str.strip().str.upper() == cal_q)]
+                if not rq.empty:
+                    q_tgt = round(float(rq["target_sales"].sum()), 2)
+        if m_tgt is None:
+            sc_tgts = [float(r["sales_target"]) for r in rep_records if r.get("sales_target") is not None]
+            if sc_tgts:
+                m_tgt = round(sum(sc_tgts), 2)
+        if m_tgt is not None:
+            if q_tgt is None:
+                q_tgt = round(m_tgt * 3.0, 2)
+            fy_tgt = round(m_tgt * fy_months, 2)
+    else:
+        m_tgt = round(default_monthly, 2)
+        q_tgt = round(default_monthly * 3.0, 2)
+        fy_tgt = round(default_monthly * fy_months, 2)
+
+    def _pct(ach: float, tgt: float | None) -> float | None:
+        if tgt is None or tgt <= 0:
+            return None
+        return round(min(150.0, (ach / tgt) * 100.0), 1)
+
+    return {
+        "scope_mode": "Associate" if is_rep_only else "Administrator (Company)",
+        "month_label": cur_month_label,
+        "monthly_target": m_tgt,
+        "monthly_achieved": m_ach,
+        "monthly_pct": _pct(m_ach, m_tgt),
+        "quarter_label": qtr_label,
+        "quarterly_target": q_tgt,
+        "quarterly_achieved": q_ach,
+        "quarterly_pct": _pct(q_ach, q_tgt),
+        "fy_label": fy_label,
+        "fy_target": fy_tgt,
+        "fy_achieved": fy_ach,
+        "fy_pct": _pct(fy_ach, fy_tgt),
+    }

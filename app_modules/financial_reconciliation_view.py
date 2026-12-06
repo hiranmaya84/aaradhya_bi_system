@@ -165,6 +165,36 @@ def render_financial_reconciliation_dashboard(
         f"{int(meta['reconciled_accounts'])}/{int(meta['debtor_account_count'])} · {meta['status']}",
     )
 
+    coll_gt_30 = float((reconciled_only["bucket_31_60"] + reconciled_only["bucket_61_90"] + reconciled_only["bucket_90_plus"]).sum())
+    smooth_gt_60 = float((reconciled_only["bucket_61_90"] + reconciled_only["bucket_90_plus"]).sum())
+    must_collect_90 = float(reconciled_only["bucket_90_plus"].sum())
+    with st.container(border=True):
+        st.markdown("**:material/account_balance_wallet: Monthly Collection Target & Smooth-Run Control**")
+        with st.grid(3, gap="small"):
+            st.metric(
+                "Monthly Collection Target (> 30d)",
+                format_inr(coll_gt_30),
+                delta="Debtors outstanding > 30 days",
+                border=True,
+                height="stretch",
+            )
+            st.metric(
+                "Smooth-Run Clearance (> 60d)",
+                format_inr(smooth_gt_60),
+                delta="Should be ₹0 for smooth run",
+                delta_color="inverse",
+                border=True,
+                height="stretch",
+            )
+            st.metric(
+                "Must Collect Value (> 90d)",
+                format_inr(must_collect_90),
+                delta="Critical > 90 days overdue",
+                delta_color="inverse",
+                border=True,
+                height="stretch",
+            )
+
     age_chart_df = pd.DataFrame(
         [
             {"Bucket": "Not due", "Amount": float(reconciled_only["bucket_not_due"].sum())},

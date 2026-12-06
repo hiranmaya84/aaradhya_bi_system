@@ -17,6 +17,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.aaradhya.fieldcompanion.R
+import com.aaradhya.fieldcompanion.data.MobileDbHelper
 import com.aaradhya.fieldcompanion.databinding.FragmentSyncKpiBinding
 import com.aaradhya.fieldcompanion.databinding.ItemExpiryBinding
 import com.aaradhya.fieldcompanion.databinding.ItemSimpleRowBinding
@@ -194,11 +195,32 @@ class SyncKpiFragment : Fragment() {
 
         outboxAdapter.submitList(repo.getOutbox())
 
+        val sum = pack?.associateSummary
         val sc = pack?.scorecardRows ?: emptyList()
-        b.tvScorecardBody.text = if (sc.isEmpty()) {
-            "No Rep Scorecard row assigned for your user in this snapshot."
-        } else {
-            sc.joinToString("\n\n")
+        b.tvScorecardBody.text = buildString {
+            if (sum != null) {
+                val ms = sum.milestones
+                val mTgt = (ms.monthlyTarget ?: sum.salesTargetAssigned)?.let { MobileDbHelper.formatInr(it) } ?: "Not Set"
+                val mAch = MobileDbHelper.formatInr(ms.monthlyAchieved)
+                val mPct = (ms.monthlyPct ?: sum.targetAchievementPct)?.let { "$it%" } ?: "N/A"
+                val qTgt = ms.quarterlyTarget?.let { MobileDbHelper.formatInr(it) } ?: "Not Set"
+                val qAch = MobileDbHelper.formatInr(ms.quarterlyAchieved)
+                val qPct = ms.quarterlyPct?.let { "$it%" } ?: "N/A"
+                val fyTgt = ms.fyTarget?.let { MobileDbHelper.formatInr(it) } ?: "Not Set"
+                val fyAch = MobileDbHelper.formatInr(ms.fyAchieved)
+                val fyPct = ms.fyPct?.let { "$it%" } ?: "N/A"
+                append("${sum.associateName} • ${ms.scopeMode} (${sum.todayDate})\n")
+                append("Today's Assigned: ${sum.todayAssignedTotal} • Status: ${sum.visitsCompletedTillToday} Done vs ${sum.visitsDueNotCompleted} Due\n")
+                append("Visit Success %: ${sum.visitSuccessPct}% (${sum.productiveVisitsCount} orders from visits)\n")
+                append("Monthly (${ms.monthLabel}): $mAch / $mTgt ($mPct)\n")
+                append("Quarterly (${ms.quarterLabel}): $qAch / $qTgt ($qPct)\n")
+                append("FY Milestone (${ms.fyLabel}): $fyAch / $fyTgt ($fyPct)\n\n")
+            }
+            if (sc.isEmpty() && sum == null) {
+                append("No Rep Scorecard row assigned for your user in this snapshot.")
+            } else if (sc.isNotEmpty()) {
+                append(sc.joinToString("\n\n"))
+            }
         }
     }
 

@@ -322,3 +322,59 @@ def update_return_claim_status(
         raise ValueError("Invalid claim status.")
     con.execute("UPDATE return_claims SET status=? WHERE claim_id=?", (status, int(claim_id)))
     con.commit()
+
+
+def record_reward_delivery(
+    con: sqlite3.Connection,
+    *,
+    customer_code: str,
+    customer_name: str = "",
+    tier_lacs: int,
+    gift_label: str = "",
+    delivered_by: str = "",
+    notes: str = "",
+    client_uuid: str | None = None,
+    acting_user_id: int | None = None,
+) -> int:
+    """Idempotently record delivery of an unlocked 1-20 Lac reward gift to a customer."""
+    require_permission(con, acting_user_id, "manage_field_visits")
+    ccode = customer_code.strip()
+    if not ccode:
+        raise ValueError("customer_code is required.")
+    tier = int(tier_lacs)
+    if tier < 1 or tier > 20:
+        raise ValueError("tier_lacs must be between 1 and 20.")
+    lbl = gift_label.strip() or f"Tier {tier} (₹{tier}L) Gift"
+    now = datetime.now().isoformat(timespec="seconds")
+    con.execute(
+        """INSERT INTO customer_reward_deliveries
+           (customer_code, customer_name, tier_lacs, gift_label, delivered_by, delivered_at, notes, client_uuid)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(customer_code, tier_lacs) DO UPDATE SET
+               customer_name=excluded.customer_name,
+               gift_label=excluded.gift_label,
+               delivered_by=excluded.delivered_by,
+               delivered_at=excluded.delivered_at,
+               notes=excluded.notes""",
+        (ccode, customer_name.strip() or ccode, tier, lbl, delivered_by.strip(), now, notes.strip(), client_uuid),
+    )
+    con.commit()
+    row = con.execute(
+        "SELECT delivery_id FROM customer_reward_deliveries WHERE customer_code=? AND tier_lacs=?",
+        (ccode, tier),
+    ).fetchone()
+    return int(row[0]) if row else 0
+
+
+def load_reward_deliveries(con: sqlite3.Connection) -> pd.DataFrame:
+    """Load all recorded customer reward gift deliveries."""
+    try:
+        return pd.read_sql_query(
+            """SELECT delivery_id, customer_code, customer_name, tier_lacs, gift_label,
+                      delivered_by, delivered_at, notes
+               FROM customer_reward_deliveries
+               ORDER BY delivery_id DESC""",
+            con,
+        )
+    except Exception:
+        return pd.DataFrame()

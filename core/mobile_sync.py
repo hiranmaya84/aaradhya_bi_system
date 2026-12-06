@@ -13,7 +13,12 @@ from typing import Any
 
 import pandas as pd
 
-from core.action_engine import load_actions, update_action
+from core.action_engine import (
+    TASK_CLOSURE_OUTCOMES,
+    create_manual_task,
+    load_actions,
+    update_action,
+)
 from core.auth import (
     authenticate_user,
     get_user_by_id,
@@ -45,8 +50,11 @@ from core.database import (
 from core.field_ops_engine import (
     load_field_receipts,
     load_return_claims,
+    load_reward_deliveries,
     record_field_receipt,
     record_return_claim,
+    record_reward_delivery,
+    save_store_geocoords,
 )
 from core.messaging_engine import (
     load_message_templates,
@@ -70,11 +78,17 @@ from core.financial_reconciliation import (
 )
 from core.inventory_intelligence import (
     analyze_marg_inventory_zip,
+    compute_batch_clearance_discounts,
     load_inventory_batches,
     save_inventory_for_snapshot,
 )
 from core.rep_intelligence import compute_rep_scorecard, filter_dataframe_for_rep_role
-from core.target_engine import load_sales_targets
+from core.target_engine import (
+    compute_associate_milestone_summary,
+    compute_business_targets_and_collection_kpis,
+    compute_customer_reward_status,
+    load_sales_targets,
+)
 
 _TOKEN_TTL_DAYS = 14
 
@@ -463,6 +477,14 @@ def build_mobile_bootstrap_payload(
         except Exception:
             continue
 
+    reward_deliv_df = load_reward_deliveries(con)
+    deliv_by_code: dict[str, list[int]] = {}
+    if not reward_deliv_df.empty:
+        for _, rdr in reward_deliv_df.iterrows():
+            rc_u = str(rdr["customer_code"] or "").strip().upper()
+            if rc_u:
+                deliv_by_code.setdefault(rc_u, []).append(int(rdr["tier_lacs"]))
+
     cust_records: list[dict[str, Any]] = []
     if not cust_df.empty:
         for _, r in cust_df.sort_values("days_since", ascending=False).iterrows():
@@ -518,6 +540,11 @@ def build_mobile_bootstrap_payload(
                     "last_purchase": str(r.get("last_purchase", "") or ""),
                     "segment": str(r.get("segment", "") or ""),
                     "total_sales": round(float(r.get("total_sales", 0) or 0), 2),
+                    "reward": {
+                        **compute_customer_reward_status(float(r.get("total_sales", 0) or 0)),
+                        "delivered_tiers": sorted(set(deliv_by_code.get(code_u, []))),
+                        "delivered_count": len(set(deliv_by_code.get(code_u, []))),
+                    },
                     "reconciliation_status": rec_status,
                     "verified_overdue": round(ov_tot, 2) if ov_tot is not None else None,
                     "bucket_90_plus": round(b90, 2) if b90 is not None else None,
@@ -579,6 +606,8 @@ def build_mobile_bootstrap_payload(
                     "next_followup": str(r.get("next_followup") or ""),
                     "notes": str(r.get("notes") or ""),
                     "schedule_source": str(r.get("schedule_source") or "Manual"),
+                    "gps_status": str(r.get("gps_status") or "Unverified"),
+                    "distance_from_store_m": None if pd.isna(r.get("distance_from_store_m")) else float(r["distance_from_store_m"]),
                 }
             )
         for _, r in vsub.head(50).iterrows():
@@ -596,6 +625,8 @@ def build_mobile_bootstrap_payload(
                     "next_followup": str(r.get("next_followup") or ""),
                     "notes": str(r.get("notes") or ""),
                     "schedule_source": str(r.get("schedule_source") or "Manual"),
+                    "gps_status": str(r.get("gps_status") or "Unverified"),
+                    "distance_from_store_m": None if pd.isna(r.get("distance_from_store_m")) else float(r["distance_from_store_m"]),
                 }
             )
 
@@ -624,7 +655,7 @@ def build_mobile_bootstrap_payload(
     assigned_actions: list[dict[str, Any]] = []
     act_df = load_actions(con)
     if not act_df.empty:
-        asub = act_df[act_df["status"].isin(["Open", "Assigned", "In Progress"])].copy()
+        asub = act_df[act_df["status"].isin(["Pending", "Open", "Assigned", "In Progress"])].copy()
         if is_rep_only:
             asub = asub[
                 asub["customer_code"].astype(str).str.upper().isin(allowed_codes or set())
@@ -698,13 +729,21 @@ def build_mobile_bootstrap_payload(
 
     near_exp: list[dict[str, Any]] = []
     if not inv_bats.empty:
-        pos_b = inv_bats[
-            (inv_bats["quantity"] > 0)
-            & (inv_bats["expiry_bucket"].isin(["0-30 days", "31-60 days", "61-90 days"]))
+        disc_bats = compute_batch_clearance_discounts(
+            inv_bats, reference_date=str(sel["cutoff_date"]), cfg=cfg
+        )
+        pos_b = disc_bats[
+            (disc_bats["quantity"] > 0)
+            & (
+                disc_bats["expiry_bucket"].isin(["0-30 days", "31-60 days", "61-90 days"])
+                | (disc_bats["recommended_discount_pct"] > 0)
+            )
         ].copy()
         if not pos_b.empty:
             pos_b = pos_b.sort_values(
-                ["days_to_expiry", "quantity"], ascending=[True, False], na_position="last"
+                ["recommended_discount_pct", "days_to_expiry", "quantity"],
+                ascending=[False, True, False],
+                na_position="last",
             )
         for _, r in pos_b.head(250).iterrows():
             near_exp.append(
@@ -717,6 +756,8 @@ def build_mobile_bootstrap_payload(
                     "expiry_bucket": str(r["expiry_bucket"]),
                     "quantity": float(r["quantity"]),
                     "unit": str(r.get("unit") or ""),
+                    "recommended_discount_pct": float(r.get("recommended_discount_pct") or 0.0),
+                    "clearance_rule": str(r.get("clearance_rule") or ""),
                 }
             )
 
@@ -1037,14 +1078,20 @@ def build_mobile_bootstrap_payload(
     ensure_commercial_catalog(con, eff_arch, sel)
     cat_df = load_commercial_catalog(con, key, limit=800)
     near_exp_by_code: dict[str, str] = {}
+    disc_by_code: dict[str, tuple[float, str]] = {}
     for ne in near_exp:
         pc_u = str(ne.get("product_code") or "").strip().upper()
         if pc_u and pc_u not in near_exp_by_code:
             near_exp_by_code[pc_u] = f"{ne.get('batch_number', '')} ({ne.get('expiry_bucket', '')})"
+        dpct = float(ne.get("recommended_discount_pct") or 0.0)
+        if pc_u and dpct > disc_by_code.get(pc_u, (0.0, ""))[0]:
+            disc_by_code[pc_u] = (dpct, str(ne.get("clearance_rule") or ""))
     catalog_records: list[dict[str, Any]] = []
     if not cat_df.empty:
         for _, cr in cat_df.iterrows():
             pc = str(cr["product_code"])
+            pc_u = pc.strip().upper()
+            d_info = disc_by_code.get(pc_u, (0.0, ""))
             catalog_records.append(
                 {
                     "product_code": pc,
@@ -1058,7 +1105,9 @@ def build_mobile_bootstrap_payload(
                     "free_qty": float(cr.get("free_qty") or 0.0),
                     "half_scheme": int(cr.get("half_scheme") or 0),
                     "balance_qty": float(cr.get("balance_qty") or 0.0),
-                    "near_expiry_flag": near_exp_by_code.get(pc.strip().upper(), ""),
+                    "near_expiry_flag": near_exp_by_code.get(pc_u, ""),
+                    "recommended_discount_pct": d_info[0],
+                    "clearance_rule": d_info[1],
                 }
             )
 
@@ -1106,6 +1155,169 @@ def build_mobile_bootstrap_payload(
         json.loads(claims_df.head(40).to_json(orient="records")) if not claims_df.empty else []
     )
 
+    all_rep_tickets_df = load_visit_tickets(
+        con,
+        associate_filter=rep_names if is_rep_only else None,
+        status_filter=("Open", "In Progress", "Rescheduled"),
+    )
+    visit_tickets_list = [
+        {
+            "ticket_id": int(tr["ticket_id"]),
+            "customer_code": str(tr["customer_code"]),
+            "customer_name": str(tr["customer_name"]),
+            "associate_name": str(tr["associate_name"]),
+            "territory": str(tr.get("territory") or ""),
+            "scheduled_date": str(tr["scheduled_date"]),
+            "gap_days": int(tr.get("gap_days") or 0),
+            "status": str(tr["status"]),
+            "visit_outcome": str(tr["visit_outcome"]),
+            "order_value": float(tr.get("order_value") or 0),
+            "notes": str(tr.get("notes") or ""),
+            "visit_id": int(tr["visit_id"]) if pd.notna(tr.get("visit_id")) else None,
+            "next_ticket_id": int(tr["next_ticket_id"]) if pd.notna(tr.get("next_ticket_id")) else None,
+            "gps_status": str(tr.get("gps_status") or "Unverified"),
+            "distance_from_store_m": None if pd.isna(tr.get("distance_from_store_m")) else float(tr["distance_from_store_m"]),
+        }
+        for _, tr in all_rep_tickets_df.head(150).iterrows()
+    ]
+
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    assoc_label = _canonical_rep_label(con, user)
+    today_tickets_due = sum(1 for t in visit_tickets_list if t["scheduled_date"] == today_str)
+    today_overdue_tickets = sum(1 for t in visit_tickets_list if t["scheduled_date"] < today_str)
+    today_scheduled_due = sum(1 for s in scheduled_visits if s["visit_date"] == today_str)
+    comp_today_df = load_visit_tickets(
+        con,
+        associate_filter=rep_names if is_rep_only else None,
+        status_filter=("Completed",),
+    )
+    today_completed_tickets = 0
+    if not comp_today_df.empty:
+        today_completed_tickets = int(
+            (
+                (comp_today_df["scheduled_date"].astype(str) == today_str)
+                | comp_today_df["completed_at"].fillna("").astype(str).str.startswith(today_str)
+            ).sum()
+        )
+    today_completed_visits = sum(
+        1 for v in recent_visits if v["visit_date"] == today_str and v["status"] == "Completed"
+    )
+    today_completed_total = max(today_completed_tickets, today_completed_visits)
+
+    # Visit Status: Completed till today vs Due (Not completed), plus Success % (subsequent orders followed by visits)
+    completed_tickets_till_today = int(len(comp_today_df)) if not comp_today_df.empty else 0
+    completed_field_visits_till_today = 0
+    if not visits_df.empty:
+        v_scoped = visits_df.copy()
+        if is_rep_only:
+            v_scoped = v_scoped[
+                v_scoped["customer_code"].astype(str).str.upper().isin(allowed_codes or set())
+                | v_scoped["representative"].fillna("").astype(str).str.strip().str.lower().isin(rep_names)
+            ]
+        completed_field_visits_till_today = int(
+            ((v_scoped["status"] == "Completed") & (v_scoped["visit_date"].astype(str) <= today_str)).sum()
+        )
+    visits_completed_till_today = max(completed_tickets_till_today, completed_field_visits_till_today)
+    visits_due_not_completed = (
+        sum(1 for t in visit_tickets_list if t["scheduled_date"] <= today_str)
+        + sum(1 for s in scheduled_visits if s["visit_date"] <= today_str)
+    )
+    productive_visits_from_sc = sum(int(r.get("productive_visit_count") or 0) for r in rep_records)
+    if productive_visits_from_sc == 0 and not visits_df.empty:
+        v_ord_cnt = int(
+            (
+                (v_scoped["status"] == "Completed")
+                & (pd.to_numeric(v_scoped.get("order_value", 0), errors="coerce").fillna(0.0) > 0)
+            ).sum()
+        )
+        t_ord_cnt = int(
+            (pd.to_numeric(comp_today_df.get("order_value", 0), errors="coerce").fillna(0.0) > 0).sum()
+        ) if not comp_today_df.empty else 0
+        productive_visits_count = max(v_ord_cnt, t_ord_cnt)
+    else:
+        productive_visits_count = productive_visits_from_sc
+    visit_success_pct = (
+        round(min(100.0, (productive_visits_count / visits_completed_till_today) * 100.0), 1)
+        if visits_completed_till_today > 0
+        else 0.0
+    )
+
+    milestones = compute_associate_milestone_summary(
+        is_rep_only=is_rep_only,
+        rep_names=rep_names,
+        allowed_codes=allowed_codes,
+        invdf=invdf,
+        mobile_orders_df=orders_df,
+        targets_df=targets_df,
+        rep_records=rep_records,
+        today_date=today_str,
+        cfg=cfg,
+    )
+
+    today_visit_items: list[dict[str, Any]] = []
+    for t in visit_tickets_list:
+        if t["scheduled_date"] <= today_str:
+            today_visit_items.append(
+                {
+                    "kind": "Ticket",
+                    "id": t["ticket_id"],
+                    "customer_code": t["customer_code"],
+                    "customer_name": t["customer_name"],
+                    "scheduled_date": t["scheduled_date"],
+                    "status": t["status"],
+                }
+            )
+    for s in scheduled_visits:
+        if s["visit_date"] <= today_str:
+            today_visit_items.append(
+                {
+                    "kind": "Scheduled",
+                    "id": s["visit_id"],
+                    "customer_code": s["customer_code"],
+                    "customer_name": s["customer_name"],
+                    "scheduled_date": s["visit_date"],
+                    "status": s["status"],
+                }
+            )
+    today_visit_items.sort(key=lambda x: x["scheduled_date"], reverse=True)
+
+    tgt_assigned_vals = [float(r["sales_target"]) for r in rep_records if r.get("sales_target") is not None]
+    sales_target_assigned = round(sum(tgt_assigned_vals), 2) if tgt_assigned_vals else None
+    sales_target_achieved = round(sum(float(r.get("validated_sales") or 0.0) for r in rep_records), 2)
+    target_ach_pct = (
+        round(min(150.0, sales_target_achieved / sales_target_assigned * 100.0), 1)
+        if sales_target_assigned and sales_target_assigned > 0
+        else None
+    )
+    visit_tgt_vals = [float(r["visit_target"]) for r in rep_records if r.get("visit_target") is not None]
+    visit_target_assigned = int(round(sum(visit_tgt_vals))) if visit_tgt_vals else None
+    visits_achieved = int(sum(int(r.get("total_visits") or 0) for r in rep_records))
+
+    biz_kpis = compute_business_targets_and_collection_kpis(
+        invdf, fin_m, cutoff_date=str(sel["cutoff_date"]), cfg=cfg
+    )
+    associate_summary = {
+        "associate_name": assoc_label,
+        "today_date": today_str,
+        "today_tickets_due": today_tickets_due,
+        "today_overdue_tickets": today_overdue_tickets,
+        "today_scheduled_due": today_scheduled_due,
+        "today_assigned_total": today_tickets_due + today_scheduled_due,
+        "today_completed": today_completed_total,
+        "visits_completed_till_today": visits_completed_till_today,
+        "visits_due_not_completed": visits_due_not_completed,
+        "productive_visits_count": productive_visits_count,
+        "visit_success_pct": visit_success_pct,
+        "today_visit_items": today_visit_items[:20],
+        "sales_target_assigned": milestones["monthly_target"] if milestones["monthly_target"] is not None else sales_target_assigned,
+        "sales_target_achieved": milestones["monthly_achieved"],
+        "target_achievement_pct": milestones["monthly_pct"] if milestones["monthly_pct"] is not None else target_ach_pct,
+        "visit_target_assigned": visit_target_assigned,
+        "visits_achieved": visits_achieved,
+        "milestones": milestones,
+        "business_targets": biz_kpis,
+    }
+
     return {
         "synced_at": datetime.now().isoformat(timespec="seconds"),
         "snapshot": {
@@ -1114,35 +1326,13 @@ def build_mobile_bootstrap_payload(
             "cutoff_date": str(sel["cutoff_date"]),
         },
         "user": user,
+        "associate_summary": associate_summary,
         "impersonatable_users": impersonatable_users,
         "customers": cust_records,
         "open_followups": open_fups,
         "assigned_actions": assigned_actions,
         "scheduled_visits": scheduled_visits,
-        "visit_tickets": [
-            {
-                "ticket_id": int(tr["ticket_id"]),
-                "customer_code": str(tr["customer_code"]),
-                "customer_name": str(tr["customer_name"]),
-                "associate_name": str(tr["associate_name"]),
-                "territory": str(tr.get("territory") or ""),
-                "scheduled_date": str(tr["scheduled_date"]),
-                "gap_days": int(tr.get("gap_days") or 0),
-                "status": str(tr["status"]),
-                "visit_outcome": str(tr["visit_outcome"]),
-                "order_value": float(tr.get("order_value") or 0),
-                "notes": str(tr.get("notes") or ""),
-                "visit_id": int(tr["visit_id"]) if pd.notna(tr.get("visit_id")) else None,
-                "next_ticket_id": int(tr["next_ticket_id"]) if pd.notna(tr.get("next_ticket_id")) else None,
-                "gps_status": str(tr.get("gps_status") or "Unverified"),
-                "distance_from_store_m": None if pd.isna(tr.get("distance_from_store_m")) else float(tr["distance_from_store_m"]),
-            }
-            for _, tr in load_visit_tickets(
-                con,
-                associate_filter=rep_names if is_rep_only else None,
-                status_filter=("Open", "In Progress", "Rescheduled"),
-            ).head(150).iterrows()
-        ],
+        "visit_tickets": visit_tickets_list,
         "recent_visits": recent_visits,
         "open_commitments": open_comms,
         "rep_scorecard": rep_records,
@@ -1157,6 +1347,7 @@ def build_mobile_bootstrap_payload(
         "party_status_options": list(PARTY_ASSIGNMENT_STATUSES),
         "commitment_status_options": list(COMMITMENT_STATUSES),
         "followup_status_options": ["Pending", "In Progress", "Completed", "Cancelled"],
+        "task_closure_outcomes": list(TASK_CLOSURE_OUTCOMES),
     }
 
 
@@ -1355,11 +1546,30 @@ def process_mobile_sync_batch(
                     con,
                     action_id=aid,
                     new_status=new_st,
-                    assigned_to=str(a_row[1] or ""),
+                    assigned_to=str(a_row[1] or rep_label or uname),
                     due_date=str(a_row[2]) if a_row[2] else None,
                     outcome=str(payload.get("outcome") or a_row[3] or new_st),
+                    next_due_date=str(payload.get("next_due_date") or payload.get("promise_date") or "").strip() or None,
                     dismiss_reason=str(payload.get("dismiss_reason") or ""),
                     notes=str(payload.get("notes") or "Updated via mobile companion"),
+                    actor=uname,
+                    acting_user_id=uid,
+                )
+                entity_id = str(aid)
+
+            elif etype == "task_create":
+                ccode = str(payload.get("customer_code") or "").strip()
+                if allowed_codes is not None and ccode.upper() not in allowed_codes:
+                    raise PermissionError(f"Customer '{ccode}' is outside your assigned territory scope.")
+                aid = create_manual_task(
+                    con,
+                    customer_code=ccode,
+                    customer_name=str(payload.get("customer_name") or ccode),
+                    context=str(payload.get("context") or payload.get("suggested_action") or ""),
+                    assigned_to=str(payload.get("assigned_to") or rep_label or uname),
+                    due_date=str(payload.get("due_date") or ""),
+                    priority=str(payload.get("priority") or "Medium"),
+                    notes=str(payload.get("notes") or ""),
                     actor=uname,
                     acting_user_id=uid,
                 )
@@ -1526,6 +1736,47 @@ def process_mobile_sync_batch(
                     client_uuid=cid,
                 )
                 entity_id = str(mid)
+
+            elif etype == "store_gps":
+                ccode = str(payload.get("customer_code") or "").strip()
+                if not ccode:
+                    raise ValueError("customer_code is required for store_gps.")
+                if allowed_codes is not None and ccode.upper() not in allowed_codes:
+                    raise PermissionError(f"Customer '{ccode}' is outside your assigned territory scope.")
+                lat = float(payload.get("store_lat") or 0.0)
+                lng = float(payload.get("store_lng") or 0.0)
+                if lat == 0.0 or lng == 0.0 or not (-90.0 <= lat <= 90.0) or not (-180.0 <= lng <= 180.0):
+                    raise ValueError("Valid non-zero store_lat and store_lng are required.")
+                rad = int(payload.get("geofence_radius_m") or 150)
+                save_store_geocoords(
+                    con,
+                    customer_code=ccode,
+                    store_lat=lat,
+                    store_lng=lng,
+                    geofence_radius_m=rad,
+                    acting_user_id=uid,
+                )
+                entity_id = ccode
+
+            elif etype == "reward_deliver":
+                ccode = str(payload.get("customer_code") or "").strip()
+                tier_l = int(payload.get("tier_lacs") or 0)
+                if not ccode or tier_l < 1 or tier_l > 20:
+                    raise ValueError("Valid customer_code and tier_lacs (1-20) are required.")
+                if allowed_codes is not None and ccode.upper() not in allowed_codes:
+                    raise PermissionError(f"Customer '{ccode}' is outside your assigned territory scope.")
+                did = record_reward_delivery(
+                    con,
+                    customer_code=ccode,
+                    customer_name=str(payload.get("customer_name") or ccode),
+                    tier_lacs=tier_l,
+                    gift_label=str(payload.get("gift_label") or f"Tier {tier_l} (₹{tier_l}L) Gift"),
+                    delivered_by=uname,
+                    notes=str(payload.get("notes") or "Delivered via Mobile Companion"),
+                    client_uuid=cid,
+                    acting_user_id=uid,
+                )
+                entity_id = str(did)
 
             else:
                 raise ValueError(f"Unsupported sync entity_type: {etype}")

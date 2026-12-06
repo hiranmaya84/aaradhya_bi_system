@@ -15,7 +15,9 @@ from core.action_engine import (
     ACTIVE_ACTION_STATUSES,
     OPPORTUNITY_STATUSES,
     OPPORTUNITY_TYPES,
+    TASK_CLOSURE_OUTCOMES,
     compute_action_metrics,
+    create_manual_task,
     create_opportunity,
     load_action_history,
     load_actions,
@@ -153,31 +155,81 @@ def render_action_centre_tab(
                 due_val = cur_due.date() if pd.notna(cur_due) else None
                 due_date = u3.date_input("Due date", value=due_val)
 
-                u4, u5 = st.columns(2)
-                outcome = u4.text_input("Outcome", value=str(cur_act.get("outcome", "") or ""))
-                dismiss_reason = u5.text_input(
+                u4, u5, u6 = st.columns(3)
+                cur_out = str(cur_act.get("outcome", "") or "")
+                out_opts = ["", *TASK_CLOSURE_OUTCOMES]
+                if cur_out and cur_out not in out_opts:
+                    out_opts.append(cur_out)
+                outcome = u4.selectbox(
+                    "Closure outcome (when Completed)",
+                    out_opts,
+                    index=out_opts.index(cur_out) if cur_out in out_opts else 0,
+                )
+                next_due_date = u5.date_input(
+                    "Promise / Next Due Date (for Payment Promise / Missed visit)",
+                    value=None,
+                    key="edit_action_next_due",
+                )
+                dismiss_reason = u6.text_input(
                     "Dismissal reason (mandatory when Dismissed)",
                     value=str(cur_act.get("dismiss_reason", "") or ""),
                 )
                 notes = st.text_area("Notes", value=str(cur_act.get("notes", "") or ""))
                 if st.form_submit_button("Save action update", type="primary"):
                     try:
-                        update_action(
+                        res_u = update_action(
                             con,
                             action_id=int(sel_aid),
                             new_status=new_status,
                             assigned_to=assigned_to,
                             due_date=due_date.isoformat() if due_date else None,
                             outcome=outcome,
+                            next_due_date=next_due_date.isoformat() if next_due_date else None,
                             dismiss_reason=dismiss_reason,
                             notes=notes,
                             actor=actor,
                             acting_user_id=user_id,
                         )
-                        st.session_state["action_msg"] = f"Updated action #{sel_aid} to {new_status}."
+                        re_id = res_u.get("reassigned_action_id") if isinstance(res_u, dict) else None
+                        if re_id:
+                            st.session_state["action_msg"] = f"Updated task #{sel_aid} to {new_status} and auto-reassigned Pending task #{re_id}."
+                        else:
+                            st.session_state["action_msg"] = f"Updated action #{sel_aid} to {new_status}."
                         st.rerun()
                     except Exception as exc:
                         st.error(str(exc))
+
+            with st.expander("Create New Task (Starts Pending — Client, Context, Assignee, Due Date required)"):
+                with st.form("create_manual_task_form", clear_on_submit=True):
+                    tc1, tc2 = st.columns(2)
+                    c_opts = cust["code"].astype(str).tolist() if not cust.empty else []
+                    cn_map = cust.set_index("code")["customer_name"].to_dict() if not cust.empty else {}
+                    t_client = tc1.selectbox(
+                        "Client",
+                        c_opts,
+                        format_func=lambda c: f"{cn_map.get(c, c)} ({c})",
+                        key="new_task_client",
+                    )
+                    t_assignee = tc2.text_input("Assignee", value=actor, key="new_task_assignee")
+                    tc3, tc4 = st.columns([2, 1])
+                    t_context = tc3.text_input("Task Context", placeholder="e.g. Follow up on pending bill / pitch new SKU", key="new_task_context")
+                    t_due = tc4.date_input("Due Date", value=date.today(), key="new_task_due")
+                    if st.form_submit_button("Create Pending Task", type="primary"):
+                        try:
+                            new_aid = create_manual_task(
+                                con,
+                                customer_code=t_client,
+                                customer_name=cn_map.get(t_client, t_client),
+                                context=t_context,
+                                assigned_to=t_assignee,
+                                due_date=t_due.isoformat(),
+                                actor=actor,
+                                acting_user_id=user_id,
+                            )
+                            st.session_state["action_msg"] = f"Created Pending task #{new_aid} for {cn_map.get(t_client, t_client)}."
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(str(exc))
 
             with st.expander("Action change history"):
                 hist_df = load_action_history(con, int(sel_aid))

@@ -155,6 +155,43 @@ class VisitFragment : Fragment() {
         }
         updateVisitContextBanner()
 
+        val sum = repo.cachedPack?.associateSummary
+        if (sum != null) {
+            val ms = sum.milestones
+            b.tvAssocHeader.text = "${sum.associateName.ifBlank { "Associate" }} • ${ms.scopeMode} (${sum.todayDate})"
+            b.tvAssocTodayVisits.text =
+                "Today's Assigned: ${sum.todayAssignedTotal} • Status: ${sum.visitsCompletedTillToday} Done vs ${sum.visitsDueNotCompleted} Due • Success: ${sum.visitSuccessPct}% (${sum.productiveVisitsCount} orders)"
+            val mTgt = (ms.monthlyTarget ?: sum.salesTargetAssigned)?.let { MobileDbHelper.formatInr(it) } ?: "Not Set"
+            val mAch = MobileDbHelper.formatInr(ms.monthlyAchieved)
+            val mPct = (ms.monthlyPct ?: sum.targetAchievementPct)?.let { "$it%" } ?: "N/A"
+            val qTgt = ms.quarterlyTarget?.let { MobileDbHelper.formatInr(it) } ?: "Not Set"
+            val qAch = MobileDbHelper.formatInr(ms.quarterlyAchieved)
+            val qPct = ms.quarterlyPct?.let { "$it%" } ?: "N/A"
+            val fyTgt = ms.fyTarget?.let { MobileDbHelper.formatInr(it) } ?: "Not Set"
+            val fyAch = MobileDbHelper.formatInr(ms.fyAchieved)
+            val fyPct = ms.fyPct?.let { "$it%" } ?: "N/A"
+            b.tvAssocTargetSummary.text =
+                "Monthly (${ms.monthLabel}): $mAch / $mTgt ($mPct)\n" +
+                "Quarterly Milestone (${ms.quarterLabel}): $qAch / $qTgt ($qPct)\n" +
+                "FY Milestone (${ms.fyLabel}): $fyAch / $fyTgt ($fyPct)"
+            val prog = (ms.monthlyPct ?: sum.targetAchievementPct ?: 0.0).toInt().coerceIn(0, 100)
+            b.pbAssocTarget.progress = prog
+            b.pbAssocTarget.visibility = if ((ms.monthlyPct ?: sum.targetAchievementPct) != null) View.VISIBLE else View.GONE
+            b.tvAssocTodayList.text = if (sum.todayVisitItems.isEmpty()) {
+                "No visits due today (${sum.todayDate})."
+            } else {
+                sum.todayVisitItems.take(5).joinToString("\n") {
+                    "• ${it.customerName} (${it.customerCode}) — ${it.scheduledDate} [${it.status}]"
+                }
+            }
+        } else {
+            b.tvAssocHeader.text = "My Day & Target Progress"
+            b.tvAssocTodayVisits.text = "Today's Assigned Visits: Sync pack"
+            b.tvAssocTargetSummary.text = "Target Assigned vs Achieved: Sync pack"
+            b.pbAssocTarget.visibility = View.GONE
+            b.tvAssocTodayList.text = "Sync pack to view today's assigned visits and target progress."
+        }
+
         val ticketList = repo.cachedPack?.visitTickets ?: emptyList()
         b.tvNoVisitTickets.visibility = if (ticketList.isEmpty()) View.VISIBLE else View.GONE
         ticketAdapter.submitList(ticketList)

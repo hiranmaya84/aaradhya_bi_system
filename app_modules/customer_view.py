@@ -414,3 +414,96 @@ def render_receivables_ageing_tab(con) -> None:
         rview, "aaradhya_reconciled_receivables.csv", "Download reconciled receivables CSV"
     )
 
+
+def render_customer_rewards_tab(con, cust: pd.DataFrame, *, current_user: dict) -> None:
+    """Render ₹1L–₹20L Customer Purchase Rewards tracker & gift delivery management."""
+    from core.auth import has_permission
+    from core.field_ops_engine import load_reward_deliveries, record_reward_delivery
+    from core.target_engine import compute_customer_reward_status
+
+    st.subheader(":material/redeem: Customer Purchase Rewards (₹1 Lac – ₹20 Lacs)")
+    st.caption("Each ₹1 Lac of cumulative purchase unlocks a new gift tier (Tier 1 to Tier 20).")
+
+    if cust is None or cust.empty:
+        st.info("No customer sales records loaded.")
+        return
+
+    deliv_df = load_reward_deliveries(con)
+    deliv_map: dict[str, list[int]] = {}
+    if not deliv_df.empty:
+        for _, r in deliv_df.iterrows():
+            cu = str(r["customer_code"] or "").strip().upper()
+            if cu:
+                deliv_map.setdefault(cu, []).append(int(r["tier_lacs"]))
+
+    rows = []
+    for _, r in cust.sort_values("total_sales", ascending=False).iterrows():
+        code = str(r["code"]).strip()
+        tsales = float(r.get("total_sales") or 0.0)
+        rw = compute_customer_reward_status(tsales)
+        dt = sorted(set(deliv_map.get(code.upper(), [])))
+        unlocked = int(rw["unlocked_gifts_count"])
+        pending_cnt = max(0, unlocked - len(dt))
+        rows.append(
+            {
+                "Code": code,
+                "Customer": str(r.get("customer_name") or ""),
+                "City": str(r.get("city") or ""),
+                "Total Sales (₹)": round(tsales, 2),
+                "Unlocked Gifts": unlocked,
+                "Delivered": len(dt),
+                "Pending Delivery": pending_cnt,
+                "Current Gift Tier": rw["current_gift_label"],
+                "Next Tier": f"₹{rw['next_reward_lacs']}L" if rw["next_reward_lacs"] else "Max (₹20L)",
+                "To Next Gift (₹)": float(rw["amount_to_next_reward"]),
+                "_delivered_tiers": dt,
+            }
+        )
+    rw_df = pd.DataFrame(rows)
+    with st.grid(3, gap="small"):
+        st.metric("Chemists ≥ ₹1L (Unlocked)", f"{int((rw_df['Unlocked Gifts'] > 0).sum()):,}", border=True, height="stretch")
+        st.metric("Total Gifts Unlocked", f"{int(rw_df['Unlocked Gifts'].sum()):,}", border=True, height="stretch")
+        st.metric("Pending Gift Deliveries", f"{int(rw_df['Pending Delivery'].sum()):,}", border=True, height="stretch")
+
+    st.dataframe(
+        rw_df.drop(columns=["_delivered_tiers"]),
+        column_config={
+            "Total Sales (₹)": st.column_config.NumberColumn(format="₹%.0f"),
+            "To Next Gift (₹)": st.column_config.NumberColumn(format="₹%.0f"),
+        },
+        width="stretch",
+        height=340,
+        hide_index=True,
+    )
+
+    can_manage = has_permission(current_user.get("role"), "manage_field_visits")
+    eligible = rw_df[rw_df["Unlocked Gifts"] > 0]
+    if can_manage and not eligible.empty:
+        with st.container(border=True):
+            st.markdown("**:material/local_shipping: Mark Reward Gift Delivered**")
+            c1, c2, c3 = st.columns([2, 1, 2])
+            cust_opts = eligible["Code"].tolist()
+            cname_map = eligible.set_index("Code")["Customer"].to_dict()
+            max_tier_map = eligible.set_index("Code")["Unlocked Gifts"].to_dict()
+            sel_c = c1.selectbox(
+                "Customer",
+                cust_opts,
+                format_func=lambda c: f"{cname_map.get(c, c)} ({c})",
+                key="rw_deliv_cust",
+            )
+            max_t = max(1, int(max_tier_map.get(sel_c, 1)))
+            sel_t = c2.number_input("Gift Tier (Lac)", min_value=1, max_value=max_t, value=max_t, step=1, key="rw_deliv_tier")
+            deliv_note = c3.text_input("Delivery Note", placeholder="Handed over by rep", key="rw_deliv_note")
+            if st.button("Mark Gift Delivered", type="primary", key="rw_deliv_btn"):
+                did = record_reward_delivery(
+                    con,
+                    customer_code=sel_c,
+                    customer_name=cname_map.get(sel_c, sel_c),
+                    tier_lacs=int(sel_t),
+                    delivered_by=str(current_user.get("username") or "admin"),
+                    notes=deliv_note or "Delivered via Web BI",
+                    acting_user_id=int(current_user["user_id"]),
+                )
+                st.success(f"Recorded delivery #{did}: Tier {int(sel_t)} (₹{int(sel_t)}L) Gift for {cname_map.get(sel_c, sel_c)}.")
+                st.rerun()
+

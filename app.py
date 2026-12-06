@@ -9,6 +9,7 @@ from app_modules.audit_view import render_audit_history_tab, render_sidebar_snap
 from app_modules.common import get_db_connection
 from app_modules.customer_view import (
     render_customer_intelligence_tab,
+    render_customer_rewards_tab,
     render_growth_ranking_tab,
     render_product_preferences_tab,
     render_receivables_ageing_tab,
@@ -144,6 +145,7 @@ elif selected_section == "Customer Intelligence":
             "Growth ranking",
             "Accounting & receivables reconciliation",
             "Credit & receivables ageing (ledger)",
+            "Customer Rewards (₹1L–₹20L)",
         ]
     )
     with sub[0]:
@@ -162,6 +164,8 @@ elif selected_section == "Customer Intelligence":
         )
     with sub[4]:
         render_receivables_ageing_tab(CON)
+    with sub[5]:
+        render_customer_rewards_tab(CON, cust, current_user=current_user)
 
 elif selected_section == "Product Intelligence":
     sub = st.tabs(

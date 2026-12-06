@@ -254,6 +254,7 @@ def compute_rep_scorecard(
                 "customer_coverage_pct": 0.0 if cov_pct is None else float(cov_pct),
                 "visit_productivity_pct": prod_pct,
                 "sales_per_productive_visit": sales_per_prod,
+                "sales_target": round(tgt_sales_sum, 2) if tgt_sales_sum > 0 else None,
                 "target_achievement_pct": tgt_ach_pct,
                 "collection_score_pct": coll_score,
                 "followup_completion_pct": fup_pct,

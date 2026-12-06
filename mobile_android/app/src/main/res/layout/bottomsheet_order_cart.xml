@@ -55,11 +55,19 @@
         android:textStyle="bold"
         android:visibility="gone" />
 
+    <com.google.android.material.chip.Chip
+        android:id="@+id/chip_cart_clearance"
+        style="@style/Widget.Material3.Chip.Filter"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="Clearance / Near-Expiry (5–10% OFF)" />
+
     <com.google.android.material.textfield.TextInputLayout
         style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
+        android:layout_marginTop="6dp"
         android:hint="Search Marg SKU or code">
 
         <com.google.android.material.textfield.TextInputEditText

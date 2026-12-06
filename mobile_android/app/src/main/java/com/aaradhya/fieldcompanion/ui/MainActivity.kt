@@ -92,7 +92,7 @@ class MainActivity : AppCompatActivity() {
         repo.addListener(repoListener)
 
         if (savedInstanceState == null && repo.isSignedIn()) {
-            binding.bottomNav.selectedItemId = R.id.nav_chemists
+            binding.bottomNav.selectedItemId = R.id.nav_visit
             if (online) repo.syncNow()
         } else if (savedInstanceState == null && online && !repo.isSignedIn()) {
             // Silently resolve live BI Server LAN IP when opening login screen

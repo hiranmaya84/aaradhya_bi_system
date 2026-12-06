@@ -27,6 +27,7 @@ from core.database import (
     update_visit_followup,
     update_visit_ticket_outcome,
 )
+from core.config import load_config
 from core.field_ops_engine import save_store_geocoords
 from core.formatting import format_inr
 from core.order_engine import (
@@ -53,6 +54,7 @@ from core.sales_calculations import (
 from core.target_engine import (
     TARGET_PERIOD_TYPES,
     TARGET_SCOPES,
+    compute_business_targets_and_collection_kpis,
     compute_target_attainment,
     delete_sales_target,
     load_sales_targets,
@@ -680,36 +682,81 @@ def render_field_visits_tab(
     )
 
     st.divider()
-    st.markdown("**Store GPS Geofencing Coordinates (Optional Check-in Verification)**")
-    if can_manage and not cust.empty:
-        with st.expander("Set / update chemist store GPS coordinates & geofence radius"):
-            with st.form("store_geocoord_form"):
-                gc1, gc2, gc3, gc4 = st.columns([2, 1, 1, 1])
+    with st.container(border=True):
+        st.markdown("**:material/location_on: Store GPS Geofencing & Check-in Verification**")
+        st.caption("Used to verify that field visits are logged physically at the chemist shop (On-Site vs Remote) and to give field reps one-tap Google Maps navigation. First field check-in auto-pins unset stores, or reps/admins can pin GPS below.")
+        geo_assign = load_customer_assignments(con)
+        pinned_geo = pd.DataFrame()
+        if not geo_assign.empty and "store_lat" in geo_assign.columns and "store_lng" in geo_assign.columns:
+            pinned_geo = geo_assign[
+                geo_assign["store_lat"].notna() & geo_assign["store_lng"].notna()
+            ].copy()
+        onsite_cnt = 0
+        remote_cnt = 0
+        if not tickets_df.empty and "gps_status" in tickets_df.columns:
+            onsite_cnt += int((tickets_df["gps_status"] == "On-Site").sum())
+            remote_cnt += int((tickets_df["gps_status"] == "Remote").sum())
+        if not visits.empty and "gps_status" in visits.columns:
+            onsite_cnt += int((visits["gps_status"] == "On-Site").sum())
+            remote_cnt += int((visits["gps_status"] == "Remote").sum())
+        with st.grid(3, gap="small"):
+            st.metric("Stores GPS Pinned", f"{len(pinned_geo)} / {len(cust)}", border=True, height="stretch")
+            st.metric("On-Site Check-ins", f"{onsite_cnt:,}", border=True, height="stretch")
+            st.metric("Remote / Flagged", f"{remote_cnt:,}", border=True, height="stretch")
+        if not pinned_geo.empty:
+            cn_all = cust.set_index("code")["customer_name"].to_dict() if not cust.empty else {}
+            pinned_geo["Store"] = pinned_geo["customer_code"].map(lambda c: cn_all.get(c, c))
+            pinned_geo["Maps"] = pinned_geo.apply(
+                lambda r: f"https://www.google.com/maps?q={float(r['store_lat']):.6f},{float(r['store_lng']):.6f}",
+                axis=1,
+            )
+            st.dataframe(
+                pinned_geo[["customer_code", "Store", "assigned_rep", "store_lat", "store_lng", "geofence_radius_m", "Maps"]],
+                column_config={
+                    "store_lat": st.column_config.NumberColumn("Latitude", format="%.5f"),
+                    "store_lng": st.column_config.NumberColumn("Longitude", format="%.5f"),
+                    "geofence_radius_m": st.column_config.NumberColumn("Radius", format="%d m"),
+                    "Maps": st.column_config.LinkColumn("Google Maps", display_text="Open Map"),
+                },
+                width="stretch",
+                hide_index=True,
+                height=220,
+            )
+        if can_manage and not cust.empty:
+            with st.expander("Set / update chemist store GPS coordinates & geofence radius"):
                 c_opts = cust["code"].astype(str).tolist()
                 cn_map = cust.set_index("code")["customer_name"].to_dict()
-                geo_code = gc1.selectbox(
-                    "Store",
-                    c_opts,
-                    format_func=lambda c: f"{cn_map.get(c, c)} ({c})",
-                    key="vt_geo_code",
+                geo_map = (
+                    pinned_geo.set_index("customer_code")[["store_lat", "store_lng", "geofence_radius_m"]].to_dict("index")
+                    if not pinned_geo.empty
+                    else {}
                 )
-                geo_lat = gc2.number_input("Store Latitude", value=0.0, format="%.6f", key="vt_geo_lat")
-                geo_lng = gc3.number_input("Store Longitude", value=0.0, format="%.6f", key="vt_geo_lng")
-                geo_rad = gc4.number_input("Radius (m)", min_value=25, max_value=5000, value=150, step=25, key="vt_geo_rad")
-                if st.form_submit_button("Save Store GPS Coordinates"):
-                    if geo_lat == 0.0 and geo_lng == 0.0:
-                        st.error("Enter valid non-zero store latitude & longitude.")
-                    else:
-                        save_store_geocoords(
-                            con,
-                            customer_code=geo_code,
-                            store_lat=float(geo_lat),
-                            store_lng=float(geo_lng),
-                            geofence_radius_m=int(geo_rad),
-                            acting_user_id=user_id,
-                        )
-                        st.success(f"Saved geofence ({geo_lat:.5f}, {geo_lng:.5f} @ {int(geo_rad)}m) for {cn_map.get(geo_code, geo_code)}.")
-                        st.rerun()
+                with st.form("store_geocoord_form"):
+                    gc1, gc2, gc3, gc4 = st.columns([2, 1, 1, 1])
+                    geo_code = gc1.selectbox(
+                        "Store",
+                        c_opts,
+                        format_func=lambda c: f"{cn_map.get(c, c)} ({c})",
+                        key="vt_geo_code",
+                    )
+                    cur_g = geo_map.get(geo_code, {})
+                    geo_lat = gc2.number_input("Store Latitude", value=float(cur_g.get("store_lat") or 0.0), format="%.6f", key="vt_geo_lat")
+                    geo_lng = gc3.number_input("Store Longitude", value=float(cur_g.get("store_lng") or 0.0), format="%.6f", key="vt_geo_lng")
+                    geo_rad = gc4.number_input("Radius (m)", min_value=25, max_value=5000, value=int(cur_g.get("geofence_radius_m") or 150), step=25, key="vt_geo_rad")
+                    if st.form_submit_button("Save Store GPS Coordinates"):
+                        if geo_lat == 0.0 and geo_lng == 0.0:
+                            st.error("Enter valid non-zero store latitude & longitude.")
+                        else:
+                            save_store_geocoords(
+                                con,
+                                customer_code=geo_code,
+                                store_lat=float(geo_lat),
+                                store_lng=float(geo_lng),
+                                geofence_radius_m=int(geo_rad),
+                                acting_user_id=user_id,
+                            )
+                            st.success(f"Saved geofence ({geo_lat:.5f}, {geo_lng:.5f} @ {int(geo_rad)}m) for {cn_map.get(geo_code, geo_code)}.")
+                            st.rerun()
 
     st.divider()
     with st.container(border=True):
@@ -937,6 +984,47 @@ def render_targets_attainment_tab(
     visits = load_field_visits(con)
     targets = load_sales_targets(con)
     att = compute_target_attainment(targets, invdf, assignments, visits, cust)
+
+    fin_runs = load_financial_reconciliation_runs(con)
+    fin_m_tgt = load_financial_customer_metrics(con, int(fin_runs.iloc[0]["run_id"])) if not fin_runs.empty else pd.DataFrame()
+    bkpi = compute_business_targets_and_collection_kpis(
+        invdf,
+        fin_m_tgt,
+        cutoff_date=str(selected.cutoff_date) if selected is not None else "",
+        cfg=load_config(),
+    )
+    with st.container(border=True):
+        st.markdown(f"**:material/flag: Monthly Target Sale, {bkpi['fy_label']} Target & Collection Targets**")
+        with st.grid(4, gap="small"):
+            st.metric(
+                f"Target Sale ({bkpi['current_month_label']})",
+                format_inr(bkpi["current_month_sales"]),
+                delta=f"{bkpi['monthly_attainment_pct']}% of {format_inr(bkpi['monthly_sales_target'])}",
+                border=True,
+                height="stretch",
+            )
+            st.metric(
+                f"{bkpi['fy_label']} Target (12 × ₹9L)",
+                format_inr(bkpi["fy_sales_target"]),
+                delta=f"Achieved {format_inr(bkpi['fy_achieved_sales'])} ({bkpi['fy_attainment_pct']}%)",
+                border=True,
+                height="stretch",
+            )
+            st.metric(
+                "Collection Target (> 30d)",
+                format_inr(bkpi["collection_target_gt_30d"]) if bkpi["reconciled_available"] else "Run Recon",
+                delta=f"Must Collect >90d: {format_inr(bkpi['must_collect_gt_90d'])}" if bkpi["reconciled_available"] else None,
+                border=True,
+                height="stretch",
+            )
+            st.metric(
+                "Smooth-Run Dues (> 60d)",
+                format_inr(bkpi["smooth_run_gt_60d"]) if bkpi["reconciled_available"] else "Run Recon",
+                delta="Target: ₹0 (>60d cleared)" if bkpi["reconciled_available"] else None,
+                delta_color="inverse",
+                border=True,
+                height="stretch",
+            )
 
     if att.empty:
         st.info("No sales targets defined yet.")

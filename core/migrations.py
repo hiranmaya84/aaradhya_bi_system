@@ -8,7 +8,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-CURRENT_SCHEMA_VERSION = 18
+CURRENT_SCHEMA_VERSION = 20
 _MIGRATION_LOCK = threading.RLock()
 
 
@@ -1308,6 +1308,43 @@ def _migration_18_v30_orders_gps_receipts_returns(con: sqlite3.Connection) -> No
                 con.execute(f"ALTER TABLE {tbl} ADD COLUMN {cname} {ctype}")
 
 
+def _migration_19_v30_reward_deliveries(con: sqlite3.Connection) -> None:
+    """Add v3.0 customer_reward_deliveries table for 1-20 Lac gift fulfilment tracking."""
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS customer_reward_deliveries (
+            delivery_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            customer_code TEXT NOT NULL,
+            customer_name TEXT NOT NULL DEFAULT '',
+            tier_lacs INTEGER NOT NULL,
+            gift_label TEXT NOT NULL DEFAULT '',
+            delivered_by TEXT NOT NULL DEFAULT '',
+            delivered_at TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            client_uuid TEXT,
+            UNIQUE(customer_code, tier_lacs)
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_reward_deliv_cust ON customer_reward_deliveries(customer_code)"
+    )
+
+
+def _migration_20_v30_performance_indexes(con: sqlite3.Connection) -> None:
+    """Add composite indexes for fast My Day, milestone, task, and stock discount queries."""
+    existing_tbls = {
+        r[0]
+        for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+    }
+    for tbl, stmt in (
+        ("invoices", "CREATE INDEX IF NOT EXISTS idx_inv_snap_dt_cust ON invoices(snapshot_key, invoice_date, customer_code)"),
+        ("actions", "CREATE INDEX IF NOT EXISTS idx_actions_st_rep_due ON actions(status, assigned_to, due_date)"),
+        ("visit_tickets", "CREATE INDEX IF NOT EXISTS idx_vt_st_dt_rep ON visit_tickets(status, scheduled_date, associate_name)"),
+        ("inventory_batches", "CREATE INDEX IF NOT EXISTS idx_inv_bat_snap_exp_pur ON inventory_batches(snapshot_key, expiry_bucket, purchase_date)"),
+    ):
+        if tbl in existing_tbls:
+            con.execute(stmt)
+
+
 MIGRATIONS: list[tuple[int, str, callable]] = [
     (1, "v1.5 baseline tables and query indexes", _migration_1_v15_baseline_indexes),
     (2, "v1.6 phase 2 normalized master/lines and audit tables", _migration_2_v16_phase2_tables),
@@ -1327,6 +1364,8 @@ MIGRATIONS: list[tuple[int, str, callable]] = [
     (16, "v2.4 recurring store visit scheduling and automated segment messaging", _migration_16_v24_visit_schedule_and_messaging),
     (17, "v2.5 recurring visit tickets and server campaign automation rules", _migration_17_v25_visit_tickets_and_automation),
     (18, "v3.0 commercial catalog, mobile order cart, GPS geofencing, field receipts, and return claims", _migration_18_v30_orders_gps_receipts_returns),
+    (19, "v3.0 customer 1-20 Lac reward gift fulfilment tracking", _migration_19_v30_reward_deliveries),
+    (20, "v3.0 composite performance indexes for invoices, actions, tickets, and batches", _migration_20_v30_performance_indexes),
 ]
 
 

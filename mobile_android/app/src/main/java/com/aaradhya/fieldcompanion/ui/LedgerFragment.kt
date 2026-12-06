@@ -20,6 +20,7 @@ import com.aaradhya.fieldcompanion.data.MobileDbHelper
 import com.aaradhya.fieldcompanion.databinding.FragmentLedgerBinding
 import com.aaradhya.fieldcompanion.databinding.ItemChemistBinding
 import com.aaradhya.fieldcompanion.model.PartyLedgerItem
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
 class LedgerFragment : Fragment() {
     private var _binding: FragmentLedgerBinding? = null
@@ -42,9 +43,10 @@ class LedgerFragment : Fragment() {
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        adapter = PartyLedgerAdapter { item ->
-            LedgerBottomSheetHelper.show(this, item)
-        }
+        adapter = PartyLedgerAdapter(
+            onClick = { item -> LedgerBottomSheetHelper.show(this, item) },
+            onAction = { item -> showLedgerActionsDialog(item) }
+        )
         binding.rvLedgers.layoutManager = LinearLayoutManager(requireContext())
         binding.rvLedgers.adapter = adapter
 
@@ -120,7 +122,31 @@ class LedgerFragment : Fragment() {
         adapter.submitList(filtered)
     }
 
-    private class PartyLedgerAdapter(private val onClick: (PartyLedgerItem) -> Unit) :
+    private fun showLedgerActionsDialog(item: PartyLedgerItem) {
+        val options = arrayOf(
+            "View Full Ledger & Share PDF",
+            "Promise Dues / Follow-up",
+            "Log Field Visit",
+            "Open Party in Chemists"
+        )
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle("${item.accountName} (${item.accountCode})")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> LedgerBottomSheetHelper.show(this, item)
+                    1 -> (activity as? MainActivity)?.jumpToChemistAction(item.accountCode, R.id.nav_followups)
+                    2 -> (activity as? MainActivity)?.jumpToChemistAction(item.accountCode, R.id.nav_visit)
+                    3 -> (activity as? MainActivity)?.jumpToChemistAction(item.accountCode, R.id.nav_chemists)
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private class PartyLedgerAdapter(
+        private val onClick: (PartyLedgerItem) -> Unit,
+        private val onAction: (PartyLedgerItem) -> Unit
+    ) :
         ListAdapter<PartyLedgerItem, PartyLedgerAdapter.VH>(DIFF) {
 
         class VH(val b: ItemChemistBinding) : RecyclerView.ViewHolder(b.root)
@@ -176,6 +202,9 @@ class LedgerFragment : Fragment() {
                 holder.b.tvCardFooter.visibility = View.GONE
             }
             holder.b.root.setOnClickListener { onClick(l) }
+            holder.b.btnCardQuickOrder.text = "View Ledger"
+            holder.b.btnCardQuickOrder.setOnClickListener { onClick(l) }
+            holder.b.btnCardActions.setOnClickListener { onAction(l) }
         }
 
         companion object {

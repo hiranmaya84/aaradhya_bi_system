@@ -9,6 +9,7 @@ import streamlit as st
 
 from app_modules.common import csv_download
 from core.auth import has_permission
+from core.config import load_config
 from core.data_quality import load_unit_conversions
 from core.database import get_app_paths, load_snapshot_zip_bytes, log_audit_event
 from core.field_ops_engine import load_return_claims, update_return_claim_status
@@ -17,6 +18,7 @@ from core.inventory_intelligence import (
     EXPIRY_BUCKETS_ORDER,
     analyze_marg_inventory_zip,
     build_purchase_order_proposals,
+    compute_batch_clearance_discounts,
     compute_expiry_exposure_summary,
     load_inventory_batches,
     load_inventory_movements,
@@ -337,6 +339,30 @@ def render_expiry_control_tab(
         _recommended_expiry_action(str(r["expiry_bucket"]), float(r["quantity"]))
         for _, r in bview.iterrows()
     ]
+    disc_all = compute_batch_clearance_discounts(
+        bats, reference_date=str(selected.cutoff_date), cfg=load_config()
+    )
+    if not disc_all.empty:
+        with st.container(border=True):
+            st.markdown("**:material/sell: Stock Dilution (60d) & Clearance Discount Policy (5% / 8% / 10%)**")
+            cnt_60_90 = int((disc_all["age_discount_pct"] == 5.0).sum())
+            cnt_90_plus = int((disc_all["age_discount_pct"] == 8.0).sum())
+            cnt_exp_3m = int((disc_all["expiry_discount_pct"] == 10.0).sum())
+            cnt_dilute = int(disc_all["stock_age_bucket"].isin(["60-90 days", "> 90 days"]).sum())
+            with st.grid(4, gap="small"):
+                st.metric("Stock > 60d (Dilute / Return)", f"{cnt_dilute:,} batches", border=True, height="stretch")
+                st.metric("60–90d Old (5% Disc)", f"{cnt_60_90:,} batches", border=True, height="stretch")
+                st.metric("> 90d Old (8% Disc)", f"{cnt_90_plus:,} batches", border=True, height="stretch")
+                st.metric("Expiry ≤ 3 Months (10% Disc)", f"{cnt_exp_3m:,} batches", border=True, height="stretch")
+        bview_disc = compute_batch_clearance_discounts(
+            bview, reference_date=str(selected.cutoff_date), cfg=load_config()
+        )
+        if not bview_disc.empty:
+            bview = bview_disc
+            bview["recommended_action"] = [
+                _recommended_expiry_action(str(r["expiry_bucket"]), float(r["quantity"]))
+                for _, r in bview.iterrows()
+            ]
     st.dataframe(bview, width="stretch", height=400, hide_index=True, alt="Batch expiry register")
     csv_download(bview, "aaradhya_batch_expiry_control.csv", "Download batch expiry CSV")
 

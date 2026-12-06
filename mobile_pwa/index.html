@@ -293,7 +293,7 @@
     </section>
 
     <div id="app-view" class="hidden">
-      <section id="tab-chemists" class="tab-pane active">
+      <section id="tab-chemists" class="tab-pane">
         <div class="card">
           <div class="between">
             <div>
@@ -346,7 +346,10 @@
         <div id="ledger-list"></div>
       </section>
 
-      <section id="tab-visit" class="tab-pane">
+      <section id="tab-visit" class="tab-pane active">
+        <div class="card" id="associate-daily-card" style="border-color:var(--primary);">
+          <div id="associate-daily-body" class="muted">Sync pack to view today's assigned visits and target progress.</div>
+        </div>
         <div class="card">
           <h3>Assigned Store Visit Tickets (Auto-Recurring)</h3>
           <p class="muted">Update your ticket visit outcome offline; the next ticket is created automatically by Gap days once synced.</p>
@@ -491,9 +494,9 @@
   </main>
 
   <nav id="bottom-nav" class="bottom-nav hidden">
-    <button type="button" data-tab="tab-chemists" class="active"><span>Chemists</span></button>
+    <button type="button" data-tab="tab-visit" class="active"><span>My Day</span></button>
+    <button type="button" data-tab="tab-chemists"><span>Chemists</span></button>
     <button type="button" data-tab="tab-ledger"><span>Ledger</span></button>
-    <button type="button" data-tab="tab-visit"><span>Visit</span></button>
     <button type="button" data-tab="tab-followups"><span>Tasks</span></button>
     <button type="button" data-tab="tab-sync"><span>Stock</span></button>
   </nav>

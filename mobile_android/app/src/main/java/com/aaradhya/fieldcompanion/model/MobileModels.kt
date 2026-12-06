@@ -37,7 +37,9 @@ data class CatalogSkuItem(
     val freeQty: Double = 0.0,
     val halfScheme: Int = 0,
     val balanceQty: Double = 0.0,
-    val nearExpiryFlag: String = ""
+    val nearExpiryFlag: String = "",
+    val recommendedDiscountPct: Double = 0.0,
+    val clearanceRule: String = ""
 )
 
 object FieldOpsCalculator {
@@ -65,6 +67,14 @@ object FieldOpsCalculator {
             kotlin.math.sin(dl / 2.0) * kotlin.math.sin(dl / 2.0)
         return 2.0 * r * kotlin.math.atan2(kotlin.math.sqrt(a), kotlin.math.sqrt(1.0 - a))
     }
+
+    fun calcRewardStatus(totalSales: Double): Pair<Int, Double> {
+        val sales = kotlin.math.max(0.0, totalSales)
+        val lac = 100000.0
+        val tier = kotlin.math.min(20, (sales / lac).toInt())
+        val amtNext = if (tier < 20) kotlin.math.max(0.0, ((tier + 1) * lac) - sales) else 0.0
+        return tier to amtNext
+    }
 }
 
 data class ChemistItem(
@@ -91,7 +101,11 @@ data class ChemistItem(
     val nextVisitDate: String = "",
     val whatsappNumber: String = "",
     val topSkus: List<String> = emptyList(),
-    val creditGuard: CreditGuardInfo = CreditGuardInfo()
+    val creditGuard: CreditGuardInfo = CreditGuardInfo(),
+    val storeLat: Double? = null,
+    val storeLng: Double? = null,
+    val geofenceRadiusM: Int = 150,
+    val rewardDeliveredTiers: List<Int> = emptyList()
 )
 
 data class ScheduledVisitItem(
@@ -263,6 +277,52 @@ data class SyncSummary(
     val error: String? = null
 )
 
+data class TodayVisitSummaryItem(
+    val kind: String,
+    val id: Int,
+    val customerCode: String,
+    val customerName: String,
+    val scheduledDate: String,
+    val status: String
+)
+
+data class MilestoneSummary(
+    val scopeMode: String = "Associate",
+    val monthLabel: String = "",
+    val monthlyTarget: Double? = null,
+    val monthlyAchieved: Double = 0.0,
+    val monthlyPct: Double? = null,
+    val quarterLabel: String = "",
+    val quarterlyTarget: Double? = null,
+    val quarterlyAchieved: Double = 0.0,
+    val quarterlyPct: Double? = null,
+    val fyLabel: String = "FY2627",
+    val fyTarget: Double? = null,
+    val fyAchieved: Double = 0.0,
+    val fyPct: Double? = null
+)
+
+data class AssociateSummary(
+    val associateName: String = "",
+    val todayDate: String = "",
+    val todayTicketsDue: Int = 0,
+    val todayOverdueTickets: Int = 0,
+    val todayScheduledDue: Int = 0,
+    val todayAssignedTotal: Int = 0,
+    val todayCompleted: Int = 0,
+    val visitsCompletedTillToday: Int = 0,
+    val visitsDueNotCompleted: Int = 0,
+    val productiveVisitsCount: Int = 0,
+    val visitSuccessPct: Double = 0.0,
+    val todayVisitItems: List<TodayVisitSummaryItem> = emptyList(),
+    val salesTargetAssigned: Double? = null,
+    val salesTargetAchieved: Double = 0.0,
+    val targetAchievementPct: Double? = null,
+    val visitTargetAssigned: Int? = null,
+    val visitsAchieved: Int = 0,
+    val milestones: MilestoneSummary = MilestoneSummary()
+)
+
 data class BootstrapPack(
     val syncedAt: String,
     val snapshotKey: String,
@@ -281,6 +341,7 @@ data class BootstrapPack(
     val messageTemplates: List<MessageTemplateItem> = emptyList(),
     val catalog: List<CatalogSkuItem> = emptyList(),
     val recentActivity: List<SimpleRowItem> = emptyList(),
+    val associateSummary: AssociateSummary? = null,
     val partyStatusOptions: List<String> = listOf(
         "Pending",
         "In Progress",

@@ -69,6 +69,18 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "warn_credit_utilization_pct": 85.0,
         "block_orders_on_critical_credit": False,
     },
+    "business_rules": {
+        "monthly_sales_target": 900000.0,
+        "fy_target_months": 12,
+        "fy_label": "FY2627",
+        "collection_target_min_days": 30,
+        "smooth_run_max_overdue_days": 60,
+        "must_collect_min_days": 90,
+        "stock_dilution_max_days": 60,
+        "stock_age_60_90_discount_pct": 5.0,
+        "stock_age_90_plus_discount_pct": 8.0,
+        "near_expiry_3m_discount_pct": 10.0,
+    },
     "marg_schema": {
         "mapping_version": "1.9.0",
         "tables": {},

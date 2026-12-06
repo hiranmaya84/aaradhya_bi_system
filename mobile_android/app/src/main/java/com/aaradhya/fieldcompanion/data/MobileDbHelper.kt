@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.aaradhya.fieldcompanion.model.AssignedActionItem
+import com.aaradhya.fieldcompanion.model.AssociateSummary
 import com.aaradhya.fieldcompanion.model.BootstrapPack
 import com.aaradhya.fieldcompanion.model.CatalogSkuItem
 import com.aaradhya.fieldcompanion.model.ChemistItem
@@ -16,11 +17,13 @@ import com.aaradhya.fieldcompanion.model.ImpersonatableUser
 import com.aaradhya.fieldcompanion.model.LastTxnInfo
 import com.aaradhya.fieldcompanion.model.LedgerAdjustmentItem
 import com.aaradhya.fieldcompanion.model.MessageTemplateItem
+import com.aaradhya.fieldcompanion.model.MilestoneSummary
 import com.aaradhya.fieldcompanion.model.OpenBillItem
 import com.aaradhya.fieldcompanion.model.OutboxItem
 import com.aaradhya.fieldcompanion.model.PartyLedgerItem
 import com.aaradhya.fieldcompanion.model.ScheduledVisitItem
 import com.aaradhya.fieldcompanion.model.SimpleRowItem
+import com.aaradhya.fieldcompanion.model.TodayVisitSummaryItem
 import com.aaradhya.fieldcompanion.model.VisitTicketItem
 import org.json.JSONArray
 import org.json.JSONObject
@@ -28,7 +31,7 @@ import java.text.NumberFormat
 import java.util.Locale
 
 class MobileDbHelper(context: Context) :
-    SQLiteOpenHelper(context, "aaradhya_field_cache.sqlite", null, 7) {
+    SQLiteOpenHelper(context, "aaradhya_field_cache.sqlite", null, 9) {
 
     override fun onCreate(db: SQLiteDatabase) {
         createOutboxTable(db)
@@ -91,6 +94,25 @@ class MobileDbHelper(context: Context) :
                 }
             }
         }
+        if (oldVersion < 8) {
+            for (stmt in listOf(
+                "ALTER TABLE pack_meta ADD COLUMN associate_summary_json TEXT NOT NULL DEFAULT '{}'",
+                "ALTER TABLE cached_customers ADD COLUMN store_lat REAL",
+                "ALTER TABLE cached_customers ADD COLUMN store_lng REAL",
+                "ALTER TABLE cached_customers ADD COLUMN geofence_radius_m INTEGER NOT NULL DEFAULT 150"
+            )) {
+                try {
+                    db.execSQL(stmt)
+                } catch (_: Exception) {
+                }
+            }
+        }
+        if (oldVersion < 9) {
+            try {
+                db.execSQL("ALTER TABLE cached_customers ADD COLUMN reward_delivered_json TEXT NOT NULL DEFAULT '[]'")
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun createOutboxTable(db: SQLiteDatabase) {
@@ -122,6 +144,7 @@ class MobileDbHelper(context: Context) :
                 message_templates_json TEXT NOT NULL DEFAULT '[]',
                 catalog_json TEXT NOT NULL DEFAULT '[]',
                 recent_activity_json TEXT NOT NULL DEFAULT '[]',
+                associate_summary_json TEXT NOT NULL DEFAULT '{}',
                 updated_at TEXT NOT NULL
             )"""
         )
@@ -151,7 +174,11 @@ class MobileDbHelper(context: Context) :
                 next_visit_date TEXT NOT NULL DEFAULT '',
                 whatsapp_number TEXT NOT NULL DEFAULT '',
                 top_skus_json TEXT NOT NULL,
-                credit_guard_json TEXT NOT NULL DEFAULT '{}'
+                credit_guard_json TEXT NOT NULL DEFAULT '{}',
+                store_lat REAL,
+                store_lng REAL,
+                geofence_radius_m INTEGER NOT NULL DEFAULT 150,
+                reward_delivered_json TEXT NOT NULL DEFAULT '[]'
             )"""
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_cached_cust_ord ON cached_customers(sort_ord)")
@@ -333,6 +360,7 @@ class MobileDbHelper(context: Context) :
             put("message_templates_json", (root.optJSONArray("message_templates") ?: JSONArray()).toString())
             put("catalog_json", (root.optJSONArray("catalog") ?: JSONArray()).toString())
             put("recent_activity_json", recentActArr.toString())
+            put("associate_summary_json", (root.optJSONObject("associate_summary") ?: JSONObject()).toString())
             put("updated_at", updatedAt)
         }
         db.insertWithOnConflict("pack_meta", null, metaCv, SQLiteDatabase.CONFLICT_REPLACE)
@@ -379,6 +407,11 @@ class MobileDbHelper(context: Context) :
                 put("whatsapp_number", o.optString("whatsapp_number", ""))
                 put("top_skus_json", (o.optJSONArray("top_skus") ?: JSONArray()).toString())
                 put("credit_guard_json", (o.optJSONObject("credit_guard") ?: JSONObject()).toString())
+                if (o.isNull("store_lat")) putNull("store_lat") else put("store_lat", o.optDouble("store_lat"))
+                if (o.isNull("store_lng")) putNull("store_lng") else put("store_lng", o.optDouble("store_lng"))
+                put("geofence_radius_m", o.optInt("geofence_radius_m", 150))
+                val rwObj = o.optJSONObject("reward") ?: JSONObject()
+                put("reward_delivered_json", (rwObj.optJSONArray("delivered_tiers") ?: JSONArray()).toString())
             }
             db.insertWithOnConflict("cached_customers", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
         }
@@ -558,12 +591,13 @@ class MobileDbHelper(context: Context) :
         var tplRaw = "[]"
         var catRaw = "[]"
         var actRaw = "[]"
+        var assocRaw = "{}"
 
         val hasMeta = db.rawQuery(
             """SELECT synced_at, snapshot_key, cutoff_date, scorecard_json, party_status_opts_json,
                       comm_status_opts_json, imp_users_json, recent_visits_json,
                       scheduled_visits_json, visit_tickets_json, message_templates_json,
-                      catalog_json, recent_activity_json
+                      catalog_json, recent_activity_json, associate_summary_json
                FROM pack_meta WHERE id = 1""",
             null
         ).use { cur ->
@@ -581,6 +615,7 @@ class MobileDbHelper(context: Context) :
             tplRaw = cur.getString(10) ?: "[]"
             catRaw = cur.getString(11) ?: "[]"
             actRaw = cur.getString(12) ?: "[]"
+            assocRaw = cur.getString(13) ?: "{}"
             true
         }
         if (!hasMeta) return null
@@ -591,7 +626,8 @@ class MobileDbHelper(context: Context) :
                       last_purchase, segment, total_sales, reconciliation_status, verified_overdue,
                       bucket_90_plus, financial_risk_band, assignment_status, assignment_notes,
                       status_updated_at, status_updated_by, first_visit_date, visit_gap_days,
-                      next_visit_date, whatsapp_number, top_skus_json, credit_guard_json
+                      next_visit_date, whatsapp_number, top_skus_json, credit_guard_json,
+                      store_lat, store_lng, geofence_radius_m, reward_delivered_json
                FROM cached_customers ORDER BY sort_ord ASC""",
             null
         ).use { cur ->
@@ -608,6 +644,8 @@ class MobileDbHelper(context: Context) :
                     warningMessage = cgObj.optString("reason", ""),
                     blockOrders = false
                 )
+                val rwDelivArr = try { JSONArray(cur.getString(27) ?: "[]") } catch (_: Exception) { JSONArray() }
+                val rwDelivList = (0 until rwDelivArr.length()).map { rwDelivArr.optInt(it) }.filter { it > 0 }
                 customers.add(
                     ChemistItem(
                         code = cur.getString(0),
@@ -633,7 +671,11 @@ class MobileDbHelper(context: Context) :
                         nextVisitDate = cur.getString(20) ?: "",
                         whatsappNumber = cur.getString(21) ?: "",
                         topSkus = topSkus,
-                        creditGuard = cg
+                        creditGuard = cg,
+                        storeLat = if (cur.isNull(24)) null else cur.getDouble(24),
+                        storeLng = if (cur.isNull(25)) null else cur.getDouble(25),
+                        geofenceRadiusM = if (cur.isNull(26)) 150 else cur.getInt(26),
+                        rewardDeliveredTiers = rwDelivList
                     )
                 )
             }
@@ -961,7 +1003,9 @@ class MobileDbHelper(context: Context) :
                     freeQty = o.optDouble("free_qty", 0.0),
                     halfScheme = o.optInt("half_scheme", 0),
                     balanceQty = o.optDouble("balance_qty", 0.0),
-                    nearExpiryFlag = o.optString("near_expiry_flag", "")
+                    nearExpiryFlag = o.optString("near_expiry_flag", ""),
+                    recommendedDiscountPct = o.optDouble("recommended_discount_pct", 0.0),
+                    clearanceRule = o.optString("clearance_rule", "")
                 )
             )
         }
@@ -978,6 +1022,61 @@ class MobileDbHelper(context: Context) :
                 )
             )
         }
+
+        val assocObj = try { JSONObject(assocRaw) } catch (_: Exception) { JSONObject() }
+        val tvItemsArr = assocObj.optJSONArray("today_visit_items") ?: JSONArray()
+        val tvItems = ArrayList<TodayVisitSummaryItem>(tvItemsArr.length())
+        for (i in 0 until tvItemsArr.length()) {
+            val o = tvItemsArr.getJSONObject(i)
+            tvItems.add(
+                TodayVisitSummaryItem(
+                    kind = o.optString("kind"),
+                    id = o.optInt("id"),
+                    customerCode = o.optString("customer_code"),
+                    customerName = o.optString("customer_name"),
+                    scheduledDate = o.optString("scheduled_date"),
+                    status = o.optString("status")
+                )
+            )
+        }
+        val msObj = assocObj.optJSONObject("milestones") ?: JSONObject()
+        val msSummary = MilestoneSummary(
+            scopeMode = msObj.optString("scope_mode", "Associate"),
+            monthLabel = msObj.optString("month_label", ""),
+            monthlyTarget = if (msObj.isNull("monthly_target")) null else msObj.optDouble("monthly_target"),
+            monthlyAchieved = msObj.optDouble("monthly_achieved", 0.0),
+            monthlyPct = if (msObj.isNull("monthly_pct")) null else msObj.optDouble("monthly_pct"),
+            quarterLabel = msObj.optString("quarter_label", ""),
+            quarterlyTarget = if (msObj.isNull("quarterly_target")) null else msObj.optDouble("quarterly_target"),
+            quarterlyAchieved = msObj.optDouble("quarterly_achieved", 0.0),
+            quarterlyPct = if (msObj.isNull("quarterly_pct")) null else msObj.optDouble("quarterly_pct"),
+            fyLabel = msObj.optString("fy_label", "FY2627"),
+            fyTarget = if (msObj.isNull("fy_target")) null else msObj.optDouble("fy_target"),
+            fyAchieved = msObj.optDouble("fy_achieved", 0.0),
+            fyPct = if (msObj.isNull("fy_pct")) null else msObj.optDouble("fy_pct")
+        )
+        val assocSummary = if (assocObj.length() > 0) {
+            AssociateSummary(
+                associateName = assocObj.optString("associate_name"),
+                todayDate = assocObj.optString("today_date"),
+                todayTicketsDue = assocObj.optInt("today_tickets_due", 0),
+                todayOverdueTickets = assocObj.optInt("today_overdue_tickets", 0),
+                todayScheduledDue = assocObj.optInt("today_scheduled_due", 0),
+                todayAssignedTotal = assocObj.optInt("today_assigned_total", 0),
+                todayCompleted = assocObj.optInt("today_completed", 0),
+                visitsCompletedTillToday = assocObj.optInt("visits_completed_till_today", 0),
+                visitsDueNotCompleted = assocObj.optInt("visits_due_not_completed", 0),
+                productiveVisitsCount = assocObj.optInt("productive_visits_count", 0),
+                visitSuccessPct = assocObj.optDouble("visit_success_pct", 0.0),
+                todayVisitItems = tvItems,
+                salesTargetAssigned = if (assocObj.isNull("sales_target_assigned")) null else assocObj.optDouble("sales_target_assigned"),
+                salesTargetAchieved = assocObj.optDouble("sales_target_achieved", 0.0),
+                targetAchievementPct = if (assocObj.isNull("target_achievement_pct")) null else assocObj.optDouble("target_achievement_pct"),
+                visitTargetAssigned = if (assocObj.isNull("visit_target_assigned")) null else assocObj.optInt("visit_target_assigned"),
+                visitsAchieved = assocObj.optInt("visits_achieved", 0),
+                milestones = msSummary
+            )
+        } else null
 
         return BootstrapPack(
             syncedAt = syncedAt,
@@ -997,6 +1096,7 @@ class MobileDbHelper(context: Context) :
             messageTemplates = messageTemplates,
             catalog = catalogItems,
             recentActivity = recentAct,
+            associateSummary = assocSummary,
             partyStatusOptions = stOpts,
             commitmentStatusOptions = csOpts
         )

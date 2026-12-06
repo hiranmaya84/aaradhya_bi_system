@@ -10,8 +10,17 @@ import pandas as pd
 
 from core.auth import require_permission
 
-ACTION_STATUSES = ("Open", "Assigned", "In Progress", "Completed", "Dismissed")
-ACTIVE_ACTION_STATUSES = ("Open", "Assigned", "In Progress")
+ACTION_STATUSES = ("Pending", "Open", "Assigned", "In Progress", "Completed", "Dismissed")
+ACTIVE_ACTION_STATUSES = ("Pending", "Open", "Assigned", "In Progress")
+TASK_CLOSURE_OUTCOMES = (
+    "Customer Not Available",
+    "Order Promise",
+    "Order Given",
+    "Payment Promise",
+    "No business discussion",
+    "Missed visit",
+)
+REASSIGN_CLOSURE_OUTCOMES = ("Payment Promise", "Missed visit")
 ACTION_PRIORITIES = ("Critical", "High", "Medium", "Normal")
 PRIORITY_ORDER = {"Critical": 0, "High": 1, "Medium": 2, "Normal": 3}
 
@@ -364,6 +373,69 @@ def record_action_if_missing(
     return aid
 
 
+def create_manual_task(
+    con: sqlite3.Connection,
+    *,
+    customer_code: str,
+    customer_name: str = "",
+    context: str,
+    assigned_to: str,
+    due_date: str,
+    priority: str = "Medium",
+    action_category: str = "Field Task",
+    notes: str = "",
+    actor: str | None = None,
+    acting_user_id: int | None = None,
+) -> int:
+    """Create a manual task starting in Pending status with mandatory Client, Context, Assignee, and Due Date."""
+    acting_user = require_permission(con, acting_user_id, "manage_field_visits")
+    eff_actor = actor or acting_user["username"]
+    ccode = customer_code.strip()
+    ctx = context.strip()
+    assignee = assigned_to.strip()
+    ddate = str(due_date or "").strip()
+    if not ccode:
+        raise ValueError("Client (customer_code) is required.")
+    if not ctx:
+        raise ValueError("Task Context is required.")
+    if not assignee:
+        raise ValueError("Assignee is required.")
+    if not ddate:
+        raise ValueError("Due date is required.")
+
+    now = datetime.now().isoformat(timespec="seconds")
+    dkey = f"MANUAL|{ccode}|{now}"
+    cur = con.execute(
+        """INSERT INTO actions
+           (dedup_key, snapshot_key, customer_code, customer_name, action_category, reason, suggested_action,
+            priority, status, assigned_to, due_date, outcome, dismiss_reason, notes,
+            created_at, updated_at)
+           VALUES (?, '', ?, ?, ?, ?, ?, ?, 'Pending', ?, ?, '', '', ?, ?, ?)""",
+        (
+            dkey,
+            ccode,
+            customer_name.strip() or ccode,
+            action_category.strip() or "Field Task",
+            ctx,
+            ctx,
+            priority if priority in ACTION_PRIORITIES else "Medium",
+            assignee,
+            ddate,
+            notes.strip(),
+            now,
+            now,
+        ),
+    )
+    aid = int(cur.lastrowid)
+    con.execute(
+        """INSERT INTO action_history(action_id, changed_at, changed_by, old_status, new_status, assigned_to, note)
+           VALUES (?, ?, ?, '', 'Pending', ?, ?)""",
+        (aid, now, eff_actor, assignee, f"Task created (Due {ddate}): {ctx}"),
+    )
+    con.commit()
+    return aid
+
+
 def update_action(
     con: sqlite3.Connection,
     *,
@@ -372,11 +444,12 @@ def update_action(
     assigned_to: str = "",
     due_date: str | None = None,
     outcome: str = "",
+    next_due_date: str | None = None,
     dismiss_reason: str = "",
     notes: str = "",
     actor: str | None = None,
     acting_user_id: int | None = None,
-) -> None:
+) -> dict:
     """Update an action's status, assignment, due date, and outcome (requires manage_field_visits)."""
     acting_user = require_permission(con, acting_user_id, "manage_field_visits")
     eff_actor = actor or acting_user["username"]
@@ -391,11 +464,18 @@ def update_action(
         raise ValueError("Assigning an action requires a sales representative name.")
 
     existing = con.execute(
-        "SELECT status, completed_at FROM actions WHERE action_id=?", (int(action_id),)
+        """SELECT status, completed_at, customer_code, customer_name, action_category, suggested_action, priority
+           FROM actions WHERE action_id=?""",
+        (int(action_id),),
     ).fetchone()
     if not existing:
         raise ValueError(f"Action #{action_id} not found.")
-    old_status, existing_completed_at = existing
+    old_status, existing_completed_at, ccode, cname, acat, s_act, prio = existing
+
+    eff_outcome = outcome.strip()
+    eff_next_due = str(next_due_date or "").strip() or None
+    if new_status == "Completed" and eff_outcome in REASSIGN_CLOSURE_OUTCOMES and not eff_next_due:
+        raise ValueError(f"Closure outcome '{eff_outcome}' requires a promise / next due date.")
 
     now = datetime.now().isoformat(timespec="seconds")
     completed_at = (
@@ -444,7 +524,41 @@ def update_action(
             json.dumps({"old_status": old_status, "new_status": new_status, "assigned_to": assignee}),
         ),
     )
+
+    reassigned_id: int | None = None
+    if new_status == "Completed" and eff_outcome in REASSIGN_CLOSURE_OUTCOMES and eff_next_due:
+        re_assignee = assignee or eff_actor
+        re_dkey = f"REASSIGN|{action_id}|{eff_next_due}|{now}"
+        re_cur = con.execute(
+            """INSERT INTO actions
+               (dedup_key, snapshot_key, customer_code, customer_name, action_category, reason, suggested_action,
+                priority, status, assigned_to, due_date, outcome, dismiss_reason, notes,
+                created_at, updated_at)
+               VALUES (?, '', ?, ?, ?, ?, ?, ?, 'Pending', ?, ?, '', '', ?, ?, ?)""",
+            (
+                re_dkey,
+                str(ccode or ""),
+                str(cname or ""),
+                str(acat or "Field Task"),
+                f"Auto-reassigned ({eff_outcome})",
+                str(s_act or ""),
+                str(prio or "Medium"),
+                re_assignee,
+                eff_next_due,
+                f"Auto-reassigned from Task #{action_id} ({eff_outcome})",
+                now,
+                now,
+            ),
+        )
+        reassigned_id = int(re_cur.lastrowid)
+        con.execute(
+            """INSERT INTO action_history(action_id, changed_at, changed_by, old_status, new_status, assigned_to, note)
+               VALUES (?, ?, ?, '', 'Pending', ?, ?)""",
+            (reassigned_id, now, eff_actor, re_assignee, f"Auto-reassigned ({eff_outcome}) due {eff_next_due}"),
+        )
+
     con.commit()
+    return {"action_id": int(action_id), "reassigned_action_id": reassigned_id}
 
 
 def compute_action_metrics(actions_df: pd.DataFrame, today: date | None = None) -> dict:

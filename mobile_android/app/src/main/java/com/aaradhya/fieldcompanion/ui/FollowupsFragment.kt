@@ -121,16 +121,78 @@ class FollowupsFragment : Fragment() {
 
     private fun completeAction(item: AssignedActionItem) {
         val repo = (activity as? MainActivity)?.repo ?: return
-        val payload = JSONObject()
-            .put("action_id", item.actionId)
-            .put("status", "Completed")
-            .put("outcome", "Completed in Aaradhya Field Android App")
-            .put("notes", "Completed in Aaradhya Field Android App")
-        repo.queueOperation("action_update", payload)
-        _binding?.root?.let {
-            Snackbar.make(it, "Action #${item.actionId} queued as Completed.", Snackbar.LENGTH_SHORT).show()
+        val closureOpts = listOf(
+            "Customer Not Available",
+            "Order Promise",
+            "Order Given",
+            "Payment Promise",
+            "No business discussion",
+            "Missed visit"
+        )
+        val density = resources.displayMetrics.density
+        val pad = (18 * density).toInt()
+        val container = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, (10 * density).toInt(), pad, (4 * density).toInt())
         }
-        if ((activity as? MainActivity)?.isDeviceOnline() == true) repo.syncNow()
+        val spClosure = Spinner(requireContext()).apply {
+            adapter = ArrayAdapter(requireContext(), android.R.layout.simple_spinner_dropdown_item, closureOpts)
+        }
+        val nextDueEt = EditText(requireContext()).apply {
+            hint = "Promise / Next Due Date (for Payment Promise / Missed visit)"
+            isFocusable = false
+            setOnClickListener {
+                val cal = Calendar.getInstance()
+                DatePickerDialog(
+                    requireContext(),
+                    { _, y, m, d -> setText(String.format("%04d-%02d-%02d", y, m + 1, d)) },
+                    cal.get(Calendar.YEAR),
+                    cal.get(Calendar.MONTH),
+                    cal.get(Calendar.DAY_OF_MONTH)
+                ).show()
+            }
+        }
+        val notesEt = EditText(requireContext()).apply {
+            hint = "Closure remark"
+            setText(item.notes)
+        }
+        container.addView(spClosure)
+        container.addView(nextDueEt)
+        container.addView(notesEt)
+
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle("Close Task: ${item.customerName}")
+            .setView(container)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Complete Task") { _, _ ->
+                val out = spClosure.selectedItem?.toString() ?: "Order Given"
+                val nextDue = nextDueEt.text?.toString()?.trim() ?: ""
+                if ((out == "Payment Promise" || out == "Missed visit") && nextDue.isBlank()) {
+                    _binding?.root?.let {
+                        Snackbar.make(it, "Please pick a Promise / Next Due Date for $out.", Snackbar.LENGTH_LONG).show()
+                    }
+                    return@setPositiveButton
+                }
+                val payload = JSONObject()
+                    .put("action_id", item.actionId)
+                    .put("status", "Completed")
+                    .put("outcome", out)
+                    .put("notes", notesEt.text?.toString()?.trim()?.ifBlank { out } ?: out)
+                if (nextDue.isNotBlank()) {
+                    payload.put("next_due_date", nextDue)
+                }
+                repo.queueOperation("action_update", payload)
+                _binding?.root?.let {
+                    val msg = if (nextDue.isNotBlank()) {
+                        "Task #${item.actionId} closed ($out); Pending follow-up reassigned for $nextDue."
+                    } else {
+                        "Task #${item.actionId} closed ($out)."
+                    }
+                    Snackbar.make(it, msg, Snackbar.LENGTH_SHORT).show()
+                }
+                if ((activity as? MainActivity)?.isDeviceOnline() == true) repo.syncNow()
+            }
+            .show()
     }
 
     private fun showUpdateFollowupDialog(item: FollowupItem) {

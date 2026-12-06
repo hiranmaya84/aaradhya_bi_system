@@ -179,6 +179,29 @@ def resolve_user_and_navigation(con, *, db_path: object | None = None) -> tuple[
                         st.rerun()
 
         st.header("Navigation")
+        _WORKSPACES = {
+            "Command Centre": "Management Dashboard",
+            "Sales & Customers": "Customer Intelligence",
+            "Inventory & Clearance": "Expiry & Batch Control",
+            "Field Ops & Beats": "Sales Team & Territory",
+            "WhatsApp & Campaigns": "Messaging & Campaigns",
+            "System & Admin": "Settings & Administration",
+        }
+        ws_opts = [w for w, target in _WORKSPACES.items() if target in allowed]
+        if ws_opts:
+            ws_pick = st.selectbox(
+                "Workspace quick-jump",
+                ["All Modules"] + ws_opts,
+                key="sb_workspace_jump",
+            )
+            if ws_pick != "All Modules":
+                target_sec = _WORKSPACES[ws_pick]
+                if st.session_state.get("main_nav_section") not in (
+                    [target_sec]
+                    if ws_pick != "Command Centre"
+                    else ["Management Dashboard", "Action Centre"]
+                ):
+                    st.session_state["main_nav_section"] = target_sec
         default_idx = 0
         if (
             str(st.query_params.get("mode", "")).strip().lower() == "mobile"
