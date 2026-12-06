@@ -195,6 +195,57 @@ async def api_mobile_forgot_request(request: Request):
         con.close()
 
 
+async def api_mobile_otp_request(request: Request):
+    from core.auth import request_login_otp
+
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+    uname = str(body.get("username", "")).strip()
+    if not uname:
+        return JSONResponse({"error": "Username is required."}, status_code=400)
+    con = _open_db()
+    try:
+        res = request_login_otp(con, username=uname)
+        return JSONResponse(res, status_code=200)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    finally:
+        con.close()
+
+
+async def api_mobile_otp_verify(request: Request):
+    import secrets
+    from datetime import datetime, timedelta
+    from core.auth import verify_login_otp
+
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+    uname = str(body.get("username", "")).strip()
+    otp = str(body.get("otp", "")).strip()
+    device_label = str(body.get("device_label", "Mobile OTP")).strip()
+    con = _open_db()
+    try:
+        user = verify_login_otp(con, username=uname, otp=otp)
+        if not user:
+            return JSONResponse({"error": "Invalid or expired OTP."}, status_code=401)
+        token = secrets.token_urlsafe(32)
+        now = datetime.now()
+        exp = (now + timedelta(days=14)).isoformat(timespec="seconds")
+        con.execute(
+            """INSERT INTO mobile_sessions(token, user_id, username, device_label, created_at, expires_at, is_revoked)
+               VALUES (?, ?, ?, ?, ?, ?, 0)""",
+            (token, int(user["user_id"]), user["username"], device_label, now.isoformat(timespec="seconds"), exp),
+        )
+        con.commit()
+        return JSONResponse({"token": token, "expires_at": exp, "user": user}, status_code=200)
+    finally:
+        con.close()
+
+
 async def api_mobile_forgot_redeem(request: Request):
     from core.auth import redeem_password_reset_code
 
@@ -214,6 +265,57 @@ async def api_mobile_forgot_redeem(request: Request):
         return JSONResponse({"ok": True, "message": "Password updated. Sign in with your new password."}, status_code=200)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
+    finally:
+        con.close()
+
+
+async def api_mobile_otp_request(request: Request):
+    from core.auth import request_login_otp
+
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+    uname = str(body.get("username", "")).strip()
+    if not uname:
+        return JSONResponse({"error": "Username is required."}, status_code=400)
+    con = _open_db()
+    try:
+        res = request_login_otp(con, username=uname)
+        return JSONResponse(res, status_code=200)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    finally:
+        con.close()
+
+
+async def api_mobile_otp_verify(request: Request):
+    import secrets
+    from datetime import datetime, timedelta
+    from core.auth import verify_login_otp
+
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+    uname = str(body.get("username", "")).strip()
+    otp = str(body.get("otp", "")).strip()
+    device_label = str(body.get("device_label", "Mobile OTP")).strip()
+    con = _open_db()
+    try:
+        user = verify_login_otp(con, username=uname, otp=otp)
+        if not user:
+            return JSONResponse({"error": "Invalid or expired OTP."}, status_code=401)
+        token = secrets.token_urlsafe(32)
+        now = datetime.now()
+        exp = (now + timedelta(days=14)).isoformat(timespec="seconds")
+        con.execute(
+            """INSERT INTO mobile_sessions(token, user_id, username, device_label, created_at, expires_at, is_revoked)
+               VALUES (?, ?, ?, ?, ?, ?, 0)""",
+            (token, int(user["user_id"]), user["username"], device_label, now.isoformat(timespec="seconds"), exp),
+        )
+        con.commit()
+        return JSONResponse({"token": token, "expires_at": exp, "user": user}, status_code=200)
     finally:
         con.close()
 
@@ -500,6 +602,8 @@ def build_mobile_routes() -> list[Route]:
         Route("/api/mobile/logout", api_mobile_logout, methods=["POST"]),
         Route("/api/mobile/forgot_password/request", api_mobile_forgot_request, methods=["POST"]),
         Route("/api/mobile/forgot_password/redeem", api_mobile_forgot_redeem, methods=["POST"]),
+        Route("/api/mobile/otp/request", api_mobile_otp_request, methods=["POST"]),
+        Route("/api/mobile/otp/verify", api_mobile_otp_verify, methods=["POST"]),
         Route("/api/mobile/bootstrap", api_mobile_bootstrap, methods=["GET"]),
         Route("/api/mobile/catalog", api_mobile_catalog, methods=["GET"]),
         Route("/api/mobile/attachment/{kind}/{rec_id}", api_mobile_attachment, methods=["GET"]),

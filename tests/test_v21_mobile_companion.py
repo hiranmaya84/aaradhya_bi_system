@@ -75,7 +75,7 @@ def _seed_env(tmp_path: Path):
 def test_migration_v15_and_token_lifecycle(tmp_path: Path):
     con, _, _, _, _, admin_id, _ = _seed_env(tmp_path)
     try:
-        assert get_schema_version(con) == CURRENT_SCHEMA_VERSION == 21
+        assert get_schema_version(con) == CURRENT_SCHEMA_VERSION == 22
         tables = {
             r[0]
             for r in con.execute(

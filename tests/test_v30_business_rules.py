@@ -455,3 +455,42 @@ def test_forgot_password_request_issue_and_redeem(seed_db_template, tmp_path: Pa
         assert (df["status"] == "Completed").any()
     finally:
         con.close()
+
+
+def test_super_admin_otp_only_login_and_full_permissions(seed_db_template, tmp_path: Path):
+    import sqlite3
+    from tests.conftest import clone_seed_db
+    from core.auth import (
+        NAV_SECTIONS,
+        authenticate_user,
+        create_super_admin,
+        get_allowed_sections,
+        has_permission,
+        request_login_otp,
+        verify_login_otp,
+    )
+
+    db_path = clone_seed_db(seed_db_template, tmp_path)
+    con = sqlite3.connect(str(db_path))
+    try:
+        uid = create_super_admin(con, username="superadmin", display_name="Super Administrator")
+        assert uid > 0
+        assert get_allowed_sections("Super Admin") == NAV_SECTIONS
+        assert has_permission("Super Admin", "manage_users") is True
+        assert has_permission("Super Admin", "delete_snapshot") is True
+
+        # Password login must be strictly blocked
+        assert authenticate_user(con, "superadmin", "") is None
+        assert authenticate_user(con, "superadmin", "AdminPass#2026") is None
+
+        # OTP login succeeds once
+        otp_info = request_login_otp(con, username="superadmin")
+        assert len(otp_info["otp"]) == 6
+        assert verify_login_otp(con, username="superadmin", otp="000000") is None
+        u = verify_login_otp(con, username="superadmin", otp=otp_info["otp"])
+        assert u is not None
+        assert u["role"] == "Super Admin"
+        # Reuse of same OTP must fail
+        assert verify_login_otp(con, username="superadmin", otp=otp_info["otp"]) is None
+    finally:
+        con.close()

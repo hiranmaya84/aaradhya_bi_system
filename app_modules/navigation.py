@@ -16,9 +16,11 @@ from core.auth import (
     impersonate_user,
     list_users,
     redeem_password_reset_code,
+    request_login_otp,
     request_password_reset,
     stop_impersonation,
     validate_session_user,
+    verify_login_otp,
 )
 
 
@@ -105,6 +107,27 @@ def render_login_screen(con, *, db_path: object | None = None) -> None:
                         st.rerun()
             if db_path is not None:
                 st.caption(f"Active database: `{db_path}`")
+            with st.expander("OTP Login (Super Admin)"):
+                otp_c1, otp_c2 = st.columns([2, 1])
+                otp_uname = otp_c1.text_input("Super Admin Username", value="superadmin", key="otp_login_uname")
+                if otp_c2.button("Send 6-Digit OTP", key="otp_send_btn"):
+                    try:
+                        otp_res = request_login_otp(con, username=otp_uname)
+                        st.info(
+                            f"OTP for **{otp_res['username']}**: `{otp_res['otp']}` "
+                            f"(valid until {otp_res['expires_at']})"
+                        )
+                    except Exception as exc:
+                        st.error(str(exc))
+                with st.form("otp_verify_form"):
+                    otp_code = st.text_input("Enter 6-Digit OTP", key="otp_verify_code")
+                    if st.form_submit_button("Verify OTP & Sign in", type="primary", width="stretch"):
+                        otp_user = verify_login_otp(con, username=otp_uname, otp=otp_code)
+                        if otp_user is None:
+                            st.error("Invalid or expired OTP.")
+                        else:
+                            st.session_state["current_user"] = otp_user
+                            st.rerun()
             with st.expander("Forgot password?"):
                 fp_tab1, fp_tab2 = st.tabs(["Request Reset", "Redeem Reset Code"])
                 with fp_tab1:

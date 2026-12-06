@@ -12,6 +12,7 @@ from datetime import datetime
 import pandas as pd
 
 ROLES = (
+    "Super Admin",
     "Administrator",
     "Management",
     "Sales Manager",
@@ -37,6 +38,7 @@ NAV_SECTIONS = (
 )
 
 ROLE_PERMISSIONS: dict[str, tuple[str, ...]] = {
+    "Super Admin": NAV_SECTIONS,
     "Administrator": NAV_SECTIONS,
     "Management": tuple(s for s in NAV_SECTIONS if s != "Settings & Administration"),
     "Sales Manager": (
@@ -73,20 +75,23 @@ ROLE_PERMISSIONS: dict[str, tuple[str, ...]] = {
     ),
 }
 
+_ADMIN_OPS = frozenset(
+    {
+        "view_dashboards",
+        "upload_snapshot",
+        "delete_snapshot",
+        "backup_restore",
+        "manage_users",
+        "change_thresholds",
+        "manage_field_visits",
+        "manage_targets",
+        "view_audit_history",
+    }
+)
+
 ROLE_OPERATION_PERMISSIONS: dict[str, frozenset[str]] = {
-    "Administrator": frozenset(
-        {
-            "view_dashboards",
-            "upload_snapshot",
-            "delete_snapshot",
-            "backup_restore",
-            "manage_users",
-            "change_thresholds",
-            "manage_field_visits",
-            "manage_targets",
-            "view_audit_history",
-        }
-    ),
+    "Super Admin": _ADMIN_OPS,
+    "Administrator": _ADMIN_OPS,
     "Management": frozenset(
         {
             "view_dashboards",
@@ -416,10 +421,12 @@ def authenticate_user(con: sqlite3.Connection, username: str, password: str) -> 
     """Authenticate an active user and return user metadata without password_hash."""
     uname = username.strip().lower()
     row = con.execute(
-        "SELECT user_id, username, display_name, role, password_hash, is_active FROM users WHERE username=?",
+        "SELECT user_id, username, display_name, role, password_hash, is_active, COALESCE(otp_only, 0) FROM users WHERE username=?",
         (uname,),
     ).fetchone()
     if not row or int(row[5]) != 1:
+        return None
+    if int(row[6] or 0) == 1:
         return None
     if not verify_password(password, str(row[4])):
         return None
@@ -720,3 +727,129 @@ def load_password_reset_requests(con: sqlite3.Connection) -> pd.DataFrame:
         )
     except Exception:
         return pd.DataFrame()
+
+
+def create_super_admin(
+    con: sqlite3.Connection,
+    *,
+    username: str = "superadmin",
+    display_name: str = "Super Administrator",
+) -> int:
+    """Create or update the OTP-only Super Admin account with full access."""
+    import secrets
+
+    uname = username.strip().lower()
+    if not uname:
+        raise ValueError("Username is required.")
+    now = datetime.now().isoformat(timespec="seconds")
+    unusable_hash = hash_password(secrets.token_urlsafe(32))
+    existing = con.execute("SELECT user_id FROM users WHERE username=?", (uname,)).fetchone()
+    if existing:
+        uid = int(existing[0])
+        con.execute(
+            "UPDATE users SET display_name=?, role='Super Admin', is_active=1, otp_only=1, password_hash=?, updated_at=? WHERE user_id=?",
+            (display_name.strip() or "Super Administrator", unusable_hash, now, uid),
+        )
+    else:
+        cur = con.execute(
+            """INSERT INTO users(username, display_name, role, password_hash, is_active, otp_only, created_at, updated_at)
+               VALUES (?, ?, 'Super Admin', ?, 1, 1, ?, ?)""",
+            (uname, display_name.strip() or "Super Administrator", unusable_hash, now, now),
+        )
+        uid = int(cur.lastrowid)
+    con.execute(
+        """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
+           VALUES (?, 'system', 'super_admin_provisioned', 'user', ?, ?)""",
+        (now, uname, json.dumps({"user_id": uid, "otp_only": True})),
+    )
+    con.commit()
+    return uid
+
+
+def request_login_otp(
+    con: sqlite3.Connection,
+    *,
+    username: str,
+    ttl_minutes: int = 10,
+) -> dict:
+    """Generate a 6-digit login OTP for an active OTP-only (or Super Admin) user."""
+    import secrets
+    from datetime import timedelta
+
+    uname = username.strip().lower()
+    row = con.execute(
+        "SELECT user_id, role, is_active, COALESCE(otp_only, 0) FROM users WHERE username=?",
+        (uname,),
+    ).fetchone()
+    if not row or int(row[2]) != 1:
+        raise ValueError("Active user not found.")
+    if int(row[3]) != 1 and str(row[1]) != "Super Admin":
+        raise ValueError("OTP login is enabled only for OTP-only / Super Admin accounts.")
+
+    otp = f"{secrets.randbelow(1_000_000):06d}"
+    otp_hash = hashlib.sha256(f"{uname}:{otp}".encode("utf-8")).hexdigest()
+    now_dt = datetime.now()
+    now = now_dt.isoformat(timespec="seconds")
+    exp = (now_dt + timedelta(minutes=max(1, int(ttl_minutes)))).isoformat(timespec="seconds")
+
+    con.execute("UPDATE otp_challenges SET used=1 WHERE LOWER(username)=? AND used=0", (uname,))
+    con.execute(
+        """INSERT INTO otp_challenges(username, otp_hash, expires_at, used, created_at)
+           VALUES (?, ?, ?, 0, ?)""",
+        (uname, otp_hash, exp, now),
+    )
+    con.execute(
+        """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
+           VALUES (?, ?, 'login_otp_requested', 'user', ?, ?)""",
+        (now, uname, uname, json.dumps({"expires_at": exp})),
+    )
+    con.commit()
+    return {"username": uname, "otp": otp, "expires_at": exp}
+
+
+def verify_login_otp(con: sqlite3.Connection, *, username: str, otp: str) -> dict | None:
+    """Verify a 6-digit login OTP and return the authenticated user dict."""
+    uname = username.strip().lower()
+    otp_clean = otp.strip()
+    if not uname or not otp_clean:
+        return None
+    row = con.execute(
+        """SELECT challenge_id, otp_hash, expires_at
+           FROM otp_challenges
+           WHERE LOWER(username)=? AND used=0
+           ORDER BY challenge_id DESC LIMIT 1""",
+        (uname,),
+    ).fetchone()
+    if not row:
+        return None
+    cid, expected_hash, expires_at = int(row[0]), str(row[1]), str(row[2])
+    now = datetime.now().isoformat(timespec="seconds")
+    if now > expires_at:
+        con.execute("UPDATE otp_challenges SET used=1 WHERE challenge_id=?", (cid,))
+        con.commit()
+        return None
+
+    actual_hash = hashlib.sha256(f"{uname}:{otp_clean}".encode("utf-8")).hexdigest()
+    if not hmac.compare_digest(actual_hash, expected_hash):
+        return None
+
+    u_row = con.execute(
+        "SELECT user_id, username, display_name, role, is_active FROM users WHERE username=?",
+        (uname,),
+    ).fetchone()
+    if not u_row or int(u_row[4]) != 1:
+        return None
+
+    con.execute("UPDATE otp_challenges SET used=1 WHERE challenge_id=?", (cid,))
+    con.execute(
+        """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
+           VALUES (?, ?, 'login_otp_verified', 'user', ?, '{}')""",
+        (now, uname, uname),
+    )
+    con.commit()
+    return {
+        "user_id": int(u_row[0]),
+        "username": str(u_row[1]),
+        "display_name": str(u_row[2]),
+        "role": str(u_row[3]),
+    }

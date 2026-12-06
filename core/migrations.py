@@ -8,7 +8,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-CURRENT_SCHEMA_VERSION = 21
+CURRENT_SCHEMA_VERSION = 22
 _MIGRATION_LOCK = threading.RLock()
 
 
@@ -1366,6 +1366,26 @@ def _migration_21_v30_password_reset_requests(con: sqlite3.Connection) -> None:
     )
 
 
+def _migration_22_v30_super_admin_otp(con: sqlite3.Connection) -> None:
+    """Add otp_only flag on users and otp_challenges table for Super Admin OTP-only login."""
+    u_cols = {r[1] for r in con.execute("PRAGMA table_info(users)").fetchall()}
+    if "otp_only" not in u_cols:
+        con.execute("ALTER TABLE users ADD COLUMN otp_only INTEGER NOT NULL DEFAULT 0")
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS otp_challenges (
+            challenge_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL,
+            otp_hash TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            used INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_otp_user_used ON otp_challenges(username, used)"
+    )
+
+
 MIGRATIONS: list[tuple[int, str, callable]] = [
     (1, "v1.5 baseline tables and query indexes", _migration_1_v15_baseline_indexes),
     (2, "v1.6 phase 2 normalized master/lines and audit tables", _migration_2_v16_phase2_tables),
@@ -1388,6 +1408,7 @@ MIGRATIONS: list[tuple[int, str, callable]] = [
     (19, "v3.0 customer 1-20 Lac reward gift fulfilment tracking", _migration_19_v30_reward_deliveries),
     (20, "v3.0 composite performance indexes for invoices, actions, tickets, and batches", _migration_20_v30_performance_indexes),
     (21, "v3.0 forgot password requests and one-time reset codes", _migration_21_v30_password_reset_requests),
+    (22, "v3.0 super admin otp_only flag and otp_challenges", _migration_22_v30_super_admin_otp),
 ]
 
 
