@@ -187,6 +187,53 @@ def render_management_dashboard(
                 title="Inventory cache not built yet",
             )
 
+        st.divider()
+        with st.container(border=True):
+            st.markdown("**:material/bolt: Fast-Moving Items (High Velocity SKUs)**")
+            if inv_products.empty or "movement_class" not in inv_products.columns:
+                st.info("Sync Inventory Intelligence once to view Fast-Moving SKUs.")
+            else:
+                fm_df = inv_products[inv_products["movement_class"] == "Fast moving"].copy()
+                if fm_df.empty:
+                    fm_df = inv_products[inv_products["movement_class"].isin(["Fast moving", "Moving"])].copy()
+                if fm_df.empty:
+                    st.info("No fast-moving SKUs classified in this snapshot.")
+                else:
+                    fm_df = fm_df.sort_values(
+                        ["sales_days_90d", "sales_qty_90d", "closing_qty"],
+                        ascending=[False, False, False],
+                        na_position="last",
+                    ).head(25)
+                    st.dataframe(
+                        fm_df[
+                            [
+                                "product_code",
+                                "product_name",
+                                "unit",
+                                "sales_days_90d",
+                                "sales_qty_90d",
+                                "closing_qty",
+                                "stock_coverage_days",
+                                "suggested_reorder_qty",
+                                "stock_alert_severity",
+                            ]
+                        ],
+                        column_config={
+                            "product_code": st.column_config.TextColumn("Code", width="small"),
+                            "product_name": st.column_config.TextColumn("Product"),
+                            "sales_days_90d": st.column_config.NumberColumn("90d Sale Days", format="%d"),
+                            "sales_qty_90d": st.column_config.NumberColumn("90d Sold Qty", format="%.1f"),
+                            "closing_qty": st.column_config.NumberColumn("Closing Stock", format="%.1f"),
+                            "stock_coverage_days": st.column_config.NumberColumn("Coverage (d)", format="%.1f d"),
+                            "suggested_reorder_qty": st.column_config.NumberColumn("Reorder Qty", format="%.1f"),
+                        },
+                        width="stretch",
+                        height=300,
+                        hide_index=True,
+                        alt="Fast-moving SKUs",
+                    )
+
+        st.divider()
         @st.fragment
         def _render_command_alert_queue() -> None:
             with st.container(border=True):

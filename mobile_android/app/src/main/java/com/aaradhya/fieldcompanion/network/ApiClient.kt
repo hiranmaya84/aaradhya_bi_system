@@ -345,8 +345,49 @@ class ApiClient {
         return found.get()
     }
 
-    fun logout(serverUrl: String, token: String) {
+    fun logout(serverUrl: String, token: String): ApiResult =
         request("POST", "$serverUrl/api/mobile/logout", "{}", token)
+
+    fun requestPasswordReset(serverUrl: String, username: String, note: String): Pair<Boolean, String> {
+        val payload = JSONObject()
+            .put("username", username)
+            .put("note", note)
+        val res = request("POST", "$serverUrl/api/mobile/forgot_password/request", payload.toString(), null)
+        if (res.error != null) return false to res.error
+        if (res.statusCode != 200) {
+            return false to (parseErrorMessage(res.body) ?: "Reset request failed (HTTP ${res.statusCode})")
+        }
+        val msg = try {
+            JSONObject(res.body).optString("message", "Reset request submitted.")
+        } catch (_: Exception) {
+            "Reset request submitted."
+        }
+        return true to msg
+    }
+
+    fun redeemPasswordReset(
+        serverUrl: String,
+        username: String,
+        resetCode: String,
+        newPassword: String,
+        confirmPassword: String
+    ): Pair<Boolean, String> {
+        val payload = JSONObject()
+            .put("username", username)
+            .put("reset_code", resetCode)
+            .put("new_password", newPassword)
+            .put("password_confirmation", confirmPassword)
+        val res = request("POST", "$serverUrl/api/mobile/forgot_password/redeem", payload.toString(), null)
+        if (res.error != null) return false to res.error
+        if (res.statusCode != 200) {
+            return false to (parseErrorMessage(res.body) ?: "Password reset failed (HTTP ${res.statusCode})")
+        }
+        val msg = try {
+            JSONObject(res.body).optString("message", "Password updated.")
+        } catch (_: Exception) {
+            "Password updated."
+        }
+        return true to msg
     }
 
     fun fetchBootstrap(serverUrl: String, token: String, ifNoneMatch: String? = null): ApiResult =

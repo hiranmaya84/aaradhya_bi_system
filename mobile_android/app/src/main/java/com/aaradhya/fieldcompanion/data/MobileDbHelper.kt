@@ -12,6 +12,7 @@ import com.aaradhya.fieldcompanion.model.ChemistItem
 import com.aaradhya.fieldcompanion.model.CommitmentItem
 import com.aaradhya.fieldcompanion.model.CreditGuardInfo
 import com.aaradhya.fieldcompanion.model.ExpiryBatchItem
+import com.aaradhya.fieldcompanion.model.FastMovingItem
 import com.aaradhya.fieldcompanion.model.FollowupItem
 import com.aaradhya.fieldcompanion.model.ImpersonatableUser
 import com.aaradhya.fieldcompanion.model.LastTxnInfo
@@ -31,7 +32,7 @@ import java.text.NumberFormat
 import java.util.Locale
 
 class MobileDbHelper(context: Context) :
-    SQLiteOpenHelper(context, "aaradhya_field_cache.sqlite", null, 9) {
+    SQLiteOpenHelper(context, "aaradhya_field_cache.sqlite", null, 10) {
 
     override fun onCreate(db: SQLiteDatabase) {
         createOutboxTable(db)
@@ -113,6 +114,12 @@ class MobileDbHelper(context: Context) :
             } catch (_: Exception) {
             }
         }
+        if (oldVersion < 10) {
+            try {
+                db.execSQL("ALTER TABLE pack_meta ADD COLUMN fast_moving_json TEXT NOT NULL DEFAULT '[]'")
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun createOutboxTable(db: SQLiteDatabase) {
@@ -145,6 +152,7 @@ class MobileDbHelper(context: Context) :
                 catalog_json TEXT NOT NULL DEFAULT '[]',
                 recent_activity_json TEXT NOT NULL DEFAULT '[]',
                 associate_summary_json TEXT NOT NULL DEFAULT '{}',
+                fast_moving_json TEXT NOT NULL DEFAULT '[]',
                 updated_at TEXT NOT NULL
             )"""
         )
@@ -361,6 +369,7 @@ class MobileDbHelper(context: Context) :
             put("catalog_json", (root.optJSONArray("catalog") ?: JSONArray()).toString())
             put("recent_activity_json", recentActArr.toString())
             put("associate_summary_json", (root.optJSONObject("associate_summary") ?: JSONObject()).toString())
+            put("fast_moving_json", (root.optJSONArray("fast_moving_items") ?: JSONArray()).toString())
             put("updated_at", updatedAt)
         }
         db.insertWithOnConflict("pack_meta", null, metaCv, SQLiteDatabase.CONFLICT_REPLACE)
@@ -592,12 +601,13 @@ class MobileDbHelper(context: Context) :
         var catRaw = "[]"
         var actRaw = "[]"
         var assocRaw = "{}"
+        var fmRaw = "[]"
 
         val hasMeta = db.rawQuery(
             """SELECT synced_at, snapshot_key, cutoff_date, scorecard_json, party_status_opts_json,
                       comm_status_opts_json, imp_users_json, recent_visits_json,
                       scheduled_visits_json, visit_tickets_json, message_templates_json,
-                      catalog_json, recent_activity_json, associate_summary_json
+                      catalog_json, recent_activity_json, associate_summary_json, fast_moving_json
                FROM pack_meta WHERE id = 1""",
             null
         ).use { cur ->
@@ -616,6 +626,7 @@ class MobileDbHelper(context: Context) :
             catRaw = cur.getString(11) ?: "[]"
             actRaw = cur.getString(12) ?: "[]"
             assocRaw = cur.getString(13) ?: "{}"
+            fmRaw = cur.getString(14) ?: "[]"
             true
         }
         if (!hasMeta) return null
@@ -1078,6 +1089,24 @@ class MobileDbHelper(context: Context) :
             )
         } else null
 
+        val fmArr = try { JSONArray(fmRaw) } catch (_: Exception) { JSONArray() }
+        val fmItems = ArrayList<FastMovingItem>(fmArr.length())
+        for (i in 0 until fmArr.length()) {
+            val o = fmArr.getJSONObject(i)
+            fmItems.add(
+                FastMovingItem(
+                    productCode = o.optString("product_code"),
+                    productName = o.optString("product_name"),
+                    unit = o.optString("unit"),
+                    salesDays90d = o.optInt("sales_days_90d", 0),
+                    salesQty90d = o.optDouble("sales_qty_90d", 0.0),
+                    closingQty = o.optDouble("closing_qty", 0.0),
+                    stockCoverageDays = if (o.isNull("stock_coverage_days")) null else o.optDouble("stock_coverage_days"),
+                    stockAlertSeverity = o.optString("stock_alert_severity", "Normal")
+                )
+            )
+        }
+
         return BootstrapPack(
             syncedAt = syncedAt,
             snapshotKey = snapKey,
@@ -1096,6 +1125,7 @@ class MobileDbHelper(context: Context) :
             messageTemplates = messageTemplates,
             catalog = catalogItems,
             recentActivity = recentAct,
+            fastMovingItems = fmItems,
             associateSummary = assocSummary,
             partyStatusOptions = stOpts,
             commitmentStatusOptions = csOpts
@@ -1261,6 +1291,33 @@ class MobileDbHelper(context: Context) :
         }
         val cv = ContentValues().apply { put("visit_tickets_json", out.toString()) }
         writableDatabase.update("pack_meta", cv, "id = 1", null)
+    }
+
+    fun clearCacheTables(clearOutbox: Boolean = false) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val tables = mutableListOf(
+                "pack_meta",
+                "cached_customers",
+                "cached_ledgers",
+                "cached_bills",
+                "cached_adjustments",
+                "cached_expiry",
+                "cached_followups",
+                "cached_commitments",
+                "cached_actions"
+            )
+            if (clearOutbox) {
+                tables.add("sync_outbox")
+            }
+            for (t in tables) {
+                db.delete(t, null, null)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     companion object {

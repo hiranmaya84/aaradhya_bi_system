@@ -80,6 +80,7 @@ from core.inventory_intelligence import (
     analyze_marg_inventory_zip,
     compute_batch_clearance_discounts,
     load_inventory_batches,
+    load_inventory_products,
     save_inventory_for_snapshot,
 )
 from core.rep_intelligence import compute_rep_scorecard, filter_dataframe_for_rep_role
@@ -191,9 +192,13 @@ def issue_mobile_session_token(
     ttl_days: int = _TOKEN_TTL_DAYS,
 ) -> dict[str, Any] | None:
     """Authenticate an active user and issue a revocable signed session token."""
+    from core.auth import ROLE_PERMISSIONS
+
     user = authenticate_user(con, username, password)
     if user is None:
         return None
+    if "Mobile Field App" not in ROLE_PERMISSIONS.get(str(user.get("role", "")), ()):
+        raise PermissionError("Your account role does not have Mobile Field App access.")
     return _create_mobile_token_row(
         con,
         user=user,
@@ -726,6 +731,42 @@ def build_mobile_bootstrap_payload(
         ).fetchone()
         if row_prev:
             inv_bats = load_inventory_batches(con, str(row_prev[0]))
+
+    fast_moving_items: list[dict[str, Any]] = []
+    inv_prods = load_inventory_products(con, key)
+    if inv_prods.empty:
+        row_prev_p = con.execute(
+            """SELECT s.snapshot_key FROM inventory_products p
+               JOIN snapshots s ON s.snapshot_key = p.snapshot_key
+               ORDER BY s.id DESC LIMIT 1"""
+        ).fetchone()
+        if row_prev_p:
+            inv_prods = load_inventory_products(con, str(row_prev_p[0]))
+    if not inv_prods.empty and "movement_class" in inv_prods.columns:
+        fm_df = inv_prods[inv_prods["movement_class"] == "Fast moving"].copy()
+        if fm_df.empty:
+            fm_df = inv_prods[inv_prods["movement_class"].isin(["Fast moving", "Moving"])].copy()
+        if not fm_df.empty:
+            fm_df = fm_df.sort_values(
+                ["sales_days_90d", "sales_qty_90d", "closing_qty"],
+                ascending=[False, False, False],
+                na_position="last",
+            )
+            for _, fr in fm_df.head(50).iterrows():
+                fast_moving_items.append(
+                    {
+                        "product_code": str(fr["product_code"]),
+                        "product_name": str(fr["product_name"]),
+                        "category": str(fr.get("category") or ""),
+                        "unit": str(fr.get("unit") or ""),
+                        "sales_days_90d": int(fr.get("sales_days_90d") or 0),
+                        "sales_qty_90d": round(float(fr.get("sales_qty_90d") or 0.0), 2),
+                        "closing_qty": round(float(fr.get("closing_qty") or 0.0), 2),
+                        "stock_coverage_days": None if pd.isna(fr.get("stock_coverage_days")) else round(float(fr["stock_coverage_days"]), 1),
+                        "suggested_reorder_qty": round(float(fr.get("suggested_reorder_qty") or 0.0), 2),
+                        "stock_alert_severity": str(fr.get("stock_alert_severity") or "Normal"),
+                    }
+                )
 
     near_exp: list[dict[str, Any]] = []
     if not inv_bats.empty:
@@ -1336,6 +1377,7 @@ def build_mobile_bootstrap_payload(
         "recent_visits": recent_visits,
         "open_commitments": open_comms,
         "rep_scorecard": rep_records,
+        "fast_moving_items": fast_moving_items,
         "priority_expiry_batches": near_exp,
         "party_ledgers": party_ledgers,
         "message_templates": tpl_records,

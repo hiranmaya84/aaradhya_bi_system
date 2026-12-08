@@ -431,9 +431,13 @@ def _ensure_otp_schema(con: sqlite3.Connection) -> None:
             otp_hash TEXT NOT NULL,
             expires_at TEXT NOT NULL,
             used INTEGER NOT NULL DEFAULT 0,
+            failed_attempts INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL
         )"""
     )
+    c_cols = {r[1] for r in con.execute("PRAGMA table_info(otp_challenges)").fetchall()}
+    if "failed_attempts" not in c_cols:
+        con.execute("ALTER TABLE otp_challenges ADD COLUMN failed_attempts INTEGER NOT NULL DEFAULT 0")
 
 
 def authenticate_user(con: sqlite3.Connection, username: str, password: str) -> dict | None:
@@ -885,12 +889,13 @@ def request_login_otp(
 
 def verify_login_otp(con: sqlite3.Connection, *, username: str, otp: str) -> dict | None:
     """Verify a 6-digit login OTP and return the authenticated user dict."""
+    _ensure_otp_schema(con)
     uname = username.strip().lower()
     otp_clean = otp.strip()
     if not uname or not otp_clean:
         return None
     row = con.execute(
-        """SELECT challenge_id, otp_hash, expires_at
+        """SELECT challenge_id, otp_hash, expires_at, COALESCE(failed_attempts, 0)
            FROM otp_challenges
            WHERE LOWER(username)=? AND used=0
            ORDER BY challenge_id DESC LIMIT 1""",
@@ -898,15 +903,21 @@ def verify_login_otp(con: sqlite3.Connection, *, username: str, otp: str) -> dic
     ).fetchone()
     if not row:
         return None
-    cid, expected_hash, expires_at = int(row[0]), str(row[1]), str(row[2])
+    cid, expected_hash, expires_at, failed_attempts = int(row[0]), str(row[1]), str(row[2]), int(row[3])
     now = datetime.now().isoformat(timespec="seconds")
-    if now > expires_at:
+    if now > expires_at or failed_attempts >= 5:
         con.execute("UPDATE otp_challenges SET used=1 WHERE challenge_id=?", (cid,))
         con.commit()
         return None
 
     actual_hash = hashlib.sha256(f"{uname}:{otp_clean}".encode("utf-8")).hexdigest()
     if not hmac.compare_digest(actual_hash, expected_hash):
+        next_attempts = failed_attempts + 1
+        con.execute(
+            "UPDATE otp_challenges SET failed_attempts=?, used=CASE WHEN ? >= 5 THEN 1 ELSE used END WHERE challenge_id=?",
+            (next_attempts, next_attempts, cid),
+        )
+        con.commit()
         return None
 
     u_row = con.execute(

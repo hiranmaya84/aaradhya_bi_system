@@ -3,22 +3,23 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#0f4c81" />
-  <title>Aaradhya Field Companion</title>
+  <meta name="theme-color" content="#0f766e" />
+  <title>Aaradhya Field Companion v3.0.0</title>
   <link rel="manifest" href="/mobile/manifest.webmanifest" />
   <style>
     :root {
-      --bg: #eef2f6;
+      --bg: #f1f5f4;
       --card: #ffffff;
-      --tile: #f8fafc;
+      --tile: #f8faf9;
       --text: #0f172a;
-      --muted: #334155;
-      --border: #cbd5e1;
-      --primary: #0f4c81;
-      --primary-light: #e0f2fe;
-      --ok: #15803d;
-      --warn: #b45309;
-      --bad: #b91c1c;
+      --muted: #475569;
+      --border: #d5e0dd;
+      --primary: #0f766e;
+      --primary-dark: #115e59;
+      --primary-light: #ccfbf1;
+      --ok: #059669;
+      --warn: #d97706;
+      --bad: #dc2626;
       --nav-h: 64px;
     }
     * { box-sizing: border-box; }
@@ -250,10 +251,153 @@
     }
     nav.bottom-nav button.active {
       color: var(--primary);
-      background: #f0f9ff;
+      background: #f0fdfa;
       font-weight: 700;
     }
     .hidden { display: none !important; }
+    .prog-track {
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      background: #e2e8f0;
+      overflow: hidden;
+      margin: 6px 0;
+    }
+    .prog-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #0f766e, #10b981);
+      transition: width 0.3s ease;
+    }
+    .ring-wrap {
+      position: relative;
+      width: 58px;
+      height: 58px;
+      flex-shrink: 0;
+    }
+    .ring-wrap svg { transform: rotate(-90deg); width: 58px; height: 58px; }
+    .ring-pct {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.72rem;
+      font-weight: 800;
+      color: var(--primary);
+    }
+    .action-grid-2x2 {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+      margin: 12px 0;
+    }
+    .action-tile {
+      background: var(--card);
+      border: 1.5px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 10px;
+      text-align: center;
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+    }
+    .action-tile .ico {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: var(--primary-light);
+      color: var(--primary-dark);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.05rem;
+      font-weight: 800;
+    }
+    .action-tile .ttl { font-size: 0.88rem; font-weight: 700; }
+    .action-tile .sub { font-size: 0.72rem; color: var(--muted); font-weight: 500; }
+    .subview-screen {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      background: var(--bg);
+      overflow-y: auto;
+      padding-bottom: 92px;
+    }
+    .subview-hdr {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      background: var(--card);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .subview-hdr h2 { margin: 0; font-size: 1rem; font-weight: 700; flex: 1; }
+    .stepper {
+      display: inline-flex;
+      align-items: center;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      background: var(--tile);
+    }
+    .stepper button {
+      padding: 6px 11px;
+      border-radius: 0;
+      background: transparent;
+      color: var(--primary);
+      font-size: 1rem;
+      font-weight: 800;
+    }
+    .stepper span {
+      min-width: 28px;
+      text-align: center;
+      font-weight: 700;
+      font-size: 0.9rem;
+    }
+    .sticky-checkout {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      z-index: 55;
+      background: var(--primary-dark);
+      color: #fff;
+      padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      box-shadow: 0 -4px 16px rgba(15, 23, 42, 0.2);
+    }
+    .margin-card {
+      background: linear-gradient(135deg, #065f46, #059669);
+      color: #fff;
+      border-radius: 12px;
+      padding: 14px;
+      margin: 12px 0;
+    }
+    .margin-card .muted { color: #d1fae5; }
+    .mode-pills { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 8px 0; }
+    .mode-pill {
+      border: 1.5px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      padding: 9px 6px;
+      border-radius: 9px;
+      font-size: 0.82rem;
+      font-weight: 700;
+    }
+    .mode-pill.active {
+      border-color: var(--primary);
+      background: var(--primary-light);
+      color: var(--primary-dark);
+    }
   </style>
 </head>
 <body>
@@ -374,6 +518,23 @@
       <section id="tab-visit" class="tab-pane active">
         <div class="card" id="associate-daily-card" style="border-color:var(--primary);">
           <div id="associate-daily-body" class="muted">Sync pack to view today's assigned visits and target progress.</div>
+        </div>
+        <div class="card" id="beat-hub-card">
+          <div class="between">
+            <h3 style="margin:0;">Beat Stores</h3>
+            <span class="badge" id="beat-hub-count">0 stores</span>
+          </div>
+          <input id="beat-search" placeholder="Search stores in beat..." style="margin-top:8px;" />
+          <div class="row" id="beat-chips" style="margin-top:8px;">
+            <button type="button" class="btn-primary btn-sm" data-bfilter="all">All</button>
+            <button type="button" class="btn-secondary btn-sm" data-bfilter="overdue">Overdue</button>
+            <button type="button" class="btn-secondary btn-sm" data-bfilter="pending">Pending</button>
+          </div>
+          <div id="beat-store-list" style="margin-top:10px;"></div>
+        </div>
+        <div class="card" id="fast-moving-card">
+          <h3>&#9889; Fast-Moving Items (High Velocity SKUs)</h3>
+          <div id="fast-moving-list" class="muted">Sync pack to view fast-moving items.</div>
         </div>
         <div class="card">
           <h3>Assigned Store Visit Tickets (Auto-Recurring)</h3>
@@ -517,6 +678,11 @@
       </section>
     </div>
   </main>
+
+  <div id="store-360-view" class="subview-screen hidden"></div>
+  <div id="rapid-order-view" class="subview-screen hidden"></div>
+  <div id="payment-collect-view" class="subview-screen hidden"></div>
+  <div id="order-review-view" class="subview-screen hidden"></div>
 
   <nav id="bottom-nav" class="bottom-nav hidden">
     <button type="button" data-tab="tab-visit" class="active"><span>My Day</span></button>

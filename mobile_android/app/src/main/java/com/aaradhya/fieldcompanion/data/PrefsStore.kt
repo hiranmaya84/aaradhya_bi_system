@@ -99,6 +99,32 @@ class PrefsStore(context: Context) {
             }
         }
 
+    var lastUsername: String?
+        get() = prefs.getString("last_username", null)
+        set(value) {
+            if (value.isNullOrBlank()) {
+                prefs.edit().remove("last_username").apply()
+            } else {
+                prefs.edit().putString("last_username", value.trim().lowercase()).apply()
+            }
+        }
+
+    fun addPendingRevocation(tok: String) {
+        val cur = securePrefs.getStringSet("pending_revocations", emptySet())?.toMutableSet() ?: mutableSetOf()
+        cur.add(tok)
+        securePrefs.edit().putStringSet("pending_revocations", cur).apply()
+    }
+
+    fun getPendingRevocations(): Set<String> =
+        securePrefs.getStringSet("pending_revocations", emptySet())?.toSet() ?: emptySet()
+
+    fun clearPendingRevocation(tok: String) {
+        val cur = securePrefs.getStringSet("pending_revocations", emptySet())?.toMutableSet() ?: return
+        if (cur.remove(tok)) {
+            securePrefs.edit().putStringSet("pending_revocations", cur).apply()
+        }
+    }
+
     fun clearSession() {
         securePrefs.edit().remove("token").remove("user_json").apply()
         prefs.edit().remove("bootstrap_etag").apply()

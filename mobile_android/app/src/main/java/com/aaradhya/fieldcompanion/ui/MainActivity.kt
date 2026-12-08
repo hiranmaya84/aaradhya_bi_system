@@ -1,7 +1,10 @@
 package com.aaradhya.fieldcompanion.ui
 
 import android.os.Bundle
+import android.text.InputType
 import android.view.View
+import android.widget.EditText
+import android.widget.LinearLayout
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -11,6 +14,7 @@ import com.aaradhya.fieldcompanion.R
 import com.aaradhya.fieldcompanion.databinding.ActivityMainBinding
 import com.aaradhya.fieldcompanion.sync.NetworkMonitor
 import com.aaradhya.fieldcompanion.sync.SyncRepository
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 
 class MainActivity : AppCompatActivity() {
@@ -47,6 +51,7 @@ class MainActivity : AppCompatActivity() {
         binding.etServerUrl.setText(repo.prefs.serverUrl)
         binding.btnFindServer.setOnClickListener { findServerOnWifi() }
         binding.btnLogin.setOnClickListener { attemptLogin() }
+        binding.btnForgotPassword.setOnClickListener { showForgotPasswordDialog() }
         binding.chipOutboxCount.setOnClickListener {
             binding.bottomNav.selectedItemId = R.id.nav_sync
         }
@@ -124,6 +129,98 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showForgotPasswordDialog() {
+        val url = binding.etServerUrl.text?.toString()?.trim() ?: ""
+        val prefillUser = binding.etUsername.text?.toString()?.trim() ?: ""
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        val etUser = EditText(this).apply {
+            hint = "Username"
+            setText(prefillUser)
+            inputType = InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        val etNote = EditText(this).apply {
+            hint = "Note for Administrator (optional)"
+        }
+        container.addView(etUser)
+        container.addView(etNote)
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Forgot Password")
+            .setMessage("Step 1: Request a reset code from your Administrator, or tap 'Have Code' to redeem an 8-char reset code.")
+            .setView(container)
+            .setPositiveButton("Request Reset") { _, _ ->
+                val uname = etUser.text?.toString()?.trim() ?: ""
+                if (url.isEmpty() || uname.isEmpty()) {
+                    Snackbar.make(binding.root, "Server URL and username are required.", Snackbar.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                repo.requestPasswordReset(url, uname, etNote.text?.toString() ?: "") { _, msg ->
+                    Snackbar.make(binding.root, msg, Snackbar.LENGTH_LONG).show()
+                }
+            }
+            .setNeutralButton("Have Code") { _, _ ->
+                showRedeemResetCodeDialog(url, etUser.text?.toString()?.trim() ?: prefillUser)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showRedeemResetCodeDialog(url: String, prefillUser: String) {
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        val etUser = EditText(this).apply {
+            hint = "Username"
+            setText(prefillUser)
+            inputType = InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        val etCode = EditText(this).apply {
+            hint = "8-Char Reset Code"
+            inputType = InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+        }
+        val etPw = EditText(this).apply {
+            hint = "New Password (min 8 chars)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val etPw2 = EditText(this).apply {
+            hint = "Confirm New Password"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        container.addView(etUser)
+        container.addView(etCode)
+        container.addView(etPw)
+        container.addView(etPw2)
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Redeem Reset Code")
+            .setView(container)
+            .setPositiveButton("Reset Password") { _, _ ->
+                val uname = etUser.text?.toString()?.trim() ?: ""
+                val code = etCode.text?.toString()?.trim() ?: ""
+                val pw = etPw.text?.toString() ?: ""
+                val pw2 = etPw2.text?.toString() ?: ""
+                if (url.isEmpty() || uname.isEmpty() || code.isEmpty() || pw.isEmpty()) {
+                    Snackbar.make(binding.root, "All fields are required.", Snackbar.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                repo.redeemPasswordReset(url, uname, code, pw, pw2) { ok, msg ->
+                    if (ok) {
+                        binding.etUsername.setText(uname)
+                        binding.etPassword.setText("")
+                    }
+                    Snackbar.make(binding.root, msg, Snackbar.LENGTH_LONG).show()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun findServerOnWifi() {
         val cur = binding.etServerUrl.text?.toString()?.trim() ?: ""
         binding.btnFindServer.isEnabled = false
@@ -161,7 +258,7 @@ class MainActivity : AppCompatActivity() {
             binding.etServerUrl.setText(repo.prefs.serverUrl)
             if (ok) {
                 binding.etPassword.setText("")
-                binding.bottomNav.selectedItemId = R.id.nav_chemists
+                binding.bottomNav.selectedItemId = R.id.nav_visit
                 updateChrome()
             } else {
                 binding.tvLoginError.text = err ?: "Sign in failed."

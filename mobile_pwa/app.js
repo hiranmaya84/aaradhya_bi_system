@@ -23,7 +23,19 @@
     selectedVisitTicketId: null,
     chemistSortMode: "priority",
     showAllChemists: false,
-    showAllLedgers: false
+    showAllLedgers: false,
+    beatFilterMode: "all",
+    activeCheckinCode: null,
+    activeCheckinAt: null,
+    activeCheckinGps: null,
+    rapidFilterMode: "all",
+    rapidSearch: "",
+    rapidCart: {},
+    payCollectCode: null,
+    paySelectedBills: {},
+    payMode: "UPI QR",
+    reviewSlot: "Tomorrow Morning (10:00 AM)",
+    reviewNotes: ""
   };
 
   function calcSchemeFreeQty(qty, dealQty, freeQty, halfScheme) {
@@ -183,6 +195,47 @@
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
+  }
+
+  async function clearOutboxStore() {
+    const db = await openDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction("outbox", "readwrite");
+      tx.objectStore("outbox").clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  async function queuePendingRevocation(token) {
+    if (!token) return;
+    const list = (await kvGet("pending_revocations")) || [];
+    if (!list.includes(token)) {
+      list.push(token);
+      await kvSet("pending_revocations", list);
+    }
+  }
+
+  async function flushPendingRevocations() {
+    if (!navigator.onLine) return;
+    const list = (await kvGet("pending_revocations")) || [];
+    if (!list.length) return;
+    const remaining = [];
+    for (const tok of list) {
+      try {
+        await fetch("/api/mobile/logout", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${tok}` }
+        });
+      } catch (_e) {
+        remaining.push(tok);
+      }
+    }
+    if (remaining.length) {
+      await kvSet("pending_revocations", remaining);
+    } else {
+      await kvDelete("pending_revocations");
+    }
   }
 
   function showBanner(msg, kind = "") {
@@ -1584,8 +1637,21 @@
           : `<div class="muted" style="margin-top:6px;">No visits due today (${esc(sum.today_date)}).</div>`;
         assocBody.innerHTML = `
           <div class="between" style="margin-bottom:8px;">
-            <strong>${esc(sum.associate_name || (state.user && state.user.display_name) || "Associate")} &bull; ${esc(ms.scope_mode || "My Day")}</strong>
-            <span class="badge ok">${esc(sum.today_date)}</span>
+            <div>
+              <strong>${esc(sum.associate_name || (state.user && state.user.display_name) || "Associate")} &bull; ${esc(ms.scope_mode || "Beat Hub")}</strong>
+              <div class="muted" style="font-size:0.76rem;">${esc(sum.today_date)}</div>
+            </div>
+            <div class="ring-wrap" title="Call Coverage">
+              ${(() => {
+                const tot = Math.max(1, Number(sum.today_assigned_total || ((state.pack && state.pack.customers) || []).length || 1));
+                const done = Math.min(tot, Number(sum.visits_completed_till_today || 0));
+                const covPct = Math.round((done / tot) * 100);
+                const r = 24;
+                const circ = 2 * Math.PI * r;
+                const offset = circ - (covPct / 100) * circ;
+                return `<svg viewBox="0 0 58 58"><circle cx="29" cy="29" r="${r}" fill="none" stroke="#e2e8f0" stroke-width="5"/><circle cx="29" cy="29" r="${r}" fill="none" stroke="#0f766e" stroke-width="5" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}" stroke-linecap="round"/></svg><div class="ring-pct">${covPct}%</div>`;
+              })()}
+            </div>
           </div>
           <div class="kpi-grid">
             <div class="kpi">
@@ -1632,6 +1698,28 @@
             document.getElementById("visit-form")?.scrollIntoView({ behavior: "smooth" });
           });
         });
+      }
+    }
+
+    const fmBox = document.getElementById("fast-moving-list");
+    if (fmBox) {
+      const fms = (state.pack && state.pack.fast_moving_items) || [];
+      if (!fms.length) {
+        fmBox.innerHTML = `<div class="muted">No fast-moving SKUs synced yet (sync Inventory Intelligence once).</div>`;
+      } else {
+        fmBox.innerHTML = fms
+          .slice(0, 15)
+          .map(
+            (it) => `
+            <div style="padding:7px 0;border-bottom:1px solid var(--border);font-size:0.86rem;">
+              <div class="between">
+                <strong>${esc(it.product_name)}</strong>
+                <span class="badge ok">${esc(it.sales_days_90d)}d active</span>
+              </div>
+              <div class="muted">${esc(it.product_code)} &bull; Sold 90d: <strong>${esc(it.sales_qty_90d)} ${esc(it.unit || "")}</strong> &bull; Stock: <strong>${esc(it.closing_qty)}</strong>${it.stock_coverage_days != null ? ` &bull; Cov: ${esc(it.stock_coverage_days)}d` : ""}</div>
+            </div>`
+          )
+          .join("");
       }
     }
 
@@ -1988,6 +2076,7 @@
     if (!signedIn) {
       document.getElementById("hdr-user").textContent = "Sign in to download Field Pack";
       document.getElementById("imp-banner").classList.add("hidden");
+      closeAllSalesSubviews();
       return;
     }
 
@@ -2026,6 +2115,7 @@
     renderChemists();
     renderLedgers();
     renderRecentVisits();
+    renderBeatHub();
     renderFollowupsAndCommitments();
     renderSyncAndScorecard();
   }
@@ -2132,17 +2222,30 @@
   }
 
   async function doLogout(callServer = true) {
-    if (callServer && state.token && navigator.onLine) {
-      await fetch("/api/mobile/logout", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${state.token}` }
-      }).catch(() => { });
+    if (callServer && state.token) {
+      if (navigator.onLine) {
+        try {
+          const r = await fetch("/api/mobile/logout", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${state.token}` }
+          });
+          if (!r.ok && r.status >= 500) await queuePendingRevocation(state.token);
+        } catch (_e) {
+          await queuePendingRevocation(state.token);
+        }
+      } else {
+        await queuePendingRevocation(state.token);
+      }
     }
     state.token = null;
     state.user = null;
+    state.pack = null;
     state.etag = null;
+    state.outbox = [];
     await kvDelete("auth");
+    await kvDelete("pack");
     await kvDelete("etag");
+    await clearOutboxStore();
     renderAll();
   }
 
@@ -2217,6 +2320,20 @@
     document.getElementById("btn-refresh-pack").addEventListener("click", () => refreshBootstrap());
     document.getElementById("btn-sync-now").addEventListener("click", () => syncOutbox());
     document.getElementById("btn-logout").addEventListener("click", () => doLogout(true));
+
+    const beatSearchEl = document.getElementById("beat-search");
+    if (beatSearchEl) {
+      beatSearchEl.addEventListener("input", () => renderBeatHub());
+    }
+    document.querySelectorAll("#beat-chips button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.beatFilterMode = btn.dataset.bfilter || "all";
+        document.querySelectorAll("#beat-chips button").forEach((b) => {
+          b.className = (b === btn ? "btn-primary btn-sm" : "btn-secondary btn-sm");
+        });
+        renderBeatHub();
+      });
+    });
 
     async function runImpersonate(targetUsername) {
       if (!state.token || !targetUsername) return;
@@ -2304,10 +2421,20 @@
           showBanner(data.error || "Invalid credentials", "err");
           return;
         }
+        const prevUsername = state.user ? state.user.username : null;
+        if (prevUsername && data.user && prevUsername !== data.user.username) {
+          state.pack = null;
+          state.etag = null;
+          state.outbox = [];
+          await kvDelete("pack");
+          await kvDelete("etag");
+          await clearOutboxStore();
+        }
         state.token = data.token;
         state.user = data.user;
         await kvSet("auth", { token: data.token, user: data.user });
-        await refreshBootstrap();
+        await flushPendingRevocations();
+        await refreshBootstrap(true);
         showBanner("Signed in and Field Pack downloaded for offline use.", "");
       } catch (err) {
         showBanner("Network unreachable. Connect to LAN / Tailscale to sign in.", "err");
@@ -2407,6 +2534,542 @@
         }
       });
     }
+  }
+
+  function closeAllSalesSubviews() {
+    ["store-360-view", "rapid-order-view", "payment-collect-view", "order-review-view"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.classList.add("hidden");
+    });
+  }
+
+  function findCustomerByCode(code) {
+    return ((state.pack && state.pack.customers) || []).find((c) => c.code === code) || null;
+  }
+
+  function findLedgerByCode(code) {
+    return ((state.pack && state.pack.party_ledgers) || []).find((l) => l.account_code === code) || null;
+  }
+
+  function renderBeatHub() {
+    const listEl = document.getElementById("beat-store-list");
+    const countEl = document.getElementById("beat-hub-count");
+    if (!listEl) return;
+    const customers = (state.pack && state.pack.customers) || [];
+    const q = (document.getElementById("beat-search")?.value || "").trim().toLowerCase();
+    const filtered = customers.filter((c) => {
+      const hay = `${c.customer_name || ""} ${c.code || ""} ${c.city || ""} ${c.area_beat || ""}`.toLowerCase();
+      if (q && !hay.includes(q)) return false;
+      const overdue = Number(c.reconciled_overdue_balance ?? c.overdue_balance ?? 0);
+      if (state.beatFilterMode === "overdue") return overdue > 0;
+      if (state.beatFilterMode === "pending") {
+        return !c.today_visit_done && (Number(c.days_since_last_visit ?? 99) > 0);
+      }
+      return true;
+    });
+    if (countEl) countEl.textContent = `${filtered.length} stores`;
+    if (!filtered.length) {
+      listEl.innerHTML = `<div class="muted">No stores match your filter.</div>`;
+      return;
+    }
+    const recentOrds = (state.pack && state.pack.recent_orders) || [];
+    listEl.innerHTML = filtered.slice(0, 30).map((c) => {
+      const overdue = Number(c.reconciled_overdue_balance ?? c.overdue_balance ?? 0);
+      const cg = c.credit_guard || {};
+      const avail = cg.credit_available != null ? fmtInr(cg.credit_available) : (c.credit_limit ? fmtInr(Math.max(0, Number(c.credit_limit) - Number(c.outstanding_balance || 0))) : "N/A");
+      const todayOrd = recentOrds.find((o) => o.customer_code === c.code && o.order_date === todayIso());
+      let statusBadge = `<span class="badge warn">Pending Visit</span>`;
+      if (overdue > 0) statusBadge = `<span class="badge bad">${fmtInr(overdue)} Overdue</span>`;
+      else if (todayOrd) statusBadge = `<span class="badge ok">Order Booked: ${fmtInr(todayOrd.estimated_net || 0)}</span>`;
+      return `
+        <div class="tile" style="margin-bottom:8px;padding:10px 12px;">
+          <div class="between">
+            <div>
+              <strong style="font-size:0.95rem;">${esc(c.customer_name)}</strong>
+              <div class="muted" style="font-size:0.76rem;">${esc(c.area_beat || c.city || c.code)} &bull; Credit Avail: ${esc(avail)}</div>
+            </div>
+            <button type="button" class="btn-primary btn-sm" data-checkin-code="${esc(c.code)}">Check-In</button>
+          </div>
+          <div class="row" style="margin-top:6px;">
+            ${statusBadge}
+            <span class="muted" style="font-size:0.75rem;">Last Visit: ${c.days_since_last_visit != null ? `${esc(c.days_since_last_visit)}d ago` : "N/A"}</span>
+          </div>
+        </div>`;
+    }).join("");
+    listEl.querySelectorAll("[data-checkin-code]").forEach((btn) => {
+      btn.addEventListener("click", () => openStore360(btn.dataset.checkinCode));
+    });
+  }
+
+  async function openStore360(code) {
+    const c = findCustomerByCode(code);
+    if (!c) return;
+    state.activeCheckinCode = code;
+    state.activeCheckinAt = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    state.activeCheckinGps = await getOptionalGps();
+
+    const el = document.getElementById("store-360-view");
+    if (!el) return;
+    closeAllSalesSubviews();
+    el.classList.remove("hidden");
+
+    const cg = c.credit_guard || {};
+    const limit = Number(cg.credit_limit ?? c.credit_limit ?? 0);
+    const used = Number(cg.current_outstanding ?? c.reconciled_outstanding ?? c.outstanding_balance ?? 0);
+    const avail = Math.max(0, Number(cg.credit_available ?? (limit > 0 ? limit - used : 0)));
+    const overdue = Number(c.reconciled_overdue_balance ?? c.overdue_balance ?? 0);
+    const usedPct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+
+    const lastOrd = ((state.pack && state.pack.recent_orders) || []).find((o) => o.customer_code === code);
+    const fastSkus = ((state.pack && state.pack.fast_moving_skus) || []).slice(0, 3);
+    const fallbackSkus = fastSkus.length ? fastSkus : (((state.pack && state.pack.catalog) || []).slice(0, 3));
+
+    el.innerHTML = `
+      <div class="subview-hdr">
+        <button type="button" class="btn-secondary btn-sm" id="s360-back">&larr; Back</button>
+        <h2>${esc(c.customer_name)}</h2>
+        <span class="badge ok">Active</span>
+      </div>
+      <div class="container">
+        <div class="muted" style="font-size:0.78rem;margin-bottom:8px;">
+          Code: ${esc(c.code)} &bull; ${esc(c.area_beat || c.city || "")}${c.gstin ? ` &bull; GSTIN: ${esc(c.gstin)}` : ""}
+        </div>
+        <div class="card">
+          <div class="between">
+            <span class="lbl">CREDIT LIMIT: ${limit > 0 ? fmtInr(limit) : "Not Set"}</span>
+            <span class="muted" style="font-size:0.78rem;">${usedPct}% Used</span>
+          </div>
+          <div style="font-size:0.9rem;font-weight:700;margin-top:4px;">
+            ${fmtInr(used)} Used / <span style="color:var(--ok);">${limit > 0 ? fmtInr(avail) : "Open"} Available</span>
+          </div>
+          <div class="prog-track"><div class="prog-fill" style="width:${usedPct}%;background:${usedPct > 85 ? "var(--bad)" : "var(--primary)"};"></div></div>
+          ${overdue > 0 ? `<div style="color:var(--bad);font-size:0.82rem;font-weight:700;margin-top:4px;">&#9888; ${fmtInr(overdue)} Overdue</div>` : ""}
+        </div>
+
+        <div class="action-grid-2x2">
+          <button type="button" class="action-tile" id="s360-new-order">
+            <span class="ico">+</span>
+            <span class="ttl">New Order</span>
+            <span class="sub">Book fresh items</span>
+          </button>
+          <button type="button" class="action-tile" id="s360-collect">
+            <span class="ico">&#8377;</span>
+            <span class="ttl">Collect Dues</span>
+            <span class="sub">Invoices &amp; UPI QR</span>
+          </button>
+          <button type="button" class="action-tile" id="s360-repeat">
+            <span class="ico">&#8635;</span>
+            <span class="ttl">Repeat Last</span>
+            <span class="sub">${lastOrd ? `${fmtInr(lastOrd.estimated_net || 0)} (${esc(lastOrd.order_date)})` : "Use top SKUs"}</span>
+          </button>
+          <button type="button" class="action-tile" id="s360-returns">
+            <span class="ico">&#8617;</span>
+            <span class="ttl">Log Returns</span>
+            <span class="sub">Expiry / Damaged</span>
+          </button>
+        </div>
+
+        <div class="card">
+          <h3>Smart Pitch (Zero-Billed / Top SKUs)</h3>
+          ${fallbackSkus.length ? fallbackSkus.map((s) => `
+            <div class="between" style="padding:7px 0;border-bottom:1px solid var(--border);">
+              <div>
+                <strong style="font-size:0.88rem;">${esc(s.product_name)}</strong>
+                <div class="muted" style="font-size:0.75rem;">PTR: ${fmtInr(s.ptr ?? s.sale_rate ?? 0)} &bull; Stock: ${esc(s.stock_qty ?? s.available_qty ?? "-")}</div>
+              </div>
+              <button type="button" class="btn-secondary btn-sm" data-pitch-sku="${esc(s.product_code)}">+ Pitch</button>
+            </div>`).join("") : `<div class="muted">Sync catalog to view smart pitch SKUs.</div>`}
+        </div>
+
+        <div class="muted" style="text-align:center;font-size:0.78rem;margin-top:8px;">
+          Check-In Time: ${esc(state.activeCheckinAt)} &bull; Active${state.activeCheckinGps && state.activeCheckinGps.checkin_lat ? ` (${state.activeCheckinGps.checkin_lat}, ${state.activeCheckinGps.checkin_lng})` : ""}
+        </div>
+      </div>`;
+
+    document.getElementById("s360-back").addEventListener("click", () => closeAllSalesSubviews());
+    document.getElementById("s360-new-order").addEventListener("click", () => openRapidOrderPad(code, {}));
+    document.getElementById("s360-collect").addEventListener("click", () => openPaymentCollection(code));
+    document.getElementById("s360-repeat").addEventListener("click", () => {
+      const prefill = {};
+      if (lastOrd && Array.isArray(lastOrd.lines)) {
+        lastOrd.lines.forEach((ln) => {
+          if (ln.product_code && Number(ln.qty || 0) > 0) prefill[ln.product_code] = Number(ln.qty);
+        });
+      } else if (fallbackSkus[0]) {
+        prefill[fallbackSkus[0].product_code] = 10;
+      }
+      openRapidOrderPad(code, prefill);
+    });
+    document.getElementById("s360-returns").addEventListener("click", () => {
+      closeAllSalesSubviews();
+      state.selectedReceiptPartyCode = code;
+      switchTab("tab-chemists");
+      renderChemists();
+    });
+    el.querySelectorAll("[data-pitch-sku]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const scode = btn.dataset.pitchSku;
+        openRapidOrderPad(code, { [scode]: 10 });
+      });
+    });
+  }
+
+  function openRapidOrderPad(code, prefillQtyMap) {
+    const c = findCustomerByCode(code);
+    if (!c) return;
+    if (prefillQtyMap) {
+      state.rapidCart = { ...prefillQtyMap };
+    }
+    state.rapidFilterMode = "all";
+    state.rapidSearch = "";
+    renderRapidOrderPad(code);
+  }
+
+  function renderRapidOrderPad(code) {
+    const c = findCustomerByCode(code);
+    const el = document.getElementById("rapid-order-view");
+    if (!c || !el) return;
+    closeAllSalesSubviews();
+    el.classList.remove("hidden");
+
+    const catalog = (state.pack && state.pack.catalog) || [];
+    const q = (state.rapidSearch || "").trim().toLowerCase();
+    const filtered = catalog.filter((s) => {
+      const hay = `${s.product_name || ""} ${s.product_code || ""} ${s.company || ""} ${s.salt || ""}`.toLowerCase();
+      if (q && !hay.includes(q)) return false;
+      if (state.rapidFilterMode === "schemes") return Number(s.scheme_deal_qty || 0) > 0 && Number(s.scheme_free_qty || 0) > 0;
+      if (state.rapidFilterMode === "clearance") return Boolean(s.near_expiry_flag) || Number(s.recommended_discount_pct || 0) > 0;
+      if (state.rapidFilterMode === "top") return Number(s.velocity_rank || 999) <= 25 || Boolean(s.fast_moving);
+      return true;
+    }).slice(0, 40);
+
+    let totalItems = 0;
+    let totalUnits = 0;
+    let netTotal = 0;
+    Object.entries(state.rapidCart).forEach(([pcode, qty]) => {
+      const qn = Number(qty || 0);
+      if (qn <= 0) return;
+      const sku = catalog.find((s) => s.product_code === pcode);
+      if (!sku) return;
+      const free = calcSchemeFreeQty(qn, sku.scheme_deal_qty, sku.scheme_free_qty, sku.scheme_half_allowed);
+      const ptr = Number(sku.ptr ?? sku.sale_rate ?? 0);
+      totalItems += 1;
+      totalUnits += qn + free;
+      netTotal += qn * ptr;
+    });
+
+    el.innerHTML = `
+      <div class="subview-hdr">
+        <button type="button" class="btn-secondary btn-sm" id="ro-back">&larr; Back</button>
+        <h2>${esc(c.customer_name)}</h2>
+      </div>
+      <div class="container">
+        <input id="ro-search" value="${esc(state.rapidSearch)}" placeholder="Search Brand, Salt, Molecule..." />
+        <div class="row" id="ro-chips" style="margin:8px 0 12px;">
+          <button type="button" class="${state.rapidFilterMode === "all" ? "btn-primary" : "btn-secondary"} btn-sm" data-rfilter="all">All</button>
+          <button type="button" class="${state.rapidFilterMode === "schemes" ? "btn-primary" : "btn-secondary"} btn-sm" data-rfilter="schemes">&#9733; Schemes</button>
+          <button type="button" class="${state.rapidFilterMode === "clearance" ? "btn-primary" : "btn-secondary"} btn-sm" data-rfilter="clearance">&#10052; Clearance</button>
+          <button type="button" class="${state.rapidFilterMode === "top" ? "btn-primary" : "btn-secondary"} btn-sm" data-rfilter="top">Top Moving</button>
+        </div>
+        <div id="ro-list">
+          ${filtered.length ? filtered.map((s) => {
+            const qty = Number(state.rapidCart[s.product_code] || 0);
+            const ptr = Number(s.ptr ?? s.sale_rate ?? 0);
+            const mrp = Number(s.mrp ?? ptr * 1.25);
+            const free = calcSchemeFreeQty(qty, s.scheme_deal_qty, s.scheme_free_qty, s.scheme_half_allowed);
+            const hasScheme = Number(s.scheme_deal_qty || 0) > 0 && Number(s.scheme_free_qty || 0) > 0;
+            return `
+              <div class="card" style="padding:12px;margin-bottom:8px;">
+                <div class="between" style="align-items:flex-start;">
+                  <div style="flex:1;padding-right:8px;">
+                    <strong style="font-size:0.93rem;">${esc(s.product_name)}</strong>
+                    <div class="muted" style="font-size:0.76rem;margin-top:2px;">
+                      PTR: ${fmtInr(ptr)} &bull; MRP: ${fmtInr(mrp)}${s.expiry_date ? ` &bull; Exp: ${esc(s.expiry_date)}` : ""}
+                    </div>
+                    <div class="muted" style="font-size:0.75rem;">Stock: ${esc(s.stock_qty ?? s.available_qty ?? "-")} ${esc(s.unit || "Units")}</div>
+                    ${hasScheme ? `<span class="badge warn" style="margin-top:4px;">Scheme: ${esc(s.scheme_deal_qty)} + ${esc(s.scheme_free_qty)} Free</span>` : ""}
+                  </div>
+                  <div style="text-align:right;">
+                    ${qty > 0
+                      ? `<div class="stepper">
+                           <button type="button" data-ro-dec="${esc(s.product_code)}">-</button>
+                           <span>${qty}</span>
+                           <button type="button" data-ro-inc="${esc(s.product_code)}">+</button>
+                         </div>
+                         ${free > 0 ? `<div style="font-size:0.72rem;color:var(--ok);font-weight:700;margin-top:3px;">+${free} Free = ${qty + free}</div>` : ""}`
+                      : `<button type="button" class="btn-secondary btn-sm" data-ro-add="${esc(s.product_code)}">+ ADD</button>`}
+                  </div>
+                </div>
+              </div>`;
+          }).join("") : `<div class="card muted">No matching catalog items found.</div>`}
+        </div>
+      </div>
+      <div class="sticky-checkout">
+        <div>
+          <div style="font-size:0.86rem;font-weight:700;">${totalItems} Items (${totalUnits} Units)</div>
+          <div style="font-size:0.78rem;opacity:0.9;">Net: ${fmtInr(netTotal)}</div>
+        </div>
+        <button type="button" class="btn-ok btn-sm" id="ro-review" ${totalItems === 0 ? "disabled" : ""}>Review Order &gt;</button>
+      </div>`;
+
+    document.getElementById("ro-back").addEventListener("click", () => openStore360(code));
+    document.getElementById("ro-search").addEventListener("input", (e) => {
+      state.rapidSearch = e.target.value;
+      renderRapidOrderPad(code);
+      const inp = document.getElementById("ro-search");
+      if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+    });
+    el.querySelectorAll("#ro-chips button").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.rapidFilterMode = b.dataset.rfilter || "all";
+        renderRapidOrderPad(code);
+      });
+    });
+    el.querySelectorAll("[data-ro-add]").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.rapidCart[b.dataset.roAdd] = 10;
+        renderRapidOrderPad(code);
+      });
+    });
+    el.querySelectorAll("[data-ro-inc]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const k = b.dataset.roInc;
+        state.rapidCart[k] = Number(state.rapidCart[k] || 0) + 1;
+        renderRapidOrderPad(code);
+      });
+    });
+    el.querySelectorAll("[data-ro-dec]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const k = b.dataset.roDec;
+        const next = Number(state.rapidCart[k] || 0) - 1;
+        if (next <= 0) delete state.rapidCart[k];
+        else state.rapidCart[k] = next;
+        renderRapidOrderPad(code);
+      });
+    });
+    document.getElementById("ro-review").addEventListener("click", () => openOrderReview(code));
+  }
+
+  function openOrderReview(code) {
+    const c = findCustomerByCode(code);
+    const el = document.getElementById("order-review-view");
+    if (!c || !el) return;
+    closeAllSalesSubviews();
+    el.classList.remove("hidden");
+
+    const catalog = (state.pack && state.pack.catalog) || [];
+    const lines = [];
+    let subTotal = 0;
+    let mrpTotal = 0;
+
+    Object.entries(state.rapidCart).forEach(([pcode, qty]) => {
+      const qn = Number(qty || 0);
+      if (qn <= 0) return;
+      const sku = catalog.find((s) => s.product_code === pcode);
+      if (!sku) return;
+      const free = calcSchemeFreeQty(qn, sku.scheme_deal_qty, sku.scheme_free_qty, sku.scheme_half_allowed);
+      const ptr = Number(sku.ptr ?? sku.sale_rate ?? 0);
+      const mrp = Number(sku.mrp ?? ptr * 1.25);
+      const lineNet = qn * ptr;
+      const lineMrp = (qn + free) * mrp;
+      subTotal += lineNet;
+      mrpTotal += lineMrp;
+      lines.push({
+        product_code: pcode,
+        product_name: sku.product_name,
+        qty: qn,
+        free_qty: free,
+        rate: ptr,
+        line_net: lineNet
+      });
+    });
+
+    const gstEst = Math.round(subTotal * 0.12 * 100) / 100;
+    const netPayable = Math.round((subTotal + gstEst) * 100) / 100;
+    const retailerProfit = Math.max(0, Math.round((mrpTotal - netPayable) * 100) / 100);
+    const marginPct = mrpTotal > 0 ? ((retailerProfit / mrpTotal) * 100).toFixed(1) : "0.0";
+
+    el.innerHTML = `
+      <div class="subview-hdr">
+        <button type="button" class="btn-secondary btn-sm" id="rev-back">&larr; Back</button>
+        <h2>Review Order &bull; ${esc(c.customer_name)}</h2>
+      </div>
+      <div class="container">
+        <div class="card">
+          ${lines.map((ln) => `
+            <div class="between" style="padding:6px 0;border-bottom:1px solid var(--border);font-size:0.88rem;">
+              <span>${esc(ln.product_name)} (${ln.qty}${ln.free_qty > 0 ? `+${ln.free_qty} Free` : ""})</span>
+              <strong>${fmtInr(ln.line_net)}</strong>
+            </div>`).join("")}
+          <div class="between" style="padding:8px 0 4px;font-size:0.86rem;">
+            <span class="muted">GST &amp; Taxes (Est. 12%)</span>
+            <span>${fmtInr(gstEst)}</span>
+          </div>
+          <div class="between" style="padding-top:6px;border-top:2px solid var(--border);font-size:1rem;">
+            <strong>Net Payable</strong>
+            <strong style="color:var(--primary);">${fmtInr(netPayable)}</strong>
+          </div>
+        </div>
+
+        <div class="margin-card">
+          <div style="font-size:0.98rem;font-weight:800;">&#9733; Retailer Margin: ${marginPct}% (${fmtInr(retailerProfit)} Profit)</div>
+          <div class="muted" style="font-size:0.78rem;margin-top:4px;">Includes PTR-to-MRP spread &amp; scheme free-qty value</div>
+        </div>
+
+        <div class="card">
+          <label for="rev-slot">Delivery Slot</label>
+          <select id="rev-slot">
+            <option ${state.reviewSlot === "Tomorrow Morning (10:00 AM)" ? "selected" : ""}>Tomorrow Morning (10:00 AM)</option>
+            <option ${state.reviewSlot === "Today Evening (5:00 PM)" ? "selected" : ""}>Today Evening (5:00 PM)</option>
+            <option ${state.reviewSlot === "Next Beat Day" ? "selected" : ""}>Next Beat Day</option>
+          </select>
+          <label for="rev-notes">Notes</label>
+          <textarea id="rev-notes" placeholder="Deliver cold-chain items in ice box...">${esc(state.reviewNotes)}</textarea>
+          <button type="button" class="btn-primary btn-block" id="rev-submit">Submit Order &amp; Share PDF</button>
+        </div>
+      </div>`;
+
+    document.getElementById("rev-back").addEventListener("click", () => renderRapidOrderPad(code));
+    document.getElementById("rev-submit").addEventListener("click", async () => {
+      state.reviewSlot = document.getElementById("rev-slot").value;
+      state.reviewNotes = document.getElementById("rev-notes").value.trim();
+      await queueOperation("order_create", {
+        order_date: todayIso(),
+        customer_code: c.code,
+        customer_name: c.customer_name,
+        lines: lines.map((l) => ({ product_code: l.product_code, product_name: l.product_name, qty: l.qty })),
+        notes: `[Slot: ${state.reviewSlot}] ${state.reviewNotes}`.trim()
+      });
+      state.rapidCart = {};
+      closeAllSalesSubviews();
+      if (navigator.onLine) await syncOutbox();
+      showBanner(`Order for ${c.customer_name} (${fmtInr(netPayable)}) queued & ready!`, "");
+      if (typeof window.print === "function") {
+        setTimeout(() => { try { window.print(); } catch (_e) {} }, 250);
+      }
+    });
+  }
+
+  function openPaymentCollection(code) {
+    const c = findCustomerByCode(code);
+    const l = findLedgerByCode(code);
+    const el = document.getElementById("payment-collect-view");
+    if (!c || !el) return;
+    closeAllSalesSubviews();
+    el.classList.remove("hidden");
+
+    const openBills = (l && Array.isArray(l.open_bills) ? l.open_bills : []);
+    const totalOut = Number(c.reconciled_outstanding ?? c.outstanding_balance ?? 0);
+    const overdue = Number(c.reconciled_overdue_balance ?? c.overdue_balance ?? 0);
+    state.paySelectedBills = {};
+    let defaultAmt = 0;
+    openBills.forEach((b, idx) => {
+      if (idx === 0 || Number(b.days_overdue || 0) > 0) {
+        state.paySelectedBills[b.bill_no || String(idx)] = Number(b.balance || b.amount || 0);
+        defaultAmt += Number(b.balance || b.amount || 0);
+      }
+    });
+    if (defaultAmt === 0 && overdue > 0) defaultAmt = overdue;
+
+    const renderPay = (amtVal) => {
+      const upiBlock = state.payMode === "UPI QR"
+        ? `<div style="text-align:center;padding:12px;background:var(--tile);border-radius:10px;margin-top:8px;">
+             <svg width="112" height="112" viewBox="0 0 28 28" style="background:#fff;padding:6px;border:1px solid var(--border);border-radius:8px;">
+               <rect x="2" y="2" width="7" height="7" fill="#0f172a"/><rect x="3" y="3" width="5" height="5" fill="#fff"/><rect x="4" y="4" width="3" height="3" fill="#0f172a"/>
+               <rect x="19" y="2" width="7" height="7" fill="#0f172a"/><rect x="20" y="3" width="5" height="5" fill="#fff"/><rect x="21" y="4" width="3" height="3" fill="#0f172a"/>
+               <rect x="2" y="19" width="7" height="7" fill="#0f172a"/><rect x="3" y="20" width="5" height="5" fill="#fff"/><rect x="4" y="21" width="3" height="3" fill="#0f172a"/>
+               <rect x="12" y="11" width="4" height="4" fill="#0f766e"/><rect x="17" y="15" width="3" height="3" fill="#0f172a"/><rect x="11" y="18" width="5" height="3" fill="#0f172a"/>
+             </svg>
+             <div class="muted" style="font-size:0.78rem;margin-top:4px;">Scan to Pay ${fmtInr(amtVal)}</div>
+           </div>` : "";
+
+      el.innerHTML = `
+        <div class="subview-hdr">
+          <button type="button" class="btn-secondary btn-sm" id="pay-back">&larr; Back</button>
+          <h2>Collect Payment: ${esc(c.customer_name)}</h2>
+        </div>
+        <div class="container">
+          <div class="card">
+            <div class="lbl">Total Outstanding</div>
+            <div class="val" style="font-size:1.2rem;">${fmtInr(totalOut)}</div>
+            ${overdue > 0 ? `<div style="color:var(--bad);font-size:0.84rem;font-weight:700;">Overdue: ${fmtInr(overdue)}</div>` : ""}
+          </div>
+          ${openBills.length ? `<div class="card">
+            <h3 style="margin-bottom:6px;">Open Invoices</h3>
+            ${openBills.slice(0, 8).map((b, idx) => {
+              const key = b.bill_no || String(idx);
+              const bal = Number(b.balance || b.amount || 0);
+              const checked = state.paySelectedBills[key] != null;
+              return `<label class="between" style="padding:7px 0;border-bottom:1px solid var(--border);margin:0;cursor:pointer;">
+                <span class="row" style="gap:8px;">
+                  <input type="checkbox" style="width:auto;" data-bill-chk="${esc(key)}" data-bill-amt="${bal}" ${checked ? "checked" : ""} />
+                  <span><strong>${esc(b.bill_no || "INV")}</strong> (${esc(b.bill_date || "-")})</span>
+                </span>
+                <span><strong>${fmtInr(bal)}</strong> ${Number(b.days_overdue || 0) > 0 ? `<span class="badge bad">OVERDUE</span>` : ""}</span>
+              </label>`;
+            }).join("")}
+          </div>` : ""}
+          <div class="card">
+            <label for="pay-amt">Amount Collected (INR)</label>
+            <input id="pay-amt" type="number" min="1" step="100" value="${Math.round(amtVal || 0)}" />
+            <label>Payment Mode</label>
+            <div class="mode-pills">
+              ${["UPI QR", "Cheque", "Cash"].map((m) => `<button type="button" class="mode-pill ${state.payMode === m ? "active" : ""}" data-pmode="${m}">${m}</button>`).join("")}
+            </div>
+            ${upiBlock}
+            <label for="pay-ref">UTR / Cheque / Reference No.</label>
+            <input id="pay-ref" placeholder="Optional reference number..." />
+            <button type="button" class="btn-primary btn-block" id="pay-submit">Generate &amp; WhatsApp Receipt</button>
+          </div>
+        </div>`;
+
+      document.getElementById("pay-back").addEventListener("click", () => openStore360(code));
+      el.querySelectorAll("[data-bill-chk]").forEach((chk) => {
+        chk.addEventListener("change", () => {
+          const k = chk.dataset.billChk;
+          const a = Number(chk.dataset.billAmt || 0);
+          if (chk.checked) state.paySelectedBills[k] = a;
+          else delete state.paySelectedBills[k];
+          const sum = Object.values(state.paySelectedBills).reduce((s, v) => s + Number(v || 0), 0);
+          renderPay(sum);
+        });
+      });
+      el.querySelectorAll("[data-pmode]").forEach((b) => {
+        b.addEventListener("click", () => {
+          state.payMode = b.dataset.pmode;
+          const curAmt = Number(document.getElementById("pay-amt").value || 0);
+          renderPay(curAmt);
+        });
+      });
+      document.getElementById("pay-submit").addEventListener("click", async () => {
+        const amt = Number(document.getElementById("pay-amt").value || 0);
+        if (amt <= 0) {
+          showBanner("Enter a valid collected amount.", "err");
+          return;
+        }
+        const ref = document.getElementById("pay-ref").value.trim();
+        const invList = Object.keys(state.paySelectedBills).join(", ");
+        await queueOperation("receipt_capture", {
+          customer_code: c.code,
+          customer_name: c.customer_name,
+          collected_date: todayIso(),
+          payment_mode: state.payMode === "UPI QR" ? "UPI" : state.payMode,
+          amount: amt,
+          reference_no: ref,
+          attachment_b64: "",
+          notes: invList ? `Invoices: ${invList}` : ""
+        });
+        closeAllSalesSubviews();
+        if (navigator.onLine) await syncOutbox();
+        showBanner(`Receipt ${fmtInr(amt)} (${state.payMode}) queued for ${c.customer_name}.`, "");
+        const phone = String(c.whatsapp_number || "").replace(/\D/g, "");
+        if (phone) {
+          const msg = encodeURIComponent(`Aaradhya Pharmaceuticals Receipt\nParty: ${c.customer_name}\nAmount: ${fmtInr(amt)}\nMode: ${state.payMode}${ref ? `\nRef: ${ref}` : ""}${invList ? `\nInvoices: ${invList}` : ""}`);
+          window.open(`https://wa.me/${phone}?text=${msg}`, "_blank");
+        }
+      });
+    };
+    renderPay(defaultAmt);
   }
 
   init();

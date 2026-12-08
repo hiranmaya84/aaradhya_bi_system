@@ -66,6 +66,33 @@ def _extract_bearer(request: Request) -> str | None:
     return None
 
 
+_RATE_LOCK = threading.Lock()
+_RATE_BUCKETS: dict[str, list[float]] = {}
+
+
+def _client_ip(request: Request) -> str:
+    fwd = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+    if fwd:
+        return fwd
+    return request.client.host if request.client else "unknown"
+
+
+def _check_rate_limit(bucket_key: str, *, max_hits: int = 12, window_seconds: int = 300) -> bool:
+    """Return True if request is allowed, False if rate-limited."""
+    import time
+
+    now = time.monotonic()
+    cutoff = now - window_seconds
+    with _RATE_LOCK:
+        hits = [t for t in _RATE_BUCKETS.get(bucket_key, []) if t > cutoff]
+        if len(hits) >= max_hits:
+            _RATE_BUCKETS[bucket_key] = hits
+            return False
+        hits.append(now)
+        _RATE_BUCKETS[bucket_key] = hits
+        return True
+
+
 async def mobile_redirect(request: Request):
     return RedirectResponse(url="/mobile/", status_code=307)
 
@@ -143,6 +170,10 @@ async def api_mobile_login(request: Request):
     if not username or not password:
         return JSONResponse({"error": "Username and password are required."}, status_code=400)
 
+    ip = _client_ip(request)
+    if not _check_rate_limit(f"login:{ip}:{username.lower()}", max_hits=12, window_seconds=300):
+        return JSONResponse({"error": "Too many sign-in attempts. Please wait a few minutes and try again."}, status_code=429)
+
     con = _open_db()
     try:
         session_info = issue_mobile_session_token(
@@ -154,6 +185,8 @@ async def api_mobile_login(request: Request):
         if not session_info:
             return JSONResponse({"error": "Invalid credentials or inactive account."}, status_code=401)
         return JSONResponse(session_info, status_code=200)
+    except PermissionError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
     finally:
         con.close()
 
@@ -205,17 +238,23 @@ async def api_mobile_otp_request(request: Request):
     uname = str(body.get("username", "")).strip()
     if not uname:
         return JSONResponse({"error": "Username is required."}, status_code=400)
+    ip = _client_ip(request)
+    if not _check_rate_limit(f"otp_req:{ip}:{uname.lower()}", max_hits=6, window_seconds=300):
+        return JSONResponse({"error": "Too many OTP requests. Please wait a few minutes."}, status_code=429)
     con = _open_db()
     try:
         res = request_login_otp(con, username=uname)
+        if res.get("dispatched_via") != "Webhook Gateway":
+            return JSONResponse(
+                {"error": "OTP delivery gateway is not configured. Sign in with your password or contact Administrator."},
+                status_code=503,
+            )
         safe_res = {
             "username": res["username"],
             "masked_phone": res.get("masked_phone", ""),
-            "dispatched_via": res.get("dispatched_via", "Local Fallback"),
+            "dispatched_via": res.get("dispatched_via", "Webhook Gateway"),
             "expires_at": res["expires_at"],
         }
-        if res.get("dispatched_via") != "Webhook Gateway":
-            safe_res["otp"] = res["otp"]
         return JSONResponse(safe_res, status_code=200)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -224,9 +263,8 @@ async def api_mobile_otp_request(request: Request):
 
 
 async def api_mobile_otp_verify(request: Request):
-    import secrets
-    from datetime import datetime, timedelta
-    from core.auth import verify_login_otp
+    from core.auth import ROLE_PERMISSIONS, verify_login_otp
+    from core.mobile_sync import _create_mobile_token_row
 
     try:
         body = await request.json()
@@ -234,22 +272,26 @@ async def api_mobile_otp_verify(request: Request):
         return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
     uname = str(body.get("username", "")).strip()
     otp = str(body.get("otp", "")).strip()
-    device_label = str(body.get("device_label", "Mobile OTP")).strip()
+    device_label = str(body.get("device_label", "Mobile OTP")).strip() or "Mobile OTP"
+    if not uname or not otp:
+        return JSONResponse({"error": "Username and OTP are required."}, status_code=400)
+    ip = _client_ip(request)
+    if not _check_rate_limit(f"otp_ver:{ip}:{uname.lower()}", max_hits=10, window_seconds=300):
+        return JSONResponse({"error": "Too many OTP verification attempts. Please wait a few minutes."}, status_code=429)
     con = _open_db()
     try:
         user = verify_login_otp(con, username=uname, otp=otp)
         if not user:
             return JSONResponse({"error": "Invalid or expired OTP."}, status_code=401)
-        token = secrets.token_urlsafe(32)
-        now = datetime.now()
-        exp = (now + timedelta(days=14)).isoformat(timespec="seconds")
-        con.execute(
-            """INSERT INTO mobile_sessions(token, user_id, username, device_label, created_at, expires_at, is_revoked)
-               VALUES (?, ?, ?, ?, ?, ?, 0)""",
-            (token, int(user["user_id"]), user["username"], device_label, now.isoformat(timespec="seconds"), exp),
+        if "Mobile Field App" not in ROLE_PERMISSIONS.get(str(user.get("role", "")), ()):
+            return JSONResponse({"error": "Your account role does not have Mobile Field App access."}, status_code=403)
+        session_info = _create_mobile_token_row(
+            con,
+            user=user,
+            device_label=device_label,
+            audit_action="mobile_otp_login",
         )
-        con.commit()
-        return JSONResponse({"token": token, "expires_at": exp, "user": user}, status_code=200)
+        return JSONResponse(session_info, status_code=200)
     finally:
         con.close()
 
@@ -261,6 +303,10 @@ async def api_mobile_forgot_redeem(request: Request):
         body = await request.json()
     except Exception:
         return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+    uname = str(body.get("username", "")).strip()
+    ip = _client_ip(request)
+    if not _check_rate_limit(f"fp_redeem:{ip}:{uname.lower()}", max_hits=8, window_seconds=300):
+        return JSONResponse({"error": "Too many reset attempts. Please wait a few minutes."}, status_code=429)
     con = _open_db()
     try:
         redeem_password_reset_code(
@@ -273,65 +319,6 @@ async def api_mobile_forgot_redeem(request: Request):
         return JSONResponse({"ok": True, "message": "Password updated. Sign in with your new password."}, status_code=200)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
-    finally:
-        con.close()
-
-
-async def api_mobile_otp_request(request: Request):
-    from core.auth import request_login_otp
-
-    try:
-        body = await request.json()
-    except Exception:
-        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
-    uname = str(body.get("username", "")).strip()
-    if not uname:
-        return JSONResponse({"error": "Username is required."}, status_code=400)
-    con = _open_db()
-    try:
-        res = request_login_otp(con, username=uname)
-        safe_res = {
-            "username": res["username"],
-            "masked_phone": res.get("masked_phone", ""),
-            "dispatched_via": res.get("dispatched_via", "Local Fallback"),
-            "expires_at": res["expires_at"],
-        }
-        if res.get("dispatched_via") != "Webhook Gateway":
-            safe_res["otp"] = res["otp"]
-        return JSONResponse(safe_res, status_code=200)
-    except Exception as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
-    finally:
-        con.close()
-
-
-async def api_mobile_otp_verify(request: Request):
-    import secrets
-    from datetime import datetime, timedelta
-    from core.auth import verify_login_otp
-
-    try:
-        body = await request.json()
-    except Exception:
-        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
-    uname = str(body.get("username", "")).strip()
-    otp = str(body.get("otp", "")).strip()
-    device_label = str(body.get("device_label", "Mobile OTP")).strip()
-    con = _open_db()
-    try:
-        user = verify_login_otp(con, username=uname, otp=otp)
-        if not user:
-            return JSONResponse({"error": "Invalid or expired OTP."}, status_code=401)
-        token = secrets.token_urlsafe(32)
-        now = datetime.now()
-        exp = (now + timedelta(days=14)).isoformat(timespec="seconds")
-        con.execute(
-            """INSERT INTO mobile_sessions(token, user_id, username, device_label, created_at, expires_at, is_revoked)
-               VALUES (?, ?, ?, ?, ?, ?, 0)""",
-            (token, int(user["user_id"]), user["username"], device_label, now.isoformat(timespec="seconds"), exp),
-        )
-        con.commit()
-        return JSONResponse({"token": token, "expires_at": exp, "user": user}, status_code=200)
     finally:
         con.close()
 

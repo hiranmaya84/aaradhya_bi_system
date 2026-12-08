@@ -323,6 +323,17 @@ data class AssociateSummary(
     val milestones: MilestoneSummary = MilestoneSummary()
 )
 
+data class FastMovingItem(
+    val productCode: String,
+    val productName: String,
+    val unit: String = "",
+    val salesDays90d: Int = 0,
+    val salesQty90d: Double = 0.0,
+    val closingQty: Double = 0.0,
+    val stockCoverageDays: Double? = null,
+    val stockAlertSeverity: String = "Normal"
+)
+
 data class BootstrapPack(
     val syncedAt: String,
     val snapshotKey: String,
@@ -341,6 +352,7 @@ data class BootstrapPack(
     val messageTemplates: List<MessageTemplateItem> = emptyList(),
     val catalog: List<CatalogSkuItem> = emptyList(),
     val recentActivity: List<SimpleRowItem> = emptyList(),
+    val fastMovingItems: List<FastMovingItem> = emptyList(),
     val associateSummary: AssociateSummary? = null,
     val partyStatusOptions: List<String> = listOf(
         "Pending",

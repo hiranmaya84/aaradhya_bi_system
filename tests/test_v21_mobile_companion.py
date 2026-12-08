@@ -1438,3 +1438,57 @@ def test_pwa_contract_and_version_consistency():
         "return_claim",
     ):
         assert etype in app_js
+
+
+def test_mobile_auth_hardening_otp_lockout_and_role_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from starlette.applications import Starlette
+
+    from asgi_app import build_mobile_routes
+    from core.auth import create_super_admin, create_user, request_login_otp, verify_login_otp
+
+    con, db_path, data_dir, archive_dir, backup_dir, admin_id, _snap_key = _seed_env(tmp_path)
+    create_user(
+        con,
+        username="viewer1",
+        display_name="Read Only Viewer",
+        role="Read-only",
+        password="ViewerStrongPassword123!",
+        password_confirmation="ViewerStrongPassword123!",
+        acting_user_id=admin_id,
+    )
+    create_super_admin(con, username="superadmin", display_name="Super Admin")
+
+    # OTP challenge locks out after 5 wrong attempts
+    otp_res = request_login_otp(con, username="superadmin")
+    real_otp = otp_res["otp"]
+    wrong_otp = "000000" if real_otp != "000000" else "111111"
+    for _ in range(5):
+        assert verify_login_otp(con, username="superadmin", otp=wrong_otp) is None
+    assert verify_login_otp(con, username="superadmin", otp=real_otp) is None
+    con.close()
+
+    monkeypatch.setenv("AARADHYA_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("AARADHYA_ARCHIVE_DIR", str(archive_dir))
+    monkeypatch.setenv("AARADHYA_BACKUP_DIR", str(backup_dir))
+    monkeypatch.setenv("AARADHYA_DB_PATH", str(db_path))
+
+    api_app = Starlette(routes=build_mobile_routes())
+
+    # Read-only role cannot log into mobile app
+    st_ro, _, _ = _asgi_request(
+        api_app,
+        "POST",
+        "/api/mobile/login",
+        json_body={"username": "viewer1", "password": "ViewerStrongPassword123!"},
+    )
+    assert st_ro == 403
+
+    # OTP request without configured webhook gateway must never return plaintext OTP
+    st_otp, _, otp_body = _asgi_request(
+        api_app,
+        "POST",
+        "/api/mobile/otp/request",
+        json_body={"username": "superadmin"},
+    )
+    assert st_otp == 503
+    assert "otp" not in json.loads(otp_body)

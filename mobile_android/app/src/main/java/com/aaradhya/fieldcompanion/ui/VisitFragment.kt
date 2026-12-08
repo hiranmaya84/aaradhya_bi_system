@@ -192,6 +192,16 @@ class VisitFragment : Fragment() {
             b.tvAssocTodayList.text = "Sync pack to view today's assigned visits and target progress."
         }
 
+        val fmList = repo.cachedPack?.fastMovingItems ?: emptyList()
+        b.tvFastMovingList.text = if (fmList.isEmpty()) {
+            "No fast-moving SKUs synced yet (sync Inventory Intelligence once)."
+        } else {
+            fmList.take(12).joinToString("\n") { fm ->
+                val cov = fm.stockCoverageDays?.let { " • Cov ${it}d" } ?: ""
+                "• ${fm.productName} (${fm.salesDays90d}d active) — Sold ${fm.salesQty90d.toInt()} ${fm.unit} • Stock ${fm.closingQty.toInt()}$cov"
+            }
+        }
+
         val ticketList = repo.cachedPack?.visitTickets ?: emptyList()
         b.tvNoVisitTickets.visibility = if (ticketList.isEmpty()) View.VISIBLE else View.GONE
         ticketAdapter.submitList(ticketList)

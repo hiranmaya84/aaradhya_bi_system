@@ -190,6 +190,15 @@
                     android:text="Sign In &amp; Sync Offline Pack"
                     app:cornerRadius="12dp" />
 
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btn_forgot_password"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center_horizontal"
+                    android:layout_marginTop="6dp"
+                    android:text="Forgot Password?" />
+
                 <ProgressBar
                     android:id="@+id/login_progress"
                     android:layout_width="wrap_content"

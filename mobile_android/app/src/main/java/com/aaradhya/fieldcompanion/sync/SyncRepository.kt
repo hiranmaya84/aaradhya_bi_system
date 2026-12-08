@@ -111,9 +111,15 @@ class SyncRepository(context: Context) {
                 main.post { onComplete(false, helpfulErr) }
                 return@execute
             }
+            val previousUser = prefs.lastUsername
+            if (!previousUser.isNullOrBlank() && previousUser != session.second.username.trim().lowercase()) {
+                db.clearCacheTables(clearOutbox = true)
+            }
             prefs.token = session.first
             prefs.user = session.second
+            prefs.lastUsername = session.second.username
             prefs.bootstrapEtag = null
+            flushPendingRevocations(effectiveUrl)
             val bootRes = api.fetchBootstrap(effectiveUrl, session.first, null)
             if (bootRes.statusCode == 200) {
                 db.saveBootstrapJson(bootRes.body, Instant.now().toString())
@@ -121,6 +127,7 @@ class SyncRepository(context: Context) {
                 cachedPack = db.loadBootstrapPack()
                 lastSyncMessage = "Signed in & Field Pack synced ($effectiveUrl)."
             } else {
+                cachedPack = null
                 lastSyncMessage = "Signed in; pack refresh deferred."
             }
             notifyListeners()
@@ -128,15 +135,65 @@ class SyncRepository(context: Context) {
         }
     }
 
+    private fun flushPendingRevocations(url: String) {
+        for (tok in prefs.getPendingRevocations()) {
+            try {
+                api.logout(url, tok)
+                prefs.clearPendingRevocation(tok)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun requestPasswordReset(
+        serverUrl: String,
+        username: String,
+        note: String,
+        onComplete: (Boolean, String) -> Unit
+    ) {
+        val cleanUrl = serverUrl.trim().trimEnd('/')
+        executor.execute {
+            val effectiveUrl = api.resolveReachableServerUrl(cleanUrl) ?: cleanUrl
+            val (ok, msg) = api.requestPasswordReset(effectiveUrl, username.trim(), note.trim())
+            main.post { onComplete(ok, msg) }
+        }
+    }
+
+    fun redeemPasswordReset(
+        serverUrl: String,
+        username: String,
+        resetCode: String,
+        newPassword: String,
+        confirmPassword: String,
+        onComplete: (Boolean, String) -> Unit
+    ) {
+        val cleanUrl = serverUrl.trim().trimEnd('/')
+        executor.execute {
+            val effectiveUrl = api.resolveReachableServerUrl(cleanUrl) ?: cleanUrl
+            val (ok, msg) = api.redeemPasswordReset(
+                effectiveUrl,
+                username.trim(),
+                resetCode.trim(),
+                newPassword,
+                confirmPassword
+            )
+            main.post { onComplete(ok, msg) }
+        }
+    }
+
     fun signOut(onComplete: () -> Unit) {
         val token = prefs.token
         val url = prefs.serverUrl
         prefs.clearSession()
+        db.clearCacheTables(clearOutbox = true)
         cachedPack = null
         lastSyncMessage = "Signed out."
         executor.execute {
             if (!token.isNullOrBlank()) {
-                api.logout(url, token)
+                val res = api.logout(url, token)
+                if (res.error != null || res.statusCode >= 500) {
+                    prefs.addPendingRevocation(token)
+                }
             }
             main.post {
                 notifyListeners()
