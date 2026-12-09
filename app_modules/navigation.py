@@ -24,6 +24,23 @@ from core.auth import (
 )
 
 
+_SECTION_ICONS: dict[str, str] = {
+    "Management Dashboard": ":material/dashboard:  ",
+    "Sales Intelligence": ":material/trending_up:  ",
+    "Customer Intelligence": ":material/group:  ",
+    "Product Intelligence": ":material/inventory_2:  ",
+    "Inventory Intelligence": ":material/warehouse:  ",
+    "Expiry & Batch Control": ":material/event_busy:  ",
+    "Sales Team & Territory": ":material/route:  ",
+    "Action Centre": ":material/checklist:  ",
+    "Messaging & Campaigns": ":material/campaign:  ",
+    "Mobile Field App": ":material/smartphone:  ",
+    "Reports & Alerts": ":material/assessment:  ",
+    "Data & Audit Centre": ":material/fact_check:  ",
+    "Settings & Administration": ":material/settings:  ",
+    "Help & Report Guide": ":material/help_outline:  ",
+}
+
 _SECTION_LABELS: dict[str, str] = {
     "Management Dashboard": "Management Dashboard  [Overview]",
     "Sales Intelligence": "Sales Intelligence",
@@ -247,7 +264,13 @@ def resolve_user_and_navigation(con, *, db_path: object | None = None) -> tuple[
                         st.session_state.pop("main_nav_section", None)
                         st.rerun()
 
-        st.header("Navigation")
+        st.markdown(
+            "<div style='padding:4px 0 8px 0; border-bottom:1px solid rgba(255,255,255,0.12); margin-bottom:10px;'>"
+            "<div style='font-size:1.1rem; font-weight:700; color:#F8FAFC; letter-spacing:0.2px;'>Aaradhya BI</div>"
+            "<div style='font-size:0.74rem; color:#93C5FD;'>Pharma Command Centre</div>"
+            "</div>",
+            unsafe_allow_html=True,
+        )
         _WORKSPACES = {
             "Command Centre": "Management Dashboard",
             "Sales & Customers": "Customer Intelligence",

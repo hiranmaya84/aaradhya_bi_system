@@ -415,14 +415,27 @@ def render_receivables_ageing_tab(con) -> None:
     )
 
 
-def render_customer_rewards_tab(con, cust: pd.DataFrame, *, current_user: dict) -> None:
+def render_customer_rewards_tab(
+    con,
+    cust: pd.DataFrame,
+    *,
+    current_user: dict,
+    snapshot_key: str | None = None,
+) -> None:
     """Render ₹1L–₹20L Customer Purchase Rewards tracker & gift delivery management."""
     from core.auth import has_permission
-    from core.field_ops_engine import load_reward_deliveries, record_reward_delivery
+    from core.field_ops_engine import (
+        load_customer_invoice_gifts,
+        load_reward_deliveries,
+        record_reward_delivery,
+    )
     from core.target_engine import compute_customer_reward_status
 
     st.subheader(":material/redeem: Customer Purchase Rewards (₹1 Lac – ₹20 Lacs)")
-    st.caption("Each ₹1 Lac of cumulative purchase unlocks a new gift tier (Tier 1 to Tier 20).")
+    st.caption(
+        "Each ₹1 Lac of cumulative purchase unlocks a new gift tier (Tier 1 to Tier 20), "
+        "alongside tracked promotional gifts issued on invoices."
+    )
 
     if cust is None or cust.empty:
         st.info("No customer sales records loaded.")
@@ -436,6 +449,14 @@ def render_customer_rewards_tab(con, cust: pd.DataFrame, *, current_user: dict) 
             if cu:
                 deliv_map.setdefault(cu, []).append(int(r["tier_lacs"]))
 
+    inv_gifts_df = load_customer_invoice_gifts(con, snapshot_key=snapshot_key)
+    inv_gift_map: dict[str, tuple[int, str]] = {}
+    if not inv_gifts_df.empty:
+        for _, r in inv_gifts_df.iterrows():
+            cu = str(r["customer_code"] or "").strip().upper()
+            if cu:
+                inv_gift_map[cu] = (int(r["gift_count"] or 0), str(r["gift_names"] or ""))
+
     rows = []
     for _, r in cust.sort_values("total_sales", ascending=False).iterrows():
         code = str(r["code"]).strip()
@@ -444,12 +465,15 @@ def render_customer_rewards_tab(con, cust: pd.DataFrame, *, current_user: dict) 
         dt = sorted(set(deliv_map.get(code.upper(), [])))
         unlocked = int(rw["unlocked_gifts_count"])
         pending_cnt = max(0, unlocked - len(dt))
+        g_cnt, g_names = inv_gift_map.get(code.upper(), (0, ""))
         rows.append(
             {
                 "Code": code,
                 "Customer": str(r.get("customer_name") or ""),
                 "City": str(r.get("city") or ""),
                 "Total Sales (₹)": round(tsales, 2),
+                "Invoice Gift Count": g_cnt,
+                "Invoice Gift Names": g_names,
                 "Unlocked Gifts": unlocked,
                 "Delivered": len(dt),
                 "Pending Delivery": pending_cnt,
@@ -460,19 +484,40 @@ def render_customer_rewards_tab(con, cust: pd.DataFrame, *, current_user: dict) 
             }
         )
     rw_df = pd.DataFrame(rows)
-    with st.grid(3, gap="small"):
+    with st.grid(4, gap="small"):
         st.metric("Chemists ≥ ₹1L (Unlocked)", f"{int((rw_df['Unlocked Gifts'] > 0).sum()):,}", border=True, height="stretch")
         st.metric("Total Gifts Unlocked", f"{int(rw_df['Unlocked Gifts'].sum()):,}", border=True, height="stretch")
         st.metric("Pending Gift Deliveries", f"{int(rw_df['Pending Delivery'].sum()):,}", border=True, height="stretch")
+        st.metric(
+            "Invoice Gifts Issued",
+            f"{int(rw_df['Invoice Gift Count'].sum()):,}",
+            delta=f"{int((rw_df['Invoice Gift Count'] > 0).sum()):,} chemists",
+            delta_color="off",
+            border=True,
+            height="stretch",
+        )
+
+    only_inv_gifts = st.checkbox(
+        "Show only customers who received invoice gifts",
+        value=False,
+        key="rw_only_inv_gifts",
+    )
+    view_df = rw_df.drop(columns=["_delivered_tiers"])
+    if only_inv_gifts:
+        view_df = view_df[view_df["Invoice Gift Count"] > 0].sort_values(
+            ["Invoice Gift Count", "Total Sales (₹)"], ascending=[False, False]
+        )
 
     st.dataframe(
-        rw_df.drop(columns=["_delivered_tiers"]),
+        view_df,
         column_config={
             "Total Sales (₹)": st.column_config.NumberColumn(format="₹%.0f"),
+            "Invoice Gift Count": st.column_config.NumberColumn("Gift Count", format="%d", width="small"),
+            "Invoice Gift Names": st.column_config.TextColumn("Gift Names", width="large"),
             "To Next Gift (₹)": st.column_config.NumberColumn(format="₹%.0f"),
         },
         width="stretch",
-        height=340,
+        height=360,
         hide_index=True,
     )
 
@@ -506,4 +551,105 @@ def render_customer_rewards_tab(con, cust: pd.DataFrame, *, current_user: dict) 
                 )
                 st.success(f"Recorded delivery #{did}: Tier {int(sel_t)} (₹{int(sel_t)}L) Gift for {cname_map.get(sel_c, sel_c)}.")
                 st.rerun()
+
+
+def render_customer_profit_tab(
+    con,
+    archive_dir,
+    selected_snapshot,
+    cust: pd.DataFrame,
+    *,
+    current_user: dict,
+) -> None:
+    """Admin-only view: per-customer profit from purchase rate (LPRATE/prate) vs sold rate."""
+    if str(current_user.get("role") or "") not in ("Administrator", "Super Admin"):
+        st.warning("Administrator privileges are required to view per-customer profit margins.")
+        return
+
+    from core.formatting import format_inr
+    from core.sales_calculations import compute_customer_profit_from_snapshot
+
+    st.subheader(":material/trending_up: Per-Customer Profit & Margin (Admin)")
+    st.caption(
+        "Calculated per matched invoice line: Sold Amount (`AMMMOUNT`) minus Purchase Cost (`(QTY + FREE) × LPRATE`, "
+        "with catalog `prate` fallback)."
+    )
+
+    prof_df = compute_customer_profit_from_snapshot(con, archive_dir, selected_snapshot, cust)
+    if prof_df.empty:
+        st.info("No invoice line cost/sales data available for this snapshot.")
+        return
+
+    tot_sold = float(prof_df["sold_amount"].sum())
+    tot_cost = float(prof_df["purchase_cost"].sum())
+    tot_prof = float(prof_df["profit_amount"].sum())
+    overall_margin = (tot_prof / tot_sold * 100.0) if tot_sold > 0 else 0.0
+    neg_cnt = int((prof_df["profit_amount"] < 0).sum())
+
+    with st.grid(4, gap="small"):
+        st.metric("Total Sold Amount", format_inr(tot_sold), border=True, height="stretch")
+        st.metric("Purchase Cost (incl. Free)", format_inr(tot_cost), border=True, height="stretch")
+        st.metric(
+            "Net Profit Amount",
+            format_inr(tot_prof),
+            delta=f"{overall_margin:.2f}% margin",
+            delta_color="normal" if tot_prof >= 0 else "inverse",
+            border=True,
+            height="stretch",
+        )
+        st.metric(
+            "Negative-Margin Customers",
+            f"{neg_cnt:,}",
+            delta=f"of {len(prof_df):,} customers",
+            delta_color="off",
+            border=True,
+            height="stretch",
+        )
+
+    c_flt, c_srch, c_dl = st.columns([1.4, 1.8, 1.0], vertical_alignment="bottom")
+    mode = c_flt.selectbox(
+        "Filter",
+        ["All Customers", "Profitable Only", "Negative Margin Only"],
+        key="cust_prof_filter",
+    )
+    q = c_srch.text_input("Search customer or city", key="cust_prof_search").strip().lower()
+    view = prof_df.copy()
+    if mode == "Profitable Only":
+        view = view[view["profit_amount"] > 0]
+    elif mode == "Negative Margin Only":
+        view = view[view["profit_amount"] < 0].sort_values("profit_amount", ascending=True)
+    if q:
+        view = view[
+            view["customer_name"].astype(str).str.lower().str.contains(q, na=False)
+            | view["customer_code"].astype(str).str.lower().str.contains(q, na=False)
+            | view["city"].astype(str).str.lower().str.contains(q, na=False)
+        ]
+
+    c_dl.download_button(
+        "Download CSV",
+        data=view.to_csv(index=False).encode("utf-8"),
+        file_name=f"customer_profit_{getattr(selected_snapshot, 'cutoff_date', 'snapshot')}.csv",
+        mime="text/csv",
+        width="stretch",
+        key="cust_prof_csv_dl",
+    )
+
+    st.dataframe(
+        view,
+        column_config={
+            "customer_code": st.column_config.TextColumn("Code", width="small"),
+            "customer_name": st.column_config.TextColumn("Customer", width="medium"),
+            "city": st.column_config.TextColumn("City", width="small"),
+            "sold_lines": st.column_config.NumberColumn("Lines", format="%d"),
+            "billed_qty": st.column_config.NumberColumn("Billed Qty", format="%.0f"),
+            "free_qty": st.column_config.NumberColumn("Free Qty", format="%.0f"),
+            "sold_amount": st.column_config.NumberColumn("Sold Amount (₹)", format="₹%.2f"),
+            "purchase_cost": st.column_config.NumberColumn("Purchase Cost (₹)", format="₹%.2f"),
+            "profit_amount": st.column_config.NumberColumn("Profit (₹)", format="₹%.2f"),
+            "margin_pct": st.column_config.NumberColumn("Margin %", format="%.2f%%"),
+        },
+        width="stretch",
+        height=420,
+        hide_index=True,
+    )
 

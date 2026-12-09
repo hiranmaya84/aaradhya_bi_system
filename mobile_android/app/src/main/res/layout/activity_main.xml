@@ -220,6 +220,13 @@
     </androidx.core.widget.NestedScrollView>
 
     <!-- Main App Container cleanly stretched between AppBar and BottomNav -->
+    <WebView
+        android:id="@+id/pwa_web_view"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:visibility="gone" />
+
     <FrameLayout
         android:id="@+id/fragment_container"
         android:layout_width="match_parent"

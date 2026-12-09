@@ -496,3 +496,92 @@ def test_super_admin_otp_only_login_and_full_permissions(seed_db_template, tmp_p
         assert verify_login_otp(con, username="superadmin", otp=otp_info["otp"]) is None
     finally:
         con.close()
+
+
+def test_customer_invoice_gift_count_and_names(tmp_path: Path):
+    from core.database import init_db
+    from core.field_ops_engine import load_customer_invoice_gifts, match_invoice_gift_name
+
+    assert match_invoice_gift_name("*(36)Non Stick Cookware 3PcSet") == "(36)Non Stick Cookware 3PcSet"
+    assert match_invoice_gift_name("GIFT- LOCK   KEY( FREE )") == "GIFT- LOCK KEY"
+    assert match_invoice_gift_name("OMEE CAP") is None
+
+    data_dir = tmp_path / "data"
+    con = init_db(data_dir / "test.sqlite", data_dir, tmp_path / "snapshots", tmp_path / "backups")
+    try:
+        con.execute(
+            """INSERT INTO snapshots (snapshot_key, source_file, sha256, uploaded_at, cutoff_date, status, methodology)
+               VALUES ('s1', 'seed.zip', 'abc', '2026-12-09', '2026-12-09', 'ready', 'v3')"""
+        )
+        rows = [
+            ("s1", "inv1", "C001", "2026-12-01", "78", "*(36)Non Stick Cookware 3PcSet", 0.0),
+            ("s1", "inv2", "C001", "2026-12-02", "1000603", "GIFT LIV", 0.0),
+            ("s1", "inv3", "C001", "2026-12-03", "1000603", "GIFT LIV", 0.0),
+            ("s1", "inv4", "C001", "2026-12-04", "1001768", "TATA TEA", 0.0),
+            ("s1", "inv5", "C002", "2026-12-04", "1002642", "BEDSHEET", 0.0),
+            ("s1", "inv6", "C002", "2026-12-05", "1090913", "GIFT- LOCK   KEY( FREE )", 0.0),
+            ("s1", "inv7", "C002", "2026-12-05", "1005053", "GIFT-AARA", 1.0),
+            ("s1", "inv8", "C002", "2026-12-05", "1004954", "GIFT-CALC", 3.0),
+            ("s1", "inv9", "C002", "2026-12-05", "1003986", "GIFT-TORRENT", 0.0),
+            ("s1", "inv10", "C002", "2026-12-05", "1002475", "GIFTA-TROLLEYBAG", 0.0),
+            ("s1", "inv11", "C003", "2026-12-05", "1000180", "OMEE CAP", 500.0),
+        ]
+        con.executemany(
+            """INSERT INTO invoice_lines
+               (snapshot_key, invoice_key, customer_code, invoice_date, product_code, product_name, line_amount)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            rows,
+        )
+        con.commit()
+
+        df = load_customer_invoice_gifts(con, snapshot_key="s1")
+        assert set(df["customer_code"].tolist()) == {"C001", "C002"}
+        r1 = df[df["customer_code"] == "C001"].iloc[0]
+        assert int(r1["gift_count"]) == 4
+        assert "GIFT LIV (x2)" in r1["gift_names"]
+        assert "(36)Non Stick Cookware 3PcSet" in r1["gift_names"]
+        assert "TATA TEA" in r1["gift_names"]
+
+        r2 = df[df["customer_code"] == "C002"].iloc[0]
+        assert int(r2["gift_count"]) == 6
+        for g in ("BEDSHEET", "GIFT- LOCK KEY", "GIFT-AARA", "GIFT-CALC", "GIFT-TORRENT", "GIFTA-TROLLEYBAG"):
+            assert g in r2["gift_names"]
+    finally:
+        con.close()
+
+
+def test_compute_customer_profit_from_snapshot(tmp_path: Path):
+    import pandas as pd
+    from types import SimpleNamespace
+    from core.database import init_db
+    from core.sales_calculations import compute_customer_profit_from_snapshot
+
+    data_dir = tmp_path / "data"
+    con = init_db(data_dir / "test.sqlite", data_dir, tmp_path / "snapshots", tmp_path / "backups")
+    try:
+        con.execute(
+            """INSERT INTO snapshots (snapshot_key, source_file, sha256, uploaded_at, cutoff_date, status, methodology)
+               VALUES ('s1', 'missing.zip', 'abc', '2026-12-09', '2026-12-09', 'ready', 'v3')"""
+        )
+        con.execute(
+            """INSERT INTO product_commercial_catalog
+               (snapshot_key, product_code, product_name, rate_ptr, prate, mrp)
+               VALUES ('s1', 'P1', 'DOLO 650', 25.0, 20.0, 30.0)"""
+        )
+        con.execute(
+            """INSERT INTO invoice_lines
+               (snapshot_key, invoice_key, customer_code, invoice_date, product_code, product_name, line_amount)
+               VALUES ('s1', 'C001|2026-12-01|INV1', 'C001', '2026-12-01', 'P1', 'DOLO 650', 250.0)"""
+        )
+        con.commit()
+        cust_df = pd.DataFrame([{"code": "C001", "customer_name": "Test Medical", "city": "Padampur"}])
+        snap = SimpleNamespace(snapshot_key="s1", source_file="missing.zip", cutoff_date="2026-12-09")
+        prof = compute_customer_profit_from_snapshot(con, tmp_path / "snapshots", snap, cust_df)
+        assert len(prof) == 1
+        row = prof.iloc[0]
+        assert float(row["sold_amount"]) == 250.0
+        assert float(row["purchase_cost"]) == 200.0
+        assert float(row["profit_amount"]) == 50.0
+        assert float(row["margin_pct"]) == 20.0
+    finally:
+        con.close()

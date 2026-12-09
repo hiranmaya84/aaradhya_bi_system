@@ -366,6 +366,96 @@ def record_reward_delivery(
     return int(row[0]) if row else 0
 
 
+GIFT_INVOICE_ITEM_RULES: tuple[tuple[str, str], ...] = (
+    ("NON STICK COOKWARE 3PCSET", "(36)Non Stick Cookware 3PcSet"),
+    ("BEDSHEET", "BEDSHEET"),
+    ("GIFT LIV", "GIFT LIV"),
+    ("GIFT- LOCK KEY", "GIFT- LOCK KEY"),
+    ("GIFT-AARA", "GIFT-AARA"),
+    ("GIFT-CALC", "GIFT-CALC"),
+    ("GIFT-TORRENT", "GIFT-TORRENT"),
+    ("GIFTA-TROLLEYBAG", "GIFTA-TROLLEYBAG"),
+    ("TATA TEA", "TATA TEA"),
+)
+
+
+def match_invoice_gift_name(product_name: str) -> str | None:
+    """Return canonical gift name if invoice product_name matches a tracked promotional gift item."""
+    norm = " ".join(str(product_name or "").upper().split())
+    if not norm:
+        return None
+    for needle, canonical in GIFT_INVOICE_ITEM_RULES:
+        if needle in norm:
+            return canonical
+    return None
+
+
+def load_customer_invoice_gifts(
+    con: sqlite3.Connection,
+    snapshot_key: str | None = None,
+) -> pd.DataFrame:
+    """Aggregate tracked promotional gift item counts and names per customer from invoice_lines."""
+    cols = ["customer_code", "gift_count", "gift_names"]
+    try:
+        skey = (snapshot_key or "").strip()
+        if not skey:
+            snap_row = con.execute(
+                "SELECT snapshot_key FROM snapshots ORDER BY cutoff_date DESC, id DESC LIMIT 1"
+            ).fetchone()
+            skey = str(snap_row[0]) if snap_row else ""
+        if skey:
+            raw = pd.read_sql_query(
+                """SELECT customer_code, product_name
+                   FROM invoice_lines
+                   WHERE snapshot_key = ?
+                     AND product_name IS NOT NULL""",
+                con,
+                params=(skey,),
+            )
+        else:
+            raw = pd.read_sql_query(
+                """SELECT customer_code, product_name
+                   FROM invoice_lines
+                   WHERE product_name IS NOT NULL""",
+                con,
+            )
+    except Exception:
+        return pd.DataFrame(columns=cols)
+
+    if raw.empty:
+        return pd.DataFrame(columns=cols)
+
+    per_cust: dict[str, dict[str, int]] = {}
+    for _, r in raw.iterrows():
+        gift = match_invoice_gift_name(str(r["product_name"] or ""))
+        if not gift:
+            continue
+        cc = str(r["customer_code"] or "").strip().upper()
+        if not cc:
+            continue
+        bucket = per_cust.setdefault(cc, {})
+        bucket[gift] = bucket.get(gift, 0) + 1
+
+    if not per_cust:
+        return pd.DataFrame(columns=cols)
+
+    out_rows = []
+    for cc, counts in per_cust.items():
+        total_cnt = sum(counts.values())
+        parts = [
+            f"{g} (x{cnt})" if cnt > 1 else g
+            for g, cnt in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        ]
+        out_rows.append(
+            {
+                "customer_code": cc,
+                "gift_count": int(total_cnt),
+                "gift_names": ", ".join(parts),
+            }
+        )
+    return pd.DataFrame(out_rows, columns=cols)
+
+
 def load_reward_deliveries(con: sqlite3.Connection) -> pd.DataFrame:
     """Load all recorded customer reward gift deliveries."""
     try:

@@ -1,8 +1,17 @@
 package com.aaradhya.fieldcompanion.ui
 
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
 import android.view.View
+import android.webkit.GeolocationPermissions
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.LinearLayout
 import androidx.appcompat.app.AppCompatActivity
@@ -24,6 +33,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var netMonitor: NetworkMonitor
     @Volatile
     private var online: Boolean = false
+    private var pwaLoadedUrl: String? = null
 
     private val repoListener: () -> Unit = { updateChrome() }
 
@@ -49,6 +59,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.etServerUrl.setText(repo.prefs.serverUrl)
+        setupPwaWebView()
         binding.btnFindServer.setOnClickListener { findServerOnWifi() }
         binding.btnLogin.setOnClickListener { attemptLogin() }
         binding.btnForgotPassword.setOnClickListener { showForgotPasswordDialog() }
@@ -267,17 +278,62 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun setupPwaWebView() {
+        val wv = binding.pwaWebView
+        wv.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            setGeolocationEnabled(true)
+            cacheMode = WebSettings.LOAD_DEFAULT
+        }
+        wv.webChromeClient = object : WebChromeClient() {
+            override fun onGeolocationPermissionsShowPrompt(
+                origin: String?,
+                callback: GeolocationPermissions.Callback?
+            ) {
+                callback?.invoke(origin, true, false)
+            }
+        }
+        wv.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): Boolean {
+                val uri = request?.url ?: return false
+                val scheme = (uri.scheme ?: "").lowercase()
+                val host = (uri.host ?: "").lowercase()
+                if (scheme == "tel" || scheme == "mailto" || host.contains("wa.me") || host.contains("whatsapp.com")) {
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    } catch (_: Exception) {}
+                    return true
+                }
+                return false
+            }
+        }
+    }
+
     private fun updateChrome() {
         val signedIn = repo.isSignedIn()
         binding.loginContainer.visibility = if (signedIn) View.GONE else View.VISIBLE
-        binding.fragmentContainer.visibility = if (signedIn) View.VISIBLE else View.GONE
-        binding.bottomNav.visibility = if (signedIn) View.VISIBLE else View.GONE
-        binding.statusBarStrip.visibility = if (signedIn) View.VISIBLE else View.GONE
+        binding.pwaWebView.visibility = if (signedIn) View.VISIBLE else View.GONE
+        binding.fragmentContainer.visibility = View.GONE
+        binding.bottomNav.visibility = View.GONE
+        binding.statusBarStrip.visibility = View.GONE
 
         if (!signedIn) {
+            pwaLoadedUrl = null
             binding.toolbar.subtitle = "Offline-first Pharm BI Companion"
             binding.impersonationBanner.visibility = View.GONE
             return
+        }
+
+        val targetUrl = repo.prefs.serverUrl.trimEnd('/') + "/mobile/"
+        if (pwaLoadedUrl != targetUrl) {
+            pwaLoadedUrl = targetUrl
+            binding.pwaWebView.loadUrl(targetUrl)
         }
 
         val u = repo.getCurrentUser()

@@ -9,6 +9,7 @@ from app_modules.audit_view import render_audit_history_tab, render_sidebar_snap
 from app_modules.common import get_db_connection
 from app_modules.customer_view import (
     render_customer_intelligence_tab,
+    render_customer_profit_tab,
     render_customer_rewards_tab,
     render_growth_ranking_tab,
     render_product_preferences_tab,
@@ -50,6 +51,68 @@ from core.marg_parser import METHOD_VERSION
 
 st.set_page_config(page_title="Aaradhya Retail Chemist Intelligence", page_icon="📊", layout="wide")
 
+st.markdown(
+    """
+<style>
+/* Dark-Navy Sidebar Nav Pills */
+[data-testid="stSidebar"] [role="radiogroup"] label {
+    padding: 8px 12px !important;
+    border-radius: 8px !important;
+    margin-bottom: 3px !important;
+    transition: background-color 0.15s ease;
+}
+[data-testid="stSidebar"] [role="radiogroup"] label:hover {
+    background-color: rgba(37, 99, 235, 0.22) !important;
+}
+[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) {
+    background-color: #2563EB !important;
+    color: #FFFFFF !important;
+    font-weight: 600 !important;
+}
+[data-testid="stSidebar"] [role="radiogroup"] label > div:first-child {
+    display: none !important;
+}
+/* Crisp White Cards on Light Canvas */
+[data-testid="stMetric"] {
+    background-color: #FFFFFF;
+    border-radius: 12px !important;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+}
+[data-testid="stVerticalBlockBorderWrapper"] {
+    background-color: #FFFFFF;
+    border-radius: 12px !important;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+.aaradhya-header-user {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: #EFF6FF;
+    border: 1px solid #BFDBFE;
+    color: #1E3A8A;
+    font-size: 0.82rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+.aaradhya-footer {
+    margin-top: 8px;
+    padding: 10px 14px;
+    border-radius: 10px;
+    background: #EEF2FF;
+    border: 1px solid #E0E7FF;
+    color: #475569;
+    font-size: 0.82rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+</style>
+""",
+    unsafe_allow_html=True,
+)
+
 CFG = load_config()
 PATHS = get_app_paths()
 APP_DIR = PATHS["app_dir"]
@@ -87,9 +150,61 @@ if snaps.empty and SEED_ZIP.exists():
             "Initial Marg snapshot has not been imported yet. Sign in with snapshot import permissions to seed Snapshot 01."
         )
 
+def _render_top_header_bar(
+    con,
+    selected_section: str,
+    current_user: dict,
+    snaps_df=None,
+):
+    """Render unified top header bar matching the modern web dashboard layout."""
+    try:
+        alert_cnt = int(
+            con.execute("SELECT COUNT(*) FROM bi_alerts WHERE status IN ('Open','In Progress')").fetchone()[0]
+        )
+    except Exception:
+        alert_cnt = 0
+
+    with st.container(border=True):
+        c_title, c_search, c_bell, c_user = st.columns([2.2, 1.5, 0.65, 1.25], vertical_alignment="center")
+        with c_title:
+            st.markdown(f"### {selected_section}")
+            st.caption(f"Aaradhya Pharmaceuticals · Continuous BI v{APP_VERSION}")
+        with c_search:
+            st.text_input(
+                "Quick filter",
+                placeholder="Search SKUs, chemists, alerts...",
+                key="global_search_query",
+                label_visibility="collapsed",
+            )
+        with c_bell:
+            if st.button(
+                f"🔔 {alert_cnt}",
+                key="top_bar_alerts_btn",
+                help="Open Priority Action Centre",
+                width="stretch",
+            ):
+                if has_permission(current_user.get("role"), "view_action_centre") or current_user.get("role") == "Administrator":
+                    st.session_state["main_nav_section"] = "Action Centre"
+                    st.rerun()
+        with c_user:
+            st.markdown(
+                f"<div class='aaradhya-header-user'>👤 {current_user.get('display_name', 'User')} · {current_user.get('role', '')}</div>",
+                unsafe_allow_html=True,
+            )
+
+        if snaps_df is not None and not snaps_df.empty:
+            choice_idx = st.selectbox(
+                "Active Marg snapshot",
+                snaps_df.index.tolist(),
+                format_func=lambda i: f"Cutoff {snaps_df.loc[i, 'cutoff_date']} · {snaps_df.loc[i, 'source_file']}",
+                label_visibility="collapsed",
+            )
+            return choice_idx
+    return None
+
+
 if selected_section in ("Settings & Administration", "Help & Report Guide"):
-    st.markdown(f"## Aaradhya BI · `{selected_section}`")
-    st.caption(f"Aaradhya Pharmaceuticals · App v{APP_VERSION} · Scoring {METHOD_VERSION}")
+    _render_top_header_bar(CON, selected_section, current_user)
     if selected_section == "Settings & Administration":
         render_settings_admin_section(
             CON,
@@ -107,20 +222,11 @@ if selected_section in ("Settings & Administration", "Help & Report Guide"):
     st.stop()
 
 if snaps.empty:
-    st.markdown(f"## Aaradhya BI · `{selected_section}`")
+    _render_top_header_bar(CON, selected_section, current_user)
     st.info("Upload your first Marg ERP9 export ZIP from the sidebar to create Snapshot 01.")
     st.stop()
 
-hdr_left, hdr_right = st.columns([2.4, 1.1], vertical_alignment="bottom")
-with hdr_left:
-    st.markdown(f"## Aaradhya BI · `{selected_section}`")
-    st.caption(f"Aaradhya Pharmaceuticals · App v{APP_VERSION} · Scoring {METHOD_VERSION}")
-with hdr_right:
-    choice_idx = st.selectbox(
-        "Active Marg snapshot",
-        snaps.index.tolist(),
-        format_func=lambda i: f"Cutoff {snaps.loc[i, 'cutoff_date']} · {snaps.loc[i, 'source_file']}",
-    )
+choice_idx = _render_top_header_bar(CON, selected_section, current_user, snaps_df=snaps)
 selected = snaps.loc[choice_idx]
 key = selected.snapshot_key
 cust = load_customers(CON, key)
@@ -138,16 +244,18 @@ elif selected_section == "Sales Intelligence":
     render_sales_intelligence_tab(CON, ARCHIVE_DIR, selected, key, cust, monthly, CFG)
 
 elif selected_section == "Customer Intelligence":
-    sub = st.tabs(
-        [
-            "Customer intelligence & lifecycle",
-            "Reorder cadence & churn risk",
-            "Growth ranking",
-            "Accounting & receivables reconciliation",
-            "Credit & receivables ageing (ledger)",
-            "Customer Rewards (₹1L–₹20L)",
-        ]
-    )
+    is_admin = str(current_user.get("role") or "") in ("Administrator", "Super Admin")
+    cust_tab_labels = [
+        "Customer intelligence & lifecycle",
+        "Reorder cadence & churn risk",
+        "Growth ranking",
+        "Accounting & receivables reconciliation",
+        "Credit & receivables ageing (ledger)",
+        "Customer Rewards (₹1L–₹20L)",
+    ]
+    if is_admin:
+        cust_tab_labels.append("Customer Profit & Margin (Admin)")
+    sub = st.tabs(cust_tab_labels)
     with sub[0]:
         render_customer_intelligence_tab(
             cust, con=CON, key=key, cutoff_date=selected.cutoff_date, cfg=CFG
@@ -165,7 +273,12 @@ elif selected_section == "Customer Intelligence":
     with sub[4]:
         render_receivables_ageing_tab(CON)
     with sub[5]:
-        render_customer_rewards_tab(CON, cust, current_user=current_user)
+        render_customer_rewards_tab(CON, cust, current_user=current_user, snapshot_key=key)
+    if is_admin:
+        with sub[6]:
+            render_customer_profit_tab(
+                CON, ARCHIVE_DIR, selected, cust, current_user=current_user
+            )
 
 elif selected_section == "Product Intelligence":
     sub = st.tabs(
@@ -244,7 +357,13 @@ elif selected_section == "Data & Audit Centre":
         current_user=current_user,
     )
 
-st.divider()
+st.markdown(
+    f"<div class='aaradhya-footer'>"
+    f"<span>© 2026 Aaradhya Pharmaceuticals. All rights reserved.</span>"
+    f"<span>Continuous BI v{APP_VERSION} · Scoring {METHOD_VERSION}</span>"
+    f"</div>",
+    unsafe_allow_html=True,
+)
 with st.expander("Accounting & Scoring Disclosures", expanded=False):
     st.caption(
         "Behaviour and opportunity scores are provisional transaction-derived indicators. "

@@ -1361,3 +1361,142 @@ def load_sales_metrics(con, snapshot_key: str) -> pd.DataFrame:
         con,
         params=(snapshot_key,),
     )
+
+
+def compute_customer_profit_from_snapshot(
+    con,
+    archive_dir,
+    selected_snapshot,
+    cust_df: pd.DataFrame,
+) -> pd.DataFrame:
+    """Compute per-customer profit using purchase rate (LPRATE/prate) vs sold rate (AMMMOUNT)."""
+    import csv
+    import io
+    import zipfile
+    from pathlib import Path
+
+    cols = [
+        "customer_code",
+        "customer_name",
+        "city",
+        "sold_lines",
+        "billed_qty",
+        "free_qty",
+        "costed_lines",
+        "sold_amount",
+        "purchase_cost",
+        "profit_amount",
+        "margin_pct",
+    ]
+    skey = str(getattr(selected_snapshot, "snapshot_key", "") or "").strip()
+    if not skey:
+        return pd.DataFrame(columns=cols)
+
+    valid_keys = {
+        str(r[0])
+        for r in con.execute(
+            "SELECT invoice_key FROM invoice_sales WHERE snapshot_key=?", (skey,)
+        ).fetchall()
+    }
+    prate_map = {
+        str(r[0]).strip().upper(): float(r[1] or 0.0)
+        for r in con.execute(
+            "SELECT product_code, prate FROM product_commercial_catalog WHERE snapshot_key=?",
+            (skey,),
+        ).fetchall()
+    }
+    cust_map: dict[str, tuple[str, str]] = {}
+    if cust_df is not None and not cust_df.empty:
+        for _, cr in cust_df.iterrows():
+            cc = str(cr.get("code") or "").strip().upper()
+            if cc:
+                cust_map[cc] = (
+                    str(cr.get("customer_name") or cc),
+                    str(cr.get("city") or ""),
+                )
+
+    def _f(v) -> float:
+        try:
+            return float(str(v or "").strip() or 0.0)
+        except Exception:
+            return 0.0
+
+    src_file = str(getattr(selected_snapshot, "source_file", "") or "").strip()
+    arch_path = Path(archive_dir)
+    zips = sorted(arch_path.glob(f"*{src_file}")) if src_file and arch_path.exists() else []
+    line_rows: list[tuple[str, float, float, float, float, int]] = []
+
+    if zips and valid_keys:
+        with zipfile.ZipFile(zips[-1]) as zf:
+            dis_candidates = [
+                n for n in zf.namelist() if n.lower().endswith("/dis.csv") or n.lower() == "dis.csv"
+            ]
+            if dis_candidates:
+                raw = zf.read(dis_candidates[0]).decode("utf-8", "replace")
+                for row in csv.DictReader(io.StringIO(raw)):
+                    codep = str(row.get("CODEP") or "").strip().upper()
+                    vcn = str(row.get("VCN") or "").strip().upper()
+                    dt_raw = str(row.get("DATE") or "").strip()
+                    parts = dt_raw.split("-")
+                    dt_iso = (
+                        f"{parts[2]}-{parts[1]}-{parts[0]}"
+                        if len(parts) == 3 and len(parts[2]) == 4
+                        else dt_raw
+                    )
+                    if f"{codep}|{dt_iso}|{vcn}" not in valid_keys:
+                        continue
+                    pcode = str(row.get("CODE") or "").strip().upper()
+                    qty = _f(row.get("QTY"))
+                    free = _f(row.get("FREE"))
+                    sold_amt = _f(row.get("AMMMOUNT"))
+                    lprate = _f(row.get("LPRATE"))
+                    pur_rate = lprate if lprate > 0 else prate_map.get(pcode, 0.0)
+                    cost = (qty + free) * pur_rate if pur_rate > 0 else 0.0
+                    line_rows.append((codep, qty, free, sold_amt, cost, 1 if pur_rate > 0 else 0))
+
+    if not line_rows:
+        # Fallback using SQLite invoice_lines + product_commercial_catalog (rate_ptr & prate)
+        sql_rows = con.execute(
+            """SELECT il.customer_code, il.product_code, COALESCE(il.line_amount, 0),
+                      COALESCE(p.rate_ptr, 0), COALESCE(p.prate, 0)
+               FROM invoice_lines il
+               LEFT JOIN product_commercial_catalog p
+                 ON p.snapshot_key = il.snapshot_key AND p.product_code = il.product_code
+               WHERE il.snapshot_key = ?""",
+            (skey,),
+        ).fetchall()
+        for cc_raw, _pc, lamt, rptr, prate in sql_rows:
+            cc = str(cc_raw or "").strip().upper()
+            amt = float(lamt or 0.0)
+            est_qty = (amt / float(rptr)) if float(rptr or 0.0) > 0 else 0.0
+            has_cost = 1 if (float(prate or 0.0) > 0 and est_qty > 0) else 0
+            cost = est_qty * float(prate) if has_cost else 0.0
+            line_rows.append((cc, est_qty, 0.0, amt, cost, has_cost))
+
+    if not line_rows:
+        return pd.DataFrame(columns=cols)
+
+    df = pd.DataFrame(
+        line_rows,
+        columns=["customer_code", "qty", "free", "sold_amt", "cost", "has_cost"],
+    )
+    agg = df.groupby("customer_code", as_index=False).agg(
+        sold_lines=("qty", "count"),
+        billed_qty=("qty", "sum"),
+        free_qty=("free", "sum"),
+        costed_lines=("has_cost", "sum"),
+        sold_amount=("sold_amt", "sum"),
+        purchase_cost=("cost", "sum"),
+    )
+    agg["sold_amount"] = agg["sold_amount"].round(2)
+    agg["purchase_cost"] = agg["purchase_cost"].round(2)
+    agg["profit_amount"] = (agg["sold_amount"] - agg["purchase_cost"]).round(2)
+    agg["margin_pct"] = np.where(
+        agg["sold_amount"] > 0,
+        (agg["profit_amount"] / agg["sold_amount"] * 100.0).round(2),
+        0.0,
+    )
+    agg["customer_name"] = agg["customer_code"].map(lambda c: cust_map.get(c, (c, ""))[0])
+    agg["city"] = agg["customer_code"].map(lambda c: cust_map.get(c, ("", ""))[1])
+    agg = agg[cols].sort_values("profit_amount", ascending=False).reset_index(drop=True)
+    return agg

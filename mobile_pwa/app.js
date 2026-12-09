@@ -2929,7 +2929,12 @@
         </div>
       </div>`;
 
-    document.getElementById("rev-back").addEventListener("click", () => renderRapidOrderPad(code));
+    document.getElementById("rev-back").addEventListener("click", () => {
+      closeAllSalesSubviews();
+      const rv = document.getElementById("rapid-order-view");
+      if (rv) rv.classList.remove("hidden");
+      renderRapidOrderPad(code);
+    });
     document.getElementById("rev-submit").addEventListener("click", async () => {
       state.reviewSlot = document.getElementById("rev-slot").value;
       state.reviewNotes = document.getElementById("rev-notes").value.trim();

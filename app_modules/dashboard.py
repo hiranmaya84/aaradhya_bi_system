@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pandas as pd
+import plotly.graph_objects as go
 import streamlit as st
 
 from app_modules.operations_reports_view import render_daily_operations_tab
@@ -187,17 +188,123 @@ def render_management_dashboard(
                 title="Inventory cache not built yet",
             )
 
-        st.divider()
+        # 2-Column Main Content Chart Split (Revenue Overview + Segment Donut)
+        chart_left, chart_right = st.columns([1.45, 1.0], gap="medium")
+        with chart_left:
+            with st.container(border=True):
+                st.markdown("**:material/show_chart: Revenue Overview**")
+                if monthly is not None and not monthly.empty and "sales" in monthly.columns:
+                    m_plot = monthly.copy()
+                    x_col = "month" if "month" in m_plot.columns else m_plot.columns[0]
+                    m_plot = m_plot.tail(12)
+                    fig_rev = go.Figure()
+                    fig_rev.add_trace(
+                        go.Scatter(
+                            x=m_plot[x_col].astype(str),
+                            y=pd.to_numeric(m_plot["sales"], errors="coerce").fillna(0.0),
+                            mode="lines+markers",
+                            line=dict(color="#2563EB", width=3, shape="spline"),
+                            marker=dict(size=6, color="#FFFFFF", line=dict(color="#2563EB", width=2)),
+                            fill="tozeroy",
+                            fillcolor="rgba(37, 99, 235, 0.14)",
+                            hovertemplate="%{x}<br>₹%{y:,.0f}<extra></extra>",
+                        )
+                    )
+                    fig_rev.update_layout(
+                        height=280,
+                        margin=dict(l=10, r=10, t=10, b=10),
+                        paper_bgcolor="rgba(0,0,0,0)",
+                        plot_bgcolor="rgba(0,0,0,0)",
+                        xaxis=dict(showgrid=False, zeroline=False),
+                        yaxis=dict(showgrid=True, gridcolor="#E2E8F0", zeroline=False),
+                        showlegend=False,
+                    )
+                    st.plotly_chart(fig_rev, width="stretch", config={"displayModeBar": False})
+                else:
+                    st.info("Monthly revenue series unavailable for this snapshot.")
+
+        with chart_right:
+            with st.container(border=True):
+                st.markdown("**:material/donut_large: Sales by Segment**")
+                seg_col = next(
+                    (c for c in ("segment", "lifecycle_stage", "tier", "area") if c in cust.columns),
+                    None,
+                )
+                val_col = next(
+                    (c for c in ("total_sales", "sales_total", "net_sales", "sales") if c in cust.columns),
+                    None,
+                )
+                if seg_col and val_col:
+                    seg_df = (
+                        cust.assign(**{
+                            seg_col: cust[seg_col].fillna("Other").astype(str),
+                            val_col: pd.to_numeric(cust[val_col], errors="coerce").fillna(0.0),
+                        })
+                        .groupby(seg_col, as_index=False)[val_col]
+                        .sum()
+                        .sort_values(val_col, ascending=False)
+                    )
+                    if len(seg_df) > 4:
+                        top4 = seg_df.head(4)
+                        other_val = float(seg_df.iloc[4:][val_col].sum())
+                        seg_df = pd.concat(
+                            [top4, pd.DataFrame([{seg_col: "Others", val_col: other_val}])],
+                            ignore_index=True,
+                        )
+                    palette = ["#2563EB", "#7C3AED", "#16A34A", "#F59E0B", "#0EA5E9"]
+                    fig_donut = go.Figure(
+                        data=[
+                            go.Pie(
+                                labels=seg_df[seg_col],
+                                values=seg_df[val_col],
+                                hole=0.62,
+                                marker=dict(colors=palette[: len(seg_df)]),
+                                textinfo="none",
+                                hovertemplate="%{label}: ₹%{value:,.0f} (%{percent})<extra></extra>",
+                            )
+                        ]
+                    )
+                    fig_donut.update_layout(
+                        height=280,
+                        margin=dict(l=5, r=5, t=10, b=10),
+                        paper_bgcolor="rgba(0,0,0,0)",
+                        legend=dict(orientation="v", yanchor="middle", y=0.5, xanchor="left", x=1.02),
+                        annotations=[
+                            dict(
+                                text=f"<b>{n:,}</b><br>Chemists",
+                                x=0.5,
+                                y=0.5,
+                                font=dict(size=13, color="#0F172A"),
+                                showarrow=False,
+                            )
+                        ],
+                    )
+                    st.plotly_chart(fig_donut, width="stretch", config={"displayModeBar": False})
+                else:
+                    st.info("Customer segment breakdown unavailable.")
+
+        search_q = str(st.session_state.get("global_search_query", "") or "").strip().lower()
         with st.container(border=True):
-            st.markdown("**:material/bolt: Fast-Moving Items (High Velocity SKUs)**")
+            fm_hdr, fm_btn = st.columns([3.5, 1.0], vertical_alignment="center")
+            with fm_hdr:
+                st.markdown("**:material/bolt: Fast-Moving Items (High Velocity SKUs)**")
+            with fm_btn:
+                if st.button("View All →", key="dash_fm_view_all", width="stretch"):
+                    st.session_state["main_nav_section"] = "Product Intelligence"
+                    st.rerun()
             if inv_products.empty or "movement_class" not in inv_products.columns:
                 st.info("Sync Inventory Intelligence once to view Fast-Moving SKUs.")
             else:
                 fm_df = inv_products[inv_products["movement_class"] == "Fast moving"].copy()
                 if fm_df.empty:
                     fm_df = inv_products[inv_products["movement_class"].isin(["Fast moving", "Moving"])].copy()
+                if search_q and not fm_df.empty:
+                    fm_df = fm_df[
+                        fm_df["product_name"].astype(str).str.lower().str.contains(search_q, na=False)
+                        | fm_df["product_code"].astype(str).str.lower().str.contains(search_q, na=False)
+                    ]
                 if fm_df.empty:
-                    st.info("No fast-moving SKUs classified in this snapshot.")
+                    st.info("No fast-moving SKUs match the current filter in this snapshot.")
                 else:
                     fm_df = fm_df.sort_values(
                         ["sales_days_90d", "sales_qty_90d", "closing_qty"],
