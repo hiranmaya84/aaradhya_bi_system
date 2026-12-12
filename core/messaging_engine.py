@@ -51,7 +51,7 @@ DEFAULT_MESSAGE_TEMPLATES: list[dict[str, str]] = [
         "target_segment": "ALL",
         "message_body": (
             "Namaste {customer_name},\n"
-            "This is a gentle reminder from Aaradhya Pharma regarding your account balance "
+            "This is a gentle reminder from AAradhya Pharmaceuticals regarding your account balance "
             "of {closing_balance} (overdue: {overdue_amount}). Last recorded order: {last_order_date}.\n"
             "Kindly arrange payment via UPI/NEFT or share payment update with {rep_name}. Thank you!"
         ),
@@ -62,7 +62,7 @@ DEFAULT_MESSAGE_TEMPLATES: list[dict[str, str]] = [
         "target_segment": "Champions / Core",
         "message_body": (
             "Namaste {customer_name},\n"
-            "Thank you for being a valued core partner of Aaradhya Pharma. "
+            "Thank you for being a valued core partner of AAradhya Pharmaceuticals. "
             "A quick statement note: closing balance is {closing_balance} (due: {overdue_amount}). "
             "Your rep {rep_name} is scheduled on {next_visit_date} and can collect or reconcile any bill queries."
         ),
@@ -73,7 +73,7 @@ DEFAULT_MESSAGE_TEMPLATES: list[dict[str, str]] = [
         "target_segment": "At-Risk / Slowing",
         "message_body": (
             "Namaste {customer_name},\n"
-            "Urgent ledger follow-up from Aaradhya Pharma: {overdue_amount} is overdue out of "
+            "Urgent ledger follow-up from AAradhya Pharmaceuticals: {overdue_amount} is overdue out of "
             "{closing_balance}. Please clear the due bills at the earliest to keep uninterrupted dispatch & credit limits active. "
             "Contact {rep_name} for assistance."
         ),
@@ -84,7 +84,7 @@ DEFAULT_MESSAGE_TEMPLATES: list[dict[str, str]] = [
         "target_segment": "ALL",
         "message_body": (
             "Namaste {customer_name}!\n"
-            "Special Trade Offer from Aaradhya Pharma: {scheme_details}.\n"
+            "Special Trade Offer from AAradhya Pharmaceuticals: {scheme_details}.\n"
             "Featured items: {offer_skus}.\n"
             "Reply here or inform {rep_name} (next visit: {next_visit_date}) to lock your scheme stock!"
         ),
@@ -95,7 +95,7 @@ DEFAULT_MESSAGE_TEMPLATES: list[dict[str, str]] = [
         "target_segment": "Champions / Core",
         "message_body": (
             "Namaste {customer_name},\n"
-            "Exclusive Core Chemist Slab Benefit from Aaradhya Pharma!\n"
+            "Exclusive Core Chemist Slab Benefit from AAradhya Pharmaceuticals!\n"
             "Scheme: {scheme_details}\n"
             "Recommended fast-movers for you: {top_skus}\n"
             "Offer packs: {offer_skus}. Book before your {next_visit_date} beat!"
@@ -107,7 +107,7 @@ DEFAULT_MESSAGE_TEMPLATES: list[dict[str, str]] = [
         "target_segment": "ALL",
         "message_body": (
             "Namaste {customer_name},\n"
-            "Special Clearance Discount from Aaradhya Pharma on high-turn batches: {scheme_details}.\n"
+            "Special Clearance Discount from AAradhya Pharmaceuticals on high-turn batches: {scheme_details}.\n"
             "Eligible items: {offer_skus}.\n"
             "Ideal for fast counter movement. Confirm quantity with {rep_name} today!"
         ),
@@ -118,7 +118,7 @@ DEFAULT_MESSAGE_TEMPLATES: list[dict[str, str]] = [
         "target_segment": "Dormant / Inactive",
         "message_body": (
             "Namaste {customer_name},\n"
-            "We missed servicing your counter at Aaradhya Pharma (last bill: {last_order_date}). "
+            "We missed servicing your counter at AAradhya Pharmaceuticals (last bill: {last_order_date}). "
             "Restart this week with special welcome benefit: {scheme_details} on {top_skus}.\n"
             "{rep_name} will visit on {next_visit_date} — let us know your requirement!"
         ),
@@ -130,7 +130,7 @@ DEFAULT_MESSAGE_TEMPLATES: list[dict[str, str]] = [
         "message_body": (
             "Namaste {customer_name},\n"
             "Our representative {rep_name} is scheduled to visit your store on {next_visit_date} "
-            "(Aaradhya Pharma). Please keep your indent / fast-moving list ({top_skus}) and "
+            "(AAradhya Pharmaceuticals). Please keep your indent / fast-moving list ({top_skus}) and "
             "payment update ({closing_balance}) ready."
         ),
     },
@@ -508,7 +508,7 @@ def _pick_template_for_segment(
         return {
             "name": campaign_type,
             "message_body": (
-                "Namaste {customer_name}, update from Aaradhya Pharma: {scheme_details} "
+                "Namaste {customer_name}, update from AAradhya Pharmaceuticals: {scheme_details} "
                 "Balance: {closing_balance}."
             ),
         }

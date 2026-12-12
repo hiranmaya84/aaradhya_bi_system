@@ -480,7 +480,7 @@ class ChemistsFragment : Fragment() {
             hint = "Customized WhatsApp message"
             minLines = 4
             val firstBody = templates.firstOrNull()?.messageBody
-                ?: "Namaste {customer_name}, update from Aaradhya Pharma. Balance: {closing_balance}. Next visit: {next_visit_date}."
+                ?: "Namaste {customer_name}, update from AAradhya Pharmaceuticals. Balance: {closing_balance}. Next visit: {next_visit_date}."
             setText(renderTpl(firstBody))
         }
         spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {

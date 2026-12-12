@@ -388,7 +388,7 @@
         (l) => l.account_code.toUpperCase() === chosen.code.toUpperCase()
       );
       const cb = led ? fmtInr(led.ledger_closing) : ov;
-      const body = (tpl && tpl.message_body) || "Namaste {customer_name}, reminder from Aaradhya Pharma. Next visit: {next_visit_date}. Balance: {closing_balance}.";
+      const body = (tpl && tpl.message_body) || "Namaste {customer_name}, reminder from AAradhya Pharmaceuticals. Next visit: {next_visit_date}. Balance: {closing_balance}.";
       return body
         .replace(/\{customer_name\}/g, chosen.customer_name || "")
         .replace(/\{customer_code\}/g, chosen.code || "")

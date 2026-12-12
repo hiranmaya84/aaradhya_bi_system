@@ -478,7 +478,7 @@ def build_saturday_digest_text(bundle: dict) -> str:
     """Format a concise Saturday evening management status message across business, credit & expiry."""
     s = bundle.get("summary_metrics", {})
     lines = [
-        "AARADHYA PHARMA — SATURDAY EVENING MANAGEMENT STATUS REPORT",
+        "AARADHYA PHARMACEUTICALS — SATURDAY EVENING MANAGEMENT STATUS REPORT",
         f"Snapshot: {s.get('Snapshot', '')} (Cutoff {s.get('Snapshot cutoff', '')})",
         "",
         "1. BUSINESS HEALTH",
