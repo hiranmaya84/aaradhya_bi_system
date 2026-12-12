@@ -45,7 +45,6 @@ def render_settings_admin_section(
     can_manage_users = has_permission(role, "manage_users")
     can_view_audit = has_permission(role, "view_audit_history")
 
-    st.subheader("Settings & administration")
     st.caption(
         "Configure analysis thresholds, manage user accounts & role permissions, and review administrative audit logs."
     )
@@ -129,12 +128,53 @@ def render_settings_admin_section(
     else:
         users_df = list_users(con)
         if not users_df.empty:
-            st.dataframe(users_df, width="stretch", alt="Registered user accounts")
+            users_view = users_df.copy()
+            users_view["is_active"] = users_view["is_active"].map({1: True, 0: False})
+            for _ts_col in ("created_at", "updated_at"):
+                users_view[_ts_col] = (
+                    users_view[_ts_col].astype(str).str.slice(0, 16).str.replace("T", " ", regex=False)
+                )
+            st.dataframe(
+                users_view,
+                column_config={
+                    "user_id": st.column_config.NumberColumn("#", format="%d", width="small"),
+                    "username": st.column_config.TextColumn("Username"),
+                    "display_name": st.column_config.TextColumn("Display name"),
+                    "role": st.column_config.TextColumn("Role"),
+                    "is_active": st.column_config.CheckboxColumn("Active"),
+                    "created_at": st.column_config.TextColumn("Created"),
+                    "updated_at": st.column_config.TextColumn("Updated"),
+                },
+                width="stretch",
+                hide_index=True,
+                alt="Registered user accounts",
+            )
 
             with st.expander("Password Reset Requests & One-Time Reset Codes"):
                 pwr_df = load_password_reset_requests(con)
                 if not pwr_df.empty:
-                    st.dataframe(pwr_df, width="stretch", hide_index=True, height=200)
+                    pwr_view = pwr_df.copy()
+                    for _ts_col in ("requested_at", "expires_at", "resolved_at"):
+                        pwr_view[_ts_col] = (
+                            pwr_view[_ts_col].astype(str).str.slice(0, 16).str.replace("T", " ", regex=False)
+                        )
+                    st.dataframe(
+                        pwr_view,
+                        column_config={
+                            "request_id": st.column_config.NumberColumn("#", format="%d", width="small"),
+                            "username": st.column_config.TextColumn("Username"),
+                            "note": st.column_config.TextColumn("Request note"),
+                            "status": st.column_config.TextColumn("Status", width="small"),
+                            "requested_at": st.column_config.TextColumn("Requested"),
+                            "expires_at": st.column_config.TextColumn("Expires"),
+                            "resolved_by": st.column_config.TextColumn("Resolved by", width="small"),
+                            "resolved_at": st.column_config.TextColumn("Resolved"),
+                        },
+                        width="stretch",
+                        hide_index=True,
+                        height=200,
+                        alt="Password reset requests",
+                    )
                 active_unames = users_df[users_df["is_active"] == 1]["username"].tolist()
                 if active_unames:
                     rc1, rc2 = st.columns([2, 1])
@@ -314,7 +354,26 @@ def render_settings_admin_section(
         if alog.empty:
             st.info("No audit log entries recorded yet.")
         else:
-            st.dataframe(alog, width="stretch", height=300, alt="Application audit log")
+            alog_view = alog.copy()
+            alog_view["event_at"] = (
+                alog_view["event_at"].astype(str).str.slice(0, 19).str.replace("T", " ", regex=False)
+            )
+            st.dataframe(
+                alog_view,
+                column_config={
+                    "id": st.column_config.NumberColumn("#", format="%d", width="small"),
+                    "event_at": st.column_config.TextColumn("Time"),
+                    "actor": st.column_config.TextColumn("Actor"),
+                    "action": st.column_config.TextColumn("Action"),
+                    "entity_type": st.column_config.TextColumn("Entity type", width="small"),
+                    "entity_id": st.column_config.TextColumn("Entity", width="small"),
+                    "details_json": st.column_config.TextColumn("Details"),
+                },
+                width="stretch",
+                height=300,
+                hide_index=True,
+                alt="Application audit log",
+            )
 
         log_file = log_dir / "aaradhya_bi.log"
         with st.expander("System file log (logs/aaradhya_bi.log)"):

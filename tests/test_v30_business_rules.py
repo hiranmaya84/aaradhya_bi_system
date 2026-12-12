@@ -585,3 +585,291 @@ def test_compute_customer_profit_from_snapshot(tmp_path: Path):
         assert float(row["margin_pct"]) == 20.0
     finally:
         con.close()
+
+
+def test_aarawacrm_whatsapp_gateway_integration(tmp_path: Path, monkeypatch):
+    import io
+    import json
+    import pandas as pd
+    import urllib.request
+    from core.database import init_db
+    from core.messaging_engine import (
+        dispatch_aarawacrm_batch,
+        load_message_dispatch_log,
+        load_messaging_webhook_settings,
+        save_messaging_webhook_settings,
+        sync_contacts_to_aarawacrm,
+        test_aarawacrm_connection,
+    )
+    from core.auth import create_first_admin
+
+    captured: list[tuple[str, str, dict | None, str]] = []
+
+    class _FakeResp:
+        def __init__(self, status: int, body: dict):
+            self.status = status
+            self._raw = json.dumps(body).encode("utf-8")
+
+        def read(self):
+            return self._raw
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def _fake_urlopen(req, timeout=10):
+        body = json.loads(req.data.decode("utf-8")) if req.data else None
+        captured.append((req.get_method(), req.full_url, body, req.get_header("Authorization") or ""))
+        if req.full_url.endswith("/api/v1/me"):
+            return _FakeResp(200, {"data": {"account_id": "acc_1", "scopes": ["messages:send", "contacts:write"]}})
+        if req.full_url.endswith("/api/v1/contacts"):
+            return _FakeResp(201, {"data": {"contact_id": "ct_1"}})
+        return _FakeResp(201, {"data": {"message_id": "msg_1"}})
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+
+    data_dir = tmp_path / "data"
+    con = init_db(data_dir / "test.sqlite", data_dir, tmp_path / "snapshots", tmp_path / "backups")
+    try:
+        uid = create_first_admin(
+            con,
+            username="admin1",
+            display_name="Admin One",
+            password="AdminPass#2026",
+            password_confirmation="AdminPass#2026",
+        )
+        save_messaging_webhook_settings(
+            con,
+            {
+                "gateway_mode": "aarawacrm",
+                "webhook_enabled": True,
+                "aarawacrm_base_url": "https://crm.example.com/",
+                "aarawacrm_api_key": "wacrm_live_testkey",
+                "default_country_code": "91",
+            },
+            acting_user_id=uid,
+        )
+        cfg = load_messaging_webhook_settings(con)
+        assert cfg["gateway_mode"] == "aarawacrm"
+
+        me_res = test_aarawacrm_connection(cfg["aarawacrm_base_url"], cfg["aarawacrm_api_key"])
+        assert me_res["ok"] is True
+
+        cust_df = pd.DataFrame(
+            [{"code": "C001", "customer_name": "Sri Krishna Medicals", "whatsapp_number": "9533762508", "segment": "Champion", "city": "Padampur"}]
+        )
+        sync_res = sync_contacts_to_aarawacrm(con, cust_df, base_url=cfg["aarawacrm_base_url"], api_key=cfg["aarawacrm_api_key"])
+        assert sync_res == {"synced": 1, "failed": 0, "skipped_no_phone": 0}
+
+        aud_df = pd.DataFrame(
+            [
+                {
+                    "customer_code": "C001",
+                    "customer_name": "Sri Krishna Medicals",
+                    "whatsapp_number": "9533762508",
+                    "segment": "Champion",
+                    "campaign_type": "Payment Reminder",
+                    "template_name": "Due Reminder",
+                    "rendered_message": "Hello Sri Krishna Medicals, please clear overdue.",
+                }
+            ]
+        )
+        disp_res = dispatch_aarawacrm_batch(
+            con,
+            aud_df,
+            base_url=cfg["aarawacrm_base_url"],
+            api_key=cfg["aarawacrm_api_key"],
+            actor="admin1",
+        )
+        assert disp_res == {"sent": 1, "failed": 0, "skipped_no_phone": 0}
+        assert captured[-1][0] == "POST"
+        assert captured[-1][1] == "https://crm.example.com/api/v1/messages"
+        assert captured[-1][2]["to"] == "+919533762508"
+        assert captured[-1][3] == "Bearer wacrm_live_testkey"
+
+        log_df = load_message_dispatch_log(con, limit=10)
+        assert not log_df.empty
+        assert log_df.iloc[0]["channel"] == "AaraWACRM (/api/v1)"
+        assert log_df.iloc[0]["status"] == "Sent"
+    finally:
+        con.close()
+
+
+def test_multi_fy_snapshot_growth_and_prediction(tmp_path: Path):
+    from core.database import infer_financial_year, init_db
+    from core.sales_calculations import compute_multi_fy_growth_and_forecast
+
+    assert infer_financial_year("2025-03-31") == "FY24-25"
+    assert infer_financial_year("2025-04-01") == "FY25-26"
+    assert infer_financial_year("2026-12-06") == "FY26-27"
+
+    data_dir = tmp_path / "data"
+    con = init_db(data_dir / "test.sqlite", data_dir, tmp_path / "snapshots", tmp_path / "backups")
+    try:
+        cols = {r[1] for r in con.execute("PRAGMA table_info(snapshots)").fetchall()}
+        assert "financial_year" in cols
+        assert "is_historical_fy" in cols
+
+        con.execute(
+            """INSERT INTO snapshots
+               (snapshot_key, source_file, sha256, uploaded_at, cutoff_date, status, methodology, financial_year, is_historical_fy)
+               VALUES ('fy2425', 'fy2425.zip', 'h1', '2026-12-11', '2025-03-31', 'Validated', 'v3', 'FY24-25', 1)"""
+        )
+        con.execute(
+            """INSERT INTO snapshots
+               (snapshot_key, source_file, sha256, uploaded_at, cutoff_date, status, methodology, financial_year, is_historical_fy)
+               VALUES ('fy2526', 'fy2526.zip', 'h2', '2026-12-11', '2026-03-31', 'Validated', 'v3', 'FY25-26', 1)"""
+        )
+        for m, val in [("2024-04", 500000), ("2024-05", 520000), ("2024-06", 540000)]:
+            con.execute("INSERT INTO monthly_sales VALUES ('fy2425', ?, ?, 50, 20)", (m, val))
+        for m, val in [("2025-04", 600000), ("2025-05", 624000), ("2025-06", 648000)]:
+            con.execute("INSERT INTO monthly_sales VALUES ('fy2526', ?, ?, 60, 25)", (m, val))
+        con.commit()
+
+        res = compute_multi_fy_growth_and_forecast(con, forecast_months=6)
+        fy_df = res["fy_summary"]
+        assert list(fy_df["financial_year"]) == ["FY24-25", "FY25-26"]
+        assert float(fy_df.iloc[1]["yoy_growth_pct"]) == 20.0
+        assert len(res["forecast"]) == 6
+        assert res["current_fy"] == "FY25-26"
+        assert float(res["projected_current_fy_sales"]) > float(res["current_fy_ytd_sales"])
+    finally:
+        con.close()
+
+
+def test_multi_fy_customer_and_product_growth_prediction(tmp_path: Path):
+    from core.database import init_db
+    from core.sales_calculations import (
+        compute_multi_fy_customer_growth_and_forecast,
+        compute_multi_fy_product_growth_and_forecast,
+    )
+
+    data_dir = tmp_path / "data"
+    con = init_db(data_dir / "test.sqlite", data_dir, tmp_path / "snapshots", tmp_path / "backups")
+    try:
+        con.execute(
+            """INSERT INTO snapshots
+               (snapshot_key, source_file, sha256, uploaded_at, cutoff_date, status, methodology, financial_year, is_historical_fy)
+               VALUES ('fy2425', 'fy2425.zip', 'h1', '2026-12-11', '2025-03-31', 'Validated', 'v3', 'FY24-25', 1)"""
+        )
+        con.execute(
+            """INSERT INTO snapshots
+               (snapshot_key, source_file, sha256, uploaded_at, cutoff_date, status, methodology, financial_year, is_historical_fy)
+               VALUES ('fy2526', 'fy2526.zip', 'h2', '2026-12-11', '2026-03-31', 'Validated', 'v3', 'FY25-26', 1)"""
+        )
+        # Invoices & invoice_lines across FY24-25 and FY25-26
+        invs = [
+            ("fy2425", "C001|2024-04-10|V1", "C001", "2024-04-10", 10000.0),
+            ("fy2425", "C001|2024-05-10|V2", "C001", "2024-05-10", 10000.0),
+            ("fy2526", "C001|2025-04-10|V3", "C001", "2025-04-10", 15000.0),
+            ("fy2526", "C001|2025-05-10|V4", "C001", "2025-05-10", 15000.0),
+        ]
+        con.executemany(
+            "INSERT INTO invoice_sales (snapshot_key, invoice_key, customer_code, invoice_date, final_amount) VALUES (?,?,?,?,?)",
+            invs,
+        )
+        lines = [
+            ("fy2425", "C001|2024-04-10|V1", "C001", "2024-04-10", "P1", "DOLO 650", 10000.0),
+            ("fy2425", "C001|2024-05-10|V2", "C001", "2024-05-10", "P1", "DOLO 650", 10000.0),
+            ("fy2526", "C001|2025-04-10|V3", "C001", "2025-04-10", "P1", "DOLO 650", 15000.0),
+            ("fy2526", "C001|2025-05-10|V4", "C001", "2025-05-10", "P1", "DOLO 650", 15000.0),
+        ]
+        con.executemany(
+            "INSERT INTO invoice_lines (snapshot_key, invoice_key, customer_code, invoice_date, product_code, product_name, line_amount) VALUES (?,?,?,?,?,?,?)",
+            lines,
+        )
+        con.commit()
+
+        cres = compute_multi_fy_customer_growth_and_forecast(con, forecast_months=6)
+        assert not cres["summary"].empty
+        crow = cres["summary"].iloc[0]
+        assert crow["customer_code"] == "C001"
+        assert float(crow["yoy_run_rate_pct"]) == 50.0
+        assert float(crow["predicted_next_sales"]) > 0.0
+
+        pres = compute_multi_fy_product_growth_and_forecast(con, forecast_months=6)
+        assert not pres["summary"].empty
+        prow = pres["summary"].iloc[0]
+        assert prow["product_code"] == "P1"
+        assert prow["product_name"] == "DOLO 650"
+        assert float(prow["yoy_run_rate_pct"]) == 50.0
+        assert float(prow["predicted_next_sales"]) > 0.0
+    finally:
+        con.close()
+
+
+def test_bi_kpi_justification_scorecard(tmp_path: Path):
+    import pandas as pd
+    from types import SimpleNamespace
+    from core.database import init_db
+    from core.sales_calculations import compute_bi_kpi_justification_scorecard
+
+    data_dir = tmp_path / "data"
+    con = init_db(data_dir / "test.sqlite", data_dir, tmp_path / "snapshots", tmp_path / "backups")
+    try:
+        con.execute(
+            """INSERT INTO snapshots
+               (snapshot_key, source_file, sha256, uploaded_at, cutoff_date, status, methodology, financial_year, is_historical_fy)
+               VALUES ('s1', 'missing.zip', 'h1', '2026-12-12', '2026-12-12', 'Validated', 'v3', 'FY26-27', 0)"""
+        )
+        for m, v in [("2026-04", 500000), ("2026-05", 520000), ("2026-06", 540000), ("2026-07", 560000), ("2026-08", 580000), ("2026-09", 600000), ("2026-10", 620000)]:
+            con.execute("INSERT INTO monthly_sales VALUES ('s1', ?, ?, 50, 20)", (m, v))
+        con.commit()
+        cust_df = pd.DataFrame([{"code": "C001", "customer_name": "Med Store", "total_sales": 100000.0}])
+        monthly_df = pd.DataFrame([{"month": "2026-10", "sales": 620000.0, "invoices": 50, "customers": 20}])
+        snap = SimpleNamespace(snapshot_key="s1", source_file="missing.zip", cutoff_date="2026-12-12")
+        res = compute_bi_kpi_justification_scorecard(con, tmp_path / "snapshots", snap, cust_df, monthly_df, {})
+        assert res["mape_pct"] is not None
+        assert len(res["backtest_df"]) == 3
+        assert len(res["scorecard_df"]) == 15
+    finally:
+        con.close()
+
+
+def test_company_wise_forecast_and_quarterly_demands(tmp_path: Path):
+    from core.database import init_db
+    from core.sales_calculations import (
+        compute_multi_fy_company_growth_and_forecast,
+        compute_quarterly_growth_and_product_demand,
+    )
+
+    data_dir = tmp_path / "data"
+    con = init_db(data_dir / "test.sqlite", data_dir, tmp_path / "snapshots", tmp_path / "backups")
+    try:
+        con.execute(
+            """INSERT INTO snapshots
+               (snapshot_key, source_file, sha256, uploaded_at, cutoff_date, status, methodology, financial_year, is_historical_fy)
+               VALUES ('s1', 'missing.zip', 'h1', '2026-12-12', '2026-12-12', 'Validated', 'v3', 'FY26-27', 0)"""
+        )
+        con.execute(
+            """INSERT INTO products
+               (snapshot_key, code, product_name, manufacturer, brand)
+               VALUES ('s1', 'P1', 'DOLO 650', 'Micro Labs', 'Micro')"""
+        )
+        con.executemany(
+            "INSERT INTO invoice_lines (snapshot_key, invoice_key, customer_code, invoice_date, product_code, product_name, line_amount) VALUES (?,?,?,?,?,?,?)",
+            [
+                ("s1", "C1|2026-04-10|V1", "C1", "2026-04-10", "P1", "DOLO 650", 10000.0),
+                ("s1", "C1|2026-07-10|V2", "C1", "2026-07-10", "P1", "DOLO 650", 15000.0),
+                ("s1", "C1|2026-10-10|V3", "C1", "2026-10-10", "P1", "DOLO 650", 21000.0),
+            ],
+        )
+        con.commit()
+
+        comp_res = compute_multi_fy_company_growth_and_forecast(con, archive_dir=tmp_path / "snapshots", forecast_months=3)
+        assert not comp_res["summary"].empty
+        assert comp_res["summary"].iloc[0]["company_name"] == "Micro Labs"
+        assert float(comp_res["summary"].iloc[0]["predicted_next_sales"]) > 0.0
+
+        qd = compute_quarterly_growth_and_product_demand(con, archive_dir=tmp_path / "snapshots")
+        ov = qd["overall_quarterly"]
+        assert list(ov["fy_quarter"]) == ["FY26-27 Q1", "FY26-27 Q2", "FY26-27 Q3"]
+        assert float(ov.iloc[1]["qoq_growth_pct"]) == 50.0
+        assert float(ov.iloc[2]["qoq_growth_pct"]) == 40.0
+        pq = qd["product_quarterly_summary"]
+        assert not pq.empty
+        assert pq.iloc[0]["peak_quarter"] == "FY26-27 Q3"
+    finally:
+        con.close()

@@ -32,7 +32,7 @@ def render_customer_intelligence_tab(
     cfg: dict | None = None,
 ) -> None:
     """Render searchable customer intelligence, lifecycle stages, deep-dive, and comparison."""
-    st.subheader("Searchable customer intelligence & lifecycle")
+    st.subheader(":material/search: Searchable customer intelligence & lifecycle")
     invdf = load_invoices(con, key) if (con is not None and key is not None) else pd.DataFrame()
     thresholds = (cfg or {}).get("thresholds", {})
     if cutoff_date:
@@ -188,7 +188,7 @@ def render_customer_intelligence_tab(
 
 def render_growth_ranking_tab(cust: pd.DataFrame) -> None:
     """Render growth opportunity ranking and segment-wise exports."""
-    st.subheader("Growth opportunity ranking")
+    st.subheader(":material/trending_up: Growth opportunity ranking")
     rank = cust.sort_values(["growth_score", "total_sales"], ascending=[False, False])
     st.dataframe(
         rank[
@@ -234,7 +234,7 @@ def render_growth_ranking_tab(cust: pd.DataFrame) -> None:
 
 def render_product_preferences_tab(con, key: str, cust: pd.DataFrame) -> None:
     """Render historical customer product preferences using unreconciled dis.AMMMOUNT."""
-    st.subheader("Historical customer product preferences")
+    st.subheader(":material/science: Historical customer product preferences")
     name_lookup = cust.set_index("code")["customer_name"].to_dict()
     all_pref = load_all_preferences(con, key, name_lookup)
     if all_pref:
@@ -257,7 +257,7 @@ def render_product_preferences_tab(con, key: str, cust: pd.DataFrame) -> None:
 
 def render_action_plans_tab(cust: pd.DataFrame) -> None:
     """Render customer-wise field action plan table."""
-    st.subheader("Customer-wise field action plan")
+    st.subheader(":material/support_agent: Customer-wise field action plan")
     actions = cust[
         [
             "code",
@@ -289,7 +289,7 @@ def render_reorder_cadence_tab(
     cfg: dict,
 ) -> None:
     """Render per-customer reorder cadence and early-churn overdue intelligence."""
-    st.subheader("Reorder cadence & overdue reorder intelligence")
+    st.subheader(":material/history: Reorder cadence & overdue reorder intelligence")
     st.caption(
         "Computes median inter-order intervals from distinct validated mdis.FINAL invoice dates "
         "to surface accounts overdue relative to their own buying rhythm."
@@ -569,7 +569,7 @@ def render_customer_profit_tab(
     from core.formatting import format_inr
     from core.sales_calculations import compute_customer_profit_from_snapshot
 
-    st.subheader(":material/trending_up: Per-Customer Profit & Margin (Admin)")
+    st.subheader(":material/percent: Per-Customer Profit & Margin (Admin)")
     st.caption(
         "Calculated per matched invoice line: Sold Amount (`AMMMOUNT`) minus Purchase Cost (`(QTY + FREE) × LPRATE`, "
         "with catalog `prate` fallback)."

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
 import streamlit as st
 
 from core.auth import (
@@ -15,6 +18,7 @@ from core.auth import (
     get_user_by_id,
     impersonate_user,
     list_users,
+    login_lockout_remaining,
     redeem_password_reset_code,
     request_login_otp,
     request_password_reset,
@@ -41,30 +45,12 @@ _SECTION_ICONS: dict[str, str] = {
     "Help & Report Guide": ":material/help_outline:  ",
 }
 
-_SECTION_LABELS: dict[str, str] = {
-    "Management Dashboard": "Management Dashboard  [Overview]",
-    "Sales Intelligence": "Sales Intelligence",
-    "Customer Intelligence": "Customer & Credit Intelligence",
-    "Product Intelligence": "Product & Margin Intelligence",
-    "Inventory Intelligence": "Inventory & Company POs",
-    "Expiry & Batch Control": "Expiry & Return Claims",
-    "Sales Team & Territory": "Sales Team, Beats & Orders",
-    "Action Centre": "Priority Action Centre",
-    "Messaging & Campaigns": "WhatsApp & Campaigns",
-    "Mobile Field App": "Mobile Field Companion",
-    "Reports & Alerts": "Reports & Digests",
-    "Data & Audit Centre": "Data Import & Audit",
-    "Settings & Administration": "Settings & Admin",
-    "Help & Report Guide": "Help & Report Guide",
-}
-
-
 def render_first_admin_setup(con, *, db_path: object | None = None) -> None:
     """Render first-run initial Administrator account creation screen and halt."""
     _, mid, _ = st.columns([1, 1.5, 1])
     with mid:
         with st.container(border=True):
-            st.subheader(":material/admin_panel_settings: Initial Administrator Setup Required")
+            st.subheader(":material/group_add: Initial Administrator Setup Required")
             st.caption(
                 "Authentication is required for every Aaradhya BI session. "
                 "Create the primary Administrator account to unlock setup and Marg ZIP imports."
@@ -93,8 +79,8 @@ def render_first_admin_setup(con, *, db_path: object | None = None) -> None:
                         st.rerun()
                     except Exception as exc:
                         st.error(str(exc))
-            if db_path is not None:
-                st.caption(f"Database: `{db_path}`")
+        if db_path is not None:
+            st.caption(f"Database: `{Path(str(db_path)).name}`")
     st.stop()
 
 
@@ -116,30 +102,47 @@ def render_login_screen(con, *, db_path: object | None = None) -> None:
                 uname = st.text_input("Username")
                 pw = st.text_input("Password", type="password")
                 if st.form_submit_button("Sign in", type="primary", width="stretch"):
-                    user = authenticate_user(con, uname, pw)
-                    if user is None:
-                        st.error("Invalid username or password, or account inactive.")
+                    lock_remaining = login_lockout_remaining(uname)
+                    if lock_remaining:
+                        st.error(
+                            f"Too many failed sign-in attempts. Try again in {lock_remaining} seconds."
+                        )
                     else:
-                        st.session_state["current_user"] = user
-                        st.rerun()
+                        user = authenticate_user(con, uname, pw)
+                        if user is None:
+                            st.error("Invalid username or password, or account inactive.")
+                        else:
+                            st.session_state["current_user"] = user
+                            st.rerun()
             if db_path is not None:
-                st.caption(f"Active database: `{db_path}`")
+                st.caption(f"Active database: `{Path(str(db_path)).name}`")
             with st.expander("OTP Login (Super Admin)"):
                 otp_c1, otp_c2 = st.columns([2, 1])
                 otp_uname = otp_c1.text_input("Super Admin Username", value="superadmin", key="otp_login_uname")
                 if otp_c2.button("Send 6-Digit OTP", key="otp_send_btn"):
                     try:
                         otp_res = request_login_otp(con, username=otp_uname)
-                        m_phone = otp_res.get("masked_phone", "+91******2508")
+                        m_phone = otp_res.get("masked_phone") or "the configured Super Admin mobile"
                         if otp_res.get("dispatched_via") == "Webhook Gateway":
                             st.success(
                                 f"6-digit OTP sent to **{m_phone}** via WhatsApp/SMS gateway "
                                 f"(valid until {otp_res['expires_at']})."
                             )
-                        else:
+                        elif os.environ.get("AARADHYA_SHOW_LOCAL_OTP", "").strip().lower() in (
+                            "1",
+                            "true",
+                            "yes",
+                        ):
                             st.info(
-                                f"Target mobile: **{m_phone}** (WhatsApp/SMS gateway not configured yet — "
-                                f"local OTP: `{otp_res['otp']}`, valid until {otp_res['expires_at']})"
+                                f"Target mobile: **{m_phone}** (WhatsApp/SMS gateway not configured — "
+                                f"local OTP: `{otp_res['otp']}`, valid until {otp_res['expires_at']}). "
+                                "Local OTP display is enabled by AARADHYA_SHOW_LOCAL_OTP; use only on trusted hosts."
+                            )
+                        else:
+                            st.warning(
+                                "OTP generated, but no WhatsApp/SMS gateway is configured so it cannot be "
+                                "delivered. Ask an Administrator to sign in with a password account, or set "
+                                "`AARADHYA_SHOW_LOCAL_OTP=1` on the host for local-only use."
                             )
                     except Exception as exc:
                         st.error(str(exc))

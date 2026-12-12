@@ -44,6 +44,7 @@ from app_modules.visit_territory_view import (
 )
 from core.audit_engine import configure_file_logger
 from core.auth import has_permission
+from core.command_centre import BI_ACTIVE_STATUSES
 from core.config import APP_VERSION, load_config
 from core.data_import import analyze_zip
 from core.database import get_app_paths, load_customers, load_monthly, load_snapshots, save_snapshot
@@ -158,35 +159,37 @@ def _render_top_header_bar(
 ):
     """Render unified top header bar matching the modern web dashboard layout."""
     try:
+        status_placeholders = ",".join("?" for _ in BI_ACTIVE_STATUSES)
         alert_cnt = int(
-            con.execute("SELECT COUNT(*) FROM bi_alerts WHERE status IN ('Open','In Progress')").fetchone()[0]
+            con.execute(
+                f"SELECT COUNT(*) FROM bi_alerts WHERE status IN ({status_placeholders})",
+                BI_ACTIVE_STATUSES,
+            ).fetchone()[0]
         )
     except Exception:
         alert_cnt = 0
 
     with st.container(border=True):
-        c_title, c_search, c_bell, c_user = st.columns([2.2, 1.5, 0.65, 1.25], vertical_alignment="center")
-        with c_title:
-            st.markdown(f"### {selected_section}")
-            st.caption(f"Aaradhya Pharmaceuticals · Continuous BI v{APP_VERSION}")
-        with c_search:
+        with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+            with st.container(width="content", gap=None):
+                st.markdown(f"### {selected_section}")
+                st.caption(f"Aaradhya Pharmaceuticals · Continuous BI v{APP_VERSION}")
             st.text_input(
-                "Quick filter",
-                placeholder="Search SKUs, chemists, alerts...",
+                "Quick filter (Fast-Moving Items)",
+                placeholder="Filter fast-moving SKUs and products on this tab...",
+                help="Filters only the Fast-Moving Items table on the Management Dashboard.",
                 key="global_search_query",
                 label_visibility="collapsed",
+                width="stretch",
             )
-        with c_bell:
             if st.button(
                 f"🔔 {alert_cnt}",
                 key="top_bar_alerts_btn",
                 help="Open Priority Action Centre",
-                width="stretch",
             ):
                 if has_permission(current_user.get("role"), "view_action_centre") or current_user.get("role") == "Administrator":
                     st.session_state["main_nav_section"] = "Action Centre"
                     st.rerun()
-        with c_user:
             st.markdown(
                 f"<div class='aaradhya-header-user'>👤 {current_user.get('display_name', 'User')} · {current_user.get('role', '')}</div>",
                 unsafe_allow_html=True,
@@ -196,7 +199,12 @@ def _render_top_header_bar(
             choice_idx = st.selectbox(
                 "Active Marg snapshot",
                 snaps_df.index.tolist(),
-                format_func=lambda i: f"Cutoff {snaps_df.loc[i, 'cutoff_date']} · {snaps_df.loc[i, 'source_file']}",
+                format_func=lambda i: (
+                    f"[{snaps_df.loc[i, 'financial_year']}] "
+                    if "financial_year" in snaps_df.columns and str(snaps_df.loc[i, "financial_year"] or "").strip()
+                    else ""
+                )
+                + f"Cutoff {snaps_df.loc[i, 'cutoff_date']} · {snaps_df.loc[i, 'source_file']}",
                 label_visibility="collapsed",
             )
             return choice_idx
@@ -237,7 +245,7 @@ if cust.empty:
 
 if selected_section == "Management Dashboard":
     render_management_dashboard(
-        CON, selected, key, cust, monthly, CFG, current_user=current_user
+        CON, selected, key, cust, monthly, CFG, current_user=current_user, archive_dir=ARCHIVE_DIR
     )
 
 elif selected_section == "Sales Intelligence":

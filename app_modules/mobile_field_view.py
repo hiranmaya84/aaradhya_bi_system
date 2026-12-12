@@ -47,7 +47,7 @@ def render_mobile_field_section(
     cfg: dict,
 ) -> None:
     """Render mobile-first Field Sales Companion aligned with the offline PWA (/mobile/)."""
-    st.subheader("Mobile Field Companion")
+    st.subheader(":material/smartphone: Mobile Field Companion")
     st.caption(
         "Streamlined chemist beat view, quick visit logging, follow-up updates, collection promises, "
         "near-expiry pitch batches, and Rep Scorecard."
@@ -80,11 +80,11 @@ def render_mobile_field_section(
 
     tabs = st.tabs(
         [
-            "Beat Plan & Dues",
-            "Party Ledgers",
-            "Log Visit",
-            "Follow-ups & Commitments",
-            "Scorecard, Stock & APK",
+            ":material/calendar_month: Beat Plan & Dues",
+            ":material/receipt_long: Party Ledgers",
+            ":material/medication: Log Visit",
+            ":material/checklist: Follow-ups & Commitments",
+            ":material/badge: Scorecard, Stock & APK",
         ]
     )
 
@@ -180,8 +180,8 @@ def render_mobile_field_section(
             else:
                 st.info("No 0-90 day near-expiry batches available in this snapshot.")
 
-    with tabs[1]:
-        st.markdown("#### Party Ledgers & Open Bills")
+        with tabs[1]:
+                st.markdown(":material/receipt_long: Party Ledgers & Open Bills")
         if not party_ledgers:
             st.info("No party ledger records available in your assigned scope.")
         else:
@@ -331,7 +331,7 @@ def render_mobile_field_section(
                         st.warning(err)
 
         if visit_tickets and can_write:
-            st.markdown("#### Open Store Visit Tickets (Auto-Recurring)")
+            st.markdown(":material/assignment: Open Store Visit Tickets (Auto-Recurring)")
             vt_opts = {
                 f"Ticket #{t['ticket_id']} · {t['customer_name']} ({t['scheduled_date']} · Gap {t['gap_days']}d)": t
                 for t in visit_tickets
@@ -379,7 +379,7 @@ def render_mobile_field_section(
                         st.warning(res["results"][0].get("error", "Could not update visit ticket."))
 
         if scheduled_visits and can_write:
-            st.markdown("#### Scheduled Store Visits (Update Outcome)")
+            st.markdown("**:material/calendar_month: Scheduled Store Visits (Update Outcome)**")
             sv_opts = {
                 f"#{v['visit_id']} · {v['customer_name']} ({v['visit_date']} · {v['status']})": v
                 for v in scheduled_visits
@@ -433,11 +433,11 @@ def render_mobile_field_section(
                         st.warning(res["results"][0].get("error", "Could not update scheduled visit."))
 
         if recent_visits:
-            st.markdown("#### Recent Visits")
+            st.markdown(":material/history: Recent Visits")
             st.dataframe(pd.DataFrame(recent_visits).head(15), width="stretch", hide_index=True)
 
     with tabs[3]:
-        st.markdown("#### Assigned Party Actions")
+        st.markdown(":material/assignment_ind: Assigned Party Actions")
         if assigned_actions and can_write:
             act_opts = {
                 f"#{a['action_id']} · {a['customer_name']} — {a['action_category']} [{a['status']}]": a
@@ -477,7 +477,7 @@ def render_mobile_field_section(
         else:
             st.info("No open actions assigned to you.")
 
-        st.markdown("#### Open Follow-ups")
+        st.markdown(":material/autorenew: Open Follow-ups")
         if followups and can_write:
             fup_opts = {
                 f"#{f['followup_id']} · {f['customer_name']} ({f['followup_date']})": f
@@ -513,7 +513,7 @@ def render_mobile_field_section(
         else:
             st.info("No pending follow-ups.")
 
-        st.markdown("#### Collection Commitments")
+        st.markdown(":material/payments: Collection Commitments")
         if can_write and customers:
             cust_opts = {f"{c['customer_name']} ({c['code']})": c for c in customers}
             with st.form("mob_commitment_form", clear_on_submit=True):
@@ -551,13 +551,13 @@ def render_mobile_field_section(
             st.info("No open collection commitments.")
 
     with tabs[4]:
-        st.markdown("#### My Rep Scorecard")
+        st.markdown(":material/badge: My Rep Scorecard")
         if scorecard:
             st.dataframe(pd.DataFrame(scorecard), width="stretch", hide_index=True)
         else:
             st.info("No scorecard row assigned to this user in the selected snapshot.")
 
-        st.markdown("#### Offline-First Mobile PWA & Android APK")
+        st.markdown(":material/download: Offline-First Mobile PWA & Android APK")
         st.write(
             "Field representatives can install the native Android APK or open the offline-first PWA directly "
             "over office Wi-Fi or Tailscale on port `8501`:"
@@ -596,7 +596,7 @@ def render_mobile_field_section(
             (uid,),
         ).fetchall()
         if sess_rows:
-            st.markdown("##### Active Mobile Device Sessions")
+            st.markdown(":material/phone_android: Active Mobile Device Sessions")
             st.dataframe(
                 pd.DataFrame(
                     sess_rows,

@@ -2094,7 +2094,8 @@
       (u) => u.username !== state.user.username
     );
     const impCard = document.getElementById("admin-imp-card");
-    const showImpCard = Boolean(impBy) || (state.user.role === "Administrator" && impList.length > 0);
+    const isAdminUser = state.user.role === "Administrator" || state.user.role === "Super Admin";
+    const showImpCard = Boolean(impBy) || (isAdminUser && impList.length > 0);
     impCard.classList.toggle("hidden", !showImpCard);
     document.getElementById("btn-imp-stop-card").classList.toggle("hidden", !impBy);
     if (showImpCard) {
@@ -2102,6 +2103,7 @@
         .map((u) => `<option value="${esc(u.username)}">${esc(u.display_name)} (${esc(u.username)} · ${esc(u.role)})</option>`)
         .join("");
     }
+    renderAdminForecast(isAdminUser);
 
     document.getElementById("hdr-user").textContent = `${state.user.display_name} (${state.user.role})`;
     if (state.pack && state.pack.snapshot) {
@@ -2118,6 +2120,71 @@
     renderBeatHub();
     renderFollowupsAndCommitments();
     renderSyncAndScorecard();
+  }
+
+  function renderAdminForecast(isAdminUser) {
+    const card = document.getElementById("admin-forecast-card");
+    if (!card) return;
+    const af = state.pack && state.pack.admin_forecast;
+    if (!isAdminUser || !af) {
+      card.classList.add("hidden");
+      return;
+    }
+    card.classList.remove("hidden");
+    const mode = state.adminForecastTab || "company";
+    const fyList = af.fy_summary || [];
+    const fcList = af.company_forecast || [];
+    const custList = af.top_customers || [];
+    const prodList = af.top_products || [];
+
+    let bodyHtml = "";
+    if (mode === "company") {
+      bodyHtml = `
+        <div class="kpi-grid" style="margin:8px 0;">
+          <div class="kpi"><div class="lbl">${esc(af.current_fy || "Current FY")} YTD</div><div class="val">${fmtInr(af.current_fy_ytd_sales || 0)}</div></div>
+          <div class="kpi"><div class="lbl">Projected FY Total</div><div class="val" style="color:var(--ok);">${fmtInr(af.projected_current_fy_sales || 0)}</div></div>
+        </div>
+        ${fyList.length ? `<div class="table-wrap"><table class="data-table">
+          <thead><tr><th>FY</th><th class="num">Months</th><th class="num">Sales</th><th class="num">YoY %</th></tr></thead>
+          <tbody>${fyList.map((f) => `<tr><td><strong>${esc(f.financial_year)}</strong></td><td class="num">${esc(f.months_covered)}</td><td class="num">${fmtInr(f.total_sales || 0)}</td><td class="num">${f.yoy_growth_pct ? `${Number(f.yoy_growth_pct).toFixed(1)}%` : "-"}</td></tr>`).join("")}</tbody>
+        </table></div>` : ""}
+        ${fcList.length ? `<div style="font-weight:700;font-size:0.84rem;margin:8px 0 4px;">Next 6-Month Prediction</div>
+        <div class="table-wrap"><table class="data-table">
+          <thead><tr><th>Month</th><th class="num">Predicted</th><th class="num">80% Band</th></tr></thead>
+          <tbody>${fcList.map((r) => `<tr><td>${esc(r.month)}</td><td class="num"><strong>${fmtInr(r.predicted_sales || 0)}</strong></td><td class="num muted">${fmtInr(r.lower_bound || 0)}–${fmtInr(r.upper_bound || 0)}</td></tr>`).join("")}</tbody>
+        </table></div>` : ""}`;
+    } else if (mode === "customers") {
+      bodyHtml = custList.length ? `<div class="table-wrap" style="margin-top:8px;"><table class="data-table">
+        <thead><tr><th>Customer</th><th class="num">YoY %</th><th class="num">6m Pred</th></tr></thead>
+        <tbody>${custList.slice(0, 15).map((c) => `<tr><td><strong>${esc(c.customer_name || c.customer_code)}</strong><div class="muted" style="font-size:0.72rem;">${esc(c.customer_code)}</div></td><td class="num">${c.yoy_run_rate_pct ? `${Number(c.yoy_run_rate_pct).toFixed(1)}%` : "-"}</td><td class="num"><strong>${fmtInr(c.predicted_next_sales || 0)}</strong></td></tr>`).join("")}</tbody>
+      </table></div>` : `<div class="muted" style="margin-top:8px;">No multi-FY customer prediction data.</div>`;
+    } else {
+      bodyHtml = prodList.length ? `<div class="table-wrap" style="margin-top:8px;"><table class="data-table">
+        <thead><tr><th>Product</th><th class="num">YoY %</th><th class="num">6m Pred</th></tr></thead>
+        <tbody>${prodList.slice(0, 15).map((p) => `<tr><td><strong>${esc(p.product_name || p.product_code)}</strong><div class="muted" style="font-size:0.72rem;">${esc(p.product_code)}</div></td><td class="num">${p.yoy_run_rate_pct ? `${Number(p.yoy_run_rate_pct).toFixed(1)}%` : "-"}</td><td class="num"><strong>${fmtInr(p.predicted_next_sales || 0)}</strong></td></tr>`).join("")}</tbody>
+      </table></div>` : `<div class="muted" style="margin-top:8px;">No multi-FY product prediction data.</div>`;
+    }
+
+    card.innerHTML = `
+      <div class="between">
+        <div>
+          <h3 style="margin:0;color:var(--primary);">Admin: Multi-FY Growth &amp; Forecast</h3>
+          <div class="muted" style="font-size:0.76rem;">6-month seasonal revenue predictions</div>
+        </div>
+      </div>
+      <div class="mode-pills" style="margin-top:8px;">
+        <button type="button" class="mode-pill ${mode === "company" ? "active" : ""}" data-af-tab="company">Company</button>
+        <button type="button" class="mode-pill ${mode === "customers" ? "active" : ""}" data-af-tab="customers">Customers</button>
+        <button type="button" class="mode-pill ${mode === "products" ? "active" : ""}" data-af-tab="products">Products</button>
+      </div>
+      ${bodyHtml}`;
+
+    card.querySelectorAll("[data-af-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.adminForecastTab = btn.dataset.afTab;
+        renderAdminForecast(isAdminUser);
+      });
+    });
   }
 
   async function queueOperation(entityType, payload) {

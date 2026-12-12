@@ -85,7 +85,7 @@ def render_inventory_intelligence_tab(
 ) -> None:
     """Render Phase 2 Screen 4: Inventory Overview, Stock Reconciliation, Velocity, Coverage & Movements."""
     actor = str(current_user["username"])
-    st.subheader("Inventory intelligence & stock reconciliation")
+    st.subheader(":material/warehouse: Inventory intelligence & stock reconciliation")
     st.caption(
         "Closing stock from pro.csv & probat.csv reconciled against Opening + Purchase + Sales Returns - Sales - Purchase Returns. "
         "Stock-out flags never automatically generate Marg transactions."
@@ -280,7 +280,7 @@ def render_expiry_control_tab(
     """Render Phase 2 Screen 5: Expiry & Batch Control with strict bucket separation and guarded valuation."""
     actor = str(current_user["username"])
     can_manage = has_permission(current_user.get("role"), "manage_field_visits")
-    st.subheader("Expiry & batch control")
+    st.subheader(":material/event_busy: Expiry & batch control")
     st.caption(
         f"Reference snapshot date: **{selected.cutoff_date}**. Already-expired batches and near-expiry batches are tracked separately."
     )
@@ -344,7 +344,7 @@ def render_expiry_control_tab(
     )
     if not disc_all.empty:
         with st.container(border=True):
-            st.markdown("**:material/sell: Stock Dilution (60d) & Clearance Discount Policy (5% / 8% / 10%)**")
+            st.markdown(":material/percent: Stock Dilution (60d) & Clearance Discount Policy (5% / 8% / 10%)")
             cnt_60_90 = int((disc_all["age_discount_pct"] == 5.0).sum())
             cnt_90_plus = int((disc_all["age_discount_pct"] == 8.0).sum())
             cnt_exp_3m = int((disc_all["expiry_discount_pct"] == 10.0).sum())
@@ -398,7 +398,7 @@ def render_expiry_control_tab(
     @st.fragment
     def _render_return_claims_panel() -> None:
         with st.container(border=True):
-            st.markdown("**:material/assignment_return: Field Chemist Return / Breakage / Expiry Claims**")
+            st.markdown(":material/payments: Field Chemist Return / Breakage / Expiry Claims")
             claims_df = load_return_claims(con, limit=250)
             if claims_df.empty:
                 st.info("No chemist expiry/breakage return claims logged from the field yet.")

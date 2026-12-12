@@ -59,12 +59,14 @@ def render_overview_tab(cust: pd.DataFrame, monthly: pd.DataFrame, selected) -> 
                 .agg(customers=("code", "count"), sales=("total_sales", "sum"))
                 .sort_values("customers", ascending=False)
             )
+            seg_display = seg.copy()
+            seg_display["sales"] = seg_display["sales"].map(format_inr)
             st.dataframe(
-                seg,
+                seg_display,
                 column_config={
                     "segment": st.column_config.TextColumn("Segment"),
                     "customers": st.column_config.NumberColumn("Chemists", format="%d"),
-                    "sales": st.column_config.NumberColumn("Recorded sales", format="₹%.0f"),
+                    "sales": st.column_config.TextColumn("Recorded sales"),
                 },
                 hide_index=True,
                 width="stretch",

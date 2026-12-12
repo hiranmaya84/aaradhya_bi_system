@@ -7,6 +7,8 @@ import hmac
 import json
 import os
 import sqlite3
+import threading
+import time
 from datetime import datetime
 
 import pandas as pd
@@ -440,20 +442,68 @@ def _ensure_otp_schema(con: sqlite3.Connection) -> None:
         con.execute("ALTER TABLE otp_challenges ADD COLUMN failed_attempts INTEGER NOT NULL DEFAULT 0")
 
 
+_LOGIN_FAILURES: dict[str, list[float]] = {}
+_LOGIN_LOCK = threading.Lock()
+LOGIN_MAX_FAILURES = 6
+LOGIN_FAILURE_WINDOW_SECONDS = 300
+
+
+def login_lockout_remaining(username: str) -> int:
+    """Return seconds a username is throttled after repeated failures (in-process)."""
+    key = str(username or "").strip().lower()
+    if not key:
+        return 0
+    now = time.monotonic()
+    with _LOGIN_LOCK:
+        attempts = [stamp for stamp in _LOGIN_FAILURES.get(key, []) if now - stamp < LOGIN_FAILURE_WINDOW_SECONDS]
+        if attempts:
+            _LOGIN_FAILURES[key] = attempts
+        else:
+            _LOGIN_FAILURES.pop(key, None)
+        if len(attempts) < LOGIN_MAX_FAILURES:
+            return 0
+        return max(1, int(LOGIN_FAILURE_WINDOW_SECONDS - (now - attempts[0])))
+
+
+def _record_login_failure(username: str) -> None:
+    key = str(username or "").strip().lower()
+    if not key:
+        return
+    now = time.monotonic()
+    with _LOGIN_LOCK:
+        if len(_LOGIN_FAILURES) > 2048:
+            stale = [k for k, stamps in _LOGIN_FAILURES.items() if not stamps or now - stamps[-1] > LOGIN_FAILURE_WINDOW_SECONDS]
+            for stale_key in stale:
+                _LOGIN_FAILURES.pop(stale_key, None)
+        attempts = [stamp for stamp in _LOGIN_FAILURES.get(key, []) if now - stamp < LOGIN_FAILURE_WINDOW_SECONDS]
+        attempts.append(now)
+        _LOGIN_FAILURES[key] = attempts
+
+
 def authenticate_user(con: sqlite3.Connection, username: str, password: str) -> dict | None:
-    """Authenticate an active user and return user metadata without password_hash."""
+    """Authenticate an active user and return user metadata without password_hash.
+
+    Failed attempts are throttled in-process (resets on server restart).
+    """
     _ensure_otp_schema(con)
     uname = username.strip().lower()
+    if login_lockout_remaining(uname):
+        return None
     row = con.execute(
         "SELECT user_id, username, display_name, role, password_hash, is_active, COALESCE(otp_only, 0) FROM users WHERE username=?",
         (uname,),
     ).fetchone()
     if not row or int(row[5]) != 1:
+        _record_login_failure(uname)
         return None
     if int(row[6] or 0) == 1:
+        _record_login_failure(uname)
         return None
     if not verify_password(password, str(row[4])):
+        _record_login_failure(uname)
         return None
+    with _LOGIN_LOCK:
+        _LOGIN_FAILURES.pop(uname, None)
     return {
         "user_id": int(row[0]),
         "username": str(row[1]),
@@ -753,7 +803,7 @@ def load_password_reset_requests(con: sqlite3.Connection) -> pd.DataFrame:
         return pd.DataFrame()
 
 
-SUPERADMIN_OTP_PHONE = "+919533762508"
+SUPERADMIN_OTP_PHONE = os.environ.get("AARADHYA_SUPERADMIN_OTP_PHONE", "+919533762508")
 
 
 def _mask_phone(phone: str) -> str:

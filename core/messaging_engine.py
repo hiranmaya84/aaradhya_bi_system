@@ -306,9 +306,12 @@ def load_messaging_webhook_settings(con: sqlite3.Connection) -> dict[str, Any]:
         "SELECT config_value FROM module_config WHERE config_key='messaging_automation'"
     ).fetchone()
     defaults: dict[str, Any] = {
+        "gateway_mode": "aarawacrm",
         "webhook_enabled": False,
         "webhook_url": "",
         "auth_token": "",
+        "aarawacrm_base_url": "",
+        "aarawacrm_api_key": "",
         "default_country_code": "91",
         "auto_include_near_expiry": True,
     }
@@ -838,6 +841,194 @@ def dispatch_webhook_batch(
     return {"sent": sent, "failed": failed, "skipped_no_phone": skipped}
 
 
+def _format_e164(phone: str, default_country_code: str = "91") -> str:
+    """Format a phone number into E.164 (+<cc><number>) as required by AaraWACRM /api/v1."""
+    norm = normalize_whatsapp_phone(phone, default_country=default_country_code)
+    return f"+{norm}" if norm else ""
+
+
+def test_aarawacrm_connection(
+    base_url: str,
+    api_key: str,
+    *,
+    timeout: int = 8,
+) -> dict[str, Any]:
+    """Verify AaraWACRM API key and connectivity via GET /api/v1/me."""
+    base = str(base_url or "").strip().rstrip("/")
+    key = str(api_key or "").strip()
+    if not (base.startswith("https://") or base.startswith("http://")):
+        return {"ok": False, "error": "AaraWACRM Base URL must start with https:// or http://"}
+    if not key:
+        return {"ok": False, "error": "AaraWACRM API key (Bearer token) is required."}
+    req = urllib.request.Request(
+        f"{base}/api/v1/me",
+        headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = json.loads(resp.read().decode("utf-8", "replace"))
+            return {"ok": True, "status": int(getattr(resp, "status", 200)), "data": body.get("data", body)}
+    except urllib.error.HTTPError as exc:
+        err_txt = exc.read().decode("utf-8", "replace")
+        return {"ok": False, "status": int(exc.code), "error": err_txt or str(exc)}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def sync_contacts_to_aarawacrm(
+    con: sqlite3.Connection,
+    cust_df: pd.DataFrame,
+    *,
+    base_url: str,
+    api_key: str,
+    default_country_code: str = "91",
+    timeout: int = 8,
+) -> dict[str, int]:
+    """Sync customers with WhatsApp numbers to AaraWACRM via POST /api/v1/contacts."""
+    base = str(base_url or "").strip().rstrip("/")
+    key = str(api_key or "").strip()
+    if not (base.startswith("https://") or base.startswith("http://")):
+        raise ValueError("AaraWACRM Base URL must start with https:// or http://")
+    if not key:
+        raise ValueError("AaraWACRM API key is required.")
+    if cust_df is None or cust_df.empty:
+        return {"synced": 0, "failed": 0, "skipped_no_phone": 0}
+
+    assigns = load_customer_assignments(con)
+    phone_map = (
+        assigns.set_index("customer_code")["whatsapp_number"].to_dict()
+        if not assigns.empty and "whatsapp_number" in assigns.columns
+        else {}
+    )
+    synced = 0
+    failed = 0
+    skipped = 0
+    for _, r in cust_df.iterrows():
+        code = str(r.get("code") or r.get("customer_code") or "").strip()
+        raw_phone = str(r.get("whatsapp_number") or phone_map.get(code, "") or "").strip()
+        e164 = _format_e164(raw_phone, default_country_code=default_country_code)
+        if not e164:
+            skipped += 1
+            continue
+        payload = json.dumps(
+            {
+                "phone": e164,
+                "name": str(r.get("customer_name") or code),
+                "tags": [t for t in [str(r.get("segment") or "").strip(), str(r.get("city") or "").strip()] if t],
+                "custom_fields": {"customer_code": code},
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            f"{base}/api/v1/contacts",
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {key}",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if int(getattr(resp, "status", 200)) < 400:
+                    synced += 1
+                else:
+                    failed += 1
+        except Exception:
+            failed += 1
+    return {"synced": synced, "failed": failed, "skipped_no_phone": skipped}
+
+
+def dispatch_aarawacrm_batch(
+    con: sqlite3.Connection,
+    audience_df: pd.DataFrame,
+    *,
+    base_url: str,
+    api_key: str,
+    default_country_code: str = "91",
+    channel: str = "AaraWACRM (/api/v1)",
+    actor: str = "system",
+    snapshot_key: str = "",
+    timeout: int = 10,
+) -> dict[str, int]:
+    """Send personalized WhatsApp messages via AaraWACRM POST /api/v1/messages and log results."""
+    base = str(base_url or "").strip().rstrip("/")
+    key = str(api_key or "").strip()
+    if not (base.startswith("https://") or base.startswith("http://")):
+        raise ValueError("AaraWACRM Base URL must start with https:// or http://")
+    if not key:
+        raise ValueError("AaraWACRM API key is required.")
+    if audience_df is None or audience_df.empty:
+        return {"sent": 0, "failed": 0, "skipped_no_phone": 0}
+
+    endpoint = f"{base}/api/v1/messages"
+    sent = 0
+    failed = 0
+    skipped = 0
+    for _, row in audience_df.iterrows():
+        e164 = _format_e164(str(row.get("whatsapp_number") or ""), default_country_code=default_country_code)
+        if not e164:
+            skipped += 1
+            continue
+        payload = json.dumps(
+            {
+                "to": e164,
+                "type": "text",
+                "text": str(row.get("rendered_message") or ""),
+                "name": str(row.get("customer_name") or row.get("customer_code") or ""),
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            endpoint,
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {key}",
+            },
+            method="POST",
+        )
+        status = "Sent"
+        err = ""
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if int(getattr(resp, "status", 200)) >= 400:
+                    status = "Failed"
+                    err = f"HTTP {resp.status}"
+        except urllib.error.HTTPError as exc:
+            status = "Failed"
+            err = exc.read().decode("utf-8", "replace") or str(exc)
+        except urllib.error.URLError as exc:
+            status = "Failed"
+            err = str(exc.reason or exc)
+        except Exception as exc:
+            status = "Failed"
+            err = str(exc)
+
+        if status == "Sent":
+            sent += 1
+        else:
+            failed += 1
+
+        record_message_dispatch(
+            con,
+            customer_code=str(row.get("customer_code") or ""),
+            customer_name=str(row.get("customer_name") or ""),
+            recipient_phone=e164.lstrip("+"),
+            segment=str(row.get("segment") or ""),
+            campaign_type=str(row.get("campaign_type") or ""),
+            template_name=str(row.get("template_name") or ""),
+            message_text=str(row.get("rendered_message") or ""),
+            channel=channel,
+            status=status,
+            error_message=err,
+            dispatched_by=actor,
+            snapshot_key=snapshot_key,
+        )
+    return {"sent": sent, "failed": failed, "skipped_no_phone": skipped}
+
+
 def load_message_dispatch_log(con: sqlite3.Connection, *, limit: int = 250) -> pd.DataFrame:
     """Load recent automated/manual message dispatches ordered newest first."""
     return pd.read_sql_query(
@@ -1032,6 +1223,12 @@ def execute_campaign_automation_rule(
     today_str = ref_dt.strftime("%Y-%m-%d")
     now_iso = ref_dt.isoformat(timespec="seconds")
     wcfg = load_messaging_webhook_settings(con)
+    use_aarawacrm = bool(
+        wcfg.get("webhook_enabled")
+        and str(wcfg.get("gateway_mode") or "aarawacrm") == "aarawacrm"
+        and str(wcfg.get("aarawacrm_base_url") or "").strip()
+        and str(wcfg.get("aarawacrm_api_key") or "").strip()
+    )
     use_webhook = bool(wcfg.get("webhook_enabled") and str(wcfg.get("webhook_url") or "").strip())
 
     sent_cnt = 0
@@ -1041,7 +1238,20 @@ def execute_campaign_automation_rule(
 
     if not audience.empty:
         capped = audience.head(150)
-        if use_webhook and str(rule.get("delivery_mode") or "") != "Tasks & Queue Only":
+        if use_aarawacrm and str(rule.get("delivery_mode") or "") != "Tasks & Queue Only":
+            wres = dispatch_aarawacrm_batch(
+                con,
+                capped,
+                base_url=str(wcfg["aarawacrm_base_url"]),
+                api_key=str(wcfg["aarawacrm_api_key"]),
+                default_country_code=str(wcfg.get("default_country_code") or "91"),
+                channel="Server Auto AaraWACRM",
+                actor=actor,
+                snapshot_key=snapshot_key,
+            )
+            sent_cnt = wres["sent"]
+            failed_cnt = wres["failed"]
+        elif use_webhook and str(rule.get("delivery_mode") or "") != "Tasks & Queue Only":
             wres = dispatch_webhook_batch(
                 con,
                 capped,

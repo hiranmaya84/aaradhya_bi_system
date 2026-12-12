@@ -302,7 +302,7 @@ def render_help_guide_section(
     user_role: str | None = None,
 ) -> None:
     """Render the interactive in-app Help & Report Guide section."""
-    st.subheader("Help & report guide", anchor="help-report-guide")
+    st.subheader(":material/help: Help & report guide", anchor="help-report-guide")
     st.caption(
         "Detailed guide to every report pack, KPI, threshold, alert rule, and module workflow in Aaradhya Retail Chemist Intelligence."
     )

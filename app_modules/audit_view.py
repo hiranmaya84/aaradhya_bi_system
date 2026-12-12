@@ -55,6 +55,17 @@ from core.migrations import get_schema_version
 from core.sales_calculations import compare_snapshots_detailed
 
 
+_FY_OPTIONS = [
+    "Auto-detect from cutoff",
+    "FY26-27",
+    "FY25-26",
+    "FY24-25",
+    "FY23-24",
+    "FY22-23",
+    "FY21-22",
+]
+
+
 def render_sidebar_snapshot_upload(con, archive_dir: Path, current_user: dict) -> None:
     """Render sidebar Marg ERP9 ZIP upload inside a compact popover."""
     user_id = int(current_user["user_id"])
@@ -66,6 +77,8 @@ def render_sidebar_snapshot_upload(con, archive_dir: Path, current_user: dict) -
         else:
             with st.popover("Import Marg ZIP", icon=":material/upload_file:", width="stretch"):
                 upload = st.file_uploader("Upload a new Marg ERP9 export ZIP", type=["zip"])
+                sb_fy = st.selectbox("Financial Year", _FY_OPTIONS, index=0, key="sb_upload_fy")
+                sb_hist = st.checkbox("Mark as historical FY baseline", value=False, key="sb_upload_hist")
                 if upload is not None and st.button("Validate and import snapshot", type="primary", width="stretch"):
                     raw = upload.getvalue()
                     digest = hashlib.sha256(raw).hexdigest()
@@ -81,6 +94,8 @@ def render_sidebar_snapshot_upload(con, archive_dir: Path, current_user: dict) -
                                 upload.name,
                                 raw,
                                 acting_user_id=user_id,
+                                financial_year=None if sb_fy == "Auto-detect from cutoff" else sb_fy,
+                                is_historical_fy=sb_hist,
                             )
                         st.session_state["last_validation_report"] = result.get("validation_report", [])
                         st.session_state["last_validation_file"] = upload.name
@@ -116,6 +131,71 @@ def render_audit_history_tab(
     actor = str(current_user["username"])
     can_backup_restore = has_permission(current_user.get("role"), "backup_restore")
     can_delete_snapshot = has_permission(current_user.get("role"), "delete_snapshot")
+    can_upload = has_permission(current_user.get("role"), "upload_snapshot")
+
+    with st.container(border=True):
+        st.subheader(":material/history: Historical Financial Year Snapshots (Growth & Prediction)")
+        st.caption(
+            "Upload old Financial Year Marg ERP9 export ZIPs (e.g. FY23-24, FY24-25, FY25-26) to build multi-year "
+            "YoY growth benchmarks and seasonal revenue predictions in Sales Intelligence."
+        )
+        if not snaps.empty:
+            fy_cols = [
+                c
+                for c in ["financial_year", "cutoff_date", "period_start", "period_end", "source_file", "status"]
+                if c in snaps.columns
+            ]
+            st.dataframe(snaps[fy_cols], width="stretch", height=200, hide_index=True)
+
+        if can_upload:
+            h1, h2 = st.columns([2.2, 1.2], vertical_alignment="bottom")
+            hist_files = h1.file_uploader(
+                "Upload old Financial Year Marg ZIP(s)",
+                type=["zip"],
+                accept_multiple_files=True,
+                key="hist_fy_zip_uploader",
+            )
+            hist_fy_pick = h2.selectbox(
+                "Tag Financial Year",
+                _FY_OPTIONS,
+                index=0,
+                key="hist_fy_tag_select",
+            )
+            if hist_files and st.button("Import Historical FY Snapshot(s)", type="primary", key="hist_fy_import_btn"):
+                imported_cnt = 0
+                for uf in hist_files:
+                    raw = uf.getvalue()
+                    digest = hashlib.sha256(raw).hexdigest()
+                    try:
+                        res = analyze_zip(raw, uf.name)
+                        ok, msg = save_snapshot(
+                            con,
+                            archive_dir,
+                            res,
+                            uf.name,
+                            raw,
+                            acting_user_id=user_id,
+                            financial_year=None if hist_fy_pick == "Auto-detect from cutoff" else hist_fy_pick,
+                            is_historical_fy=True,
+                        )
+                        if ok:
+                            imported_cnt += 1
+                            st.success(f"{uf.name}: {msg}")
+                        else:
+                            st.warning(f"{uf.name}: {msg}")
+                    except Exception as exc:
+                        log_import_attempt(
+                            con,
+                            source_file=uf.name,
+                            sha256=digest,
+                            snapshot_key=None,
+                            status="Failed",
+                            error_message=str(exc),
+                        )
+                        st.error(f"{uf.name} failed: {exc}")
+                if imported_cnt > 0:
+                    st.rerun()
+
     if "last_validation_report" in st.session_state and st.session_state["last_validation_report"]:
         st.subheader(
             f"Latest import validation report ({st.session_state.get('last_validation_file', '')})"

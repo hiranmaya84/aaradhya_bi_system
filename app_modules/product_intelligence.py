@@ -32,7 +32,7 @@ def render_product_intelligence_tab(
     """Render product analysis, customer-product matrix, insights, and manual master mapping."""
     user_id = int(current_user["user_id"])
     can_manage = has_permission(current_user.get("role"), "manage_field_visits")
-    st.subheader("Product & category intelligence")
+    st.subheader(":material/science: Product & category intelligence")
     st.warning(
         "Accounting safeguard: Product-line totals come from `dis.AMMMOUNT`, whose relationship to discounts, "
         "tax, adjustments, and returns is not yet reconciled. Treat line amounts as unreconciled indicators, "
@@ -60,7 +60,7 @@ def render_product_intelligence_tab(
     mapped_cats = int(prod_df["category"].astype(str).str.strip().ne("").sum())
     k4.metric("Products with approved category", f"{mapped_cats:,}")
 
-    st.markdown("**Product performance summary (unreconciled dis.AMMMOUNT)**")
+    st.markdown(":material/currency_rupee: Product performance summary (unreconciled dis.AMMMOUNT)")
     prod_query = st.selectbox(
         "Filter by product category (approved mapping)",
         ["All categories"]
@@ -214,7 +214,7 @@ def render_basket_cross_sell_tab(
     cust: pd.DataFrame,
 ) -> None:
     """Render product repeat-order stability, basket co-occurrence affinity, and cross-sell prompts."""
-    st.subheader("Product basket affinity, repeat stability & cross-sell gaps")
+    st.subheader(":material/payments: Product basket affinity, repeat stability & cross-sell gaps")
     st.warning(
         "Accounting & interpretation safeguard: Line amounts use unreconciled `dis.AMMMOUNT`. "
         "Basket pairs reflect invoice co-occurrence only; unrecorded products are prompts for field discussion, not proof of demand."

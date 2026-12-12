@@ -112,7 +112,7 @@ def _setup_v30_env(tmp_path: Path):
 def test_sprint_a_catalog_schemes_and_offline_orders(tmp_path: Path):
     con, _, archive_dir, admin_id, rep_id, snap_key, cust_code, cust_name = _setup_v30_env(tmp_path)
     try:
-        assert get_schema_version(con) == CURRENT_SCHEMA_VERSION == 18
+        assert get_schema_version(con) == CURRENT_SCHEMA_VERSION
         assert APP_VERSION == "3.0.0"
 
         # 1. Commercial catalog ingestion from pro.csv

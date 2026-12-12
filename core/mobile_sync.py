@@ -1359,6 +1359,30 @@ def build_mobile_bootstrap_payload(
         "business_targets": biz_kpis,
     }
 
+    admin_forecast = None
+    if str(user.get("role") or "") in ("Administrator", "Super Admin"):
+        try:
+            from core.sales_calculations import (
+                compute_multi_fy_customer_growth_and_forecast,
+                compute_multi_fy_growth_and_forecast,
+                compute_multi_fy_product_growth_and_forecast,
+            )
+
+            mfy = compute_multi_fy_growth_and_forecast(con, forecast_months=6)
+            cfy = compute_multi_fy_customer_growth_and_forecast(con, forecast_months=6, top_n=25)
+            pfy = compute_multi_fy_product_growth_and_forecast(con, forecast_months=6, top_n=25)
+            admin_forecast = {
+                "current_fy": mfy.get("current_fy", ""),
+                "current_fy_ytd_sales": float(mfy.get("current_fy_ytd_sales", 0.0)),
+                "projected_current_fy_sales": float(mfy.get("projected_current_fy_sales", 0.0)),
+                "fy_summary": mfy["fy_summary"].fillna(0).to_dict("records") if not mfy["fy_summary"].empty else [],
+                "company_forecast": mfy["forecast"].fillna(0).to_dict("records") if not mfy["forecast"].empty else [],
+                "top_customers": cfy["summary"].fillna(0).to_dict("records")[:25] if not cfy["summary"].empty else [],
+                "top_products": pfy["summary"].fillna(0).to_dict("records")[:25] if not pfy["summary"].empty else [],
+            }
+        except Exception:
+            admin_forecast = None
+
     return {
         "synced_at": datetime.now().isoformat(timespec="seconds"),
         "snapshot": {
@@ -1367,6 +1391,7 @@ def build_mobile_bootstrap_payload(
             "cutoff_date": str(sel["cutoff_date"]),
         },
         "user": user,
+        "admin_forecast": admin_forecast,
         "associate_summary": associate_summary,
         "impersonatable_users": impersonatable_users,
         "customers": cust_records,

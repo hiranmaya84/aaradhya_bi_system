@@ -8,7 +8,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-CURRENT_SCHEMA_VERSION = 23
+CURRENT_SCHEMA_VERSION = 24
 _MIGRATION_LOCK = threading.RLock()
 
 
@@ -1393,6 +1393,26 @@ def _migration_23_v30_super_admin_otp_phone(con: sqlite3.Connection) -> None:
         con.execute("ALTER TABLE users ADD COLUMN otp_phone TEXT NOT NULL DEFAULT ''")
 
 
+def _migration_24_v30_snapshot_financial_year(con: sqlite3.Connection) -> None:
+    """Add financial_year and is_historical_fy columns to snapshots and backfill from cutoff_date."""
+    cols = {r[1] for r in con.execute("PRAGMA table_info(snapshots)").fetchall()}
+    if "financial_year" not in cols:
+        con.execute("ALTER TABLE snapshots ADD COLUMN financial_year TEXT NOT NULL DEFAULT ''")
+    if "is_historical_fy" not in cols:
+        con.execute("ALTER TABLE snapshots ADD COLUMN is_historical_fy INTEGER NOT NULL DEFAULT 0")
+    rows = con.execute("SELECT id, cutoff_date, financial_year FROM snapshots").fetchall()
+    for sid, cutoff, fy in rows:
+        if str(fy or "").strip():
+            continue
+        dt_str = str(cutoff or "").strip()[:10]
+        parts = dt_str.split("-")
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            y, m = int(parts[0]), int(parts[1])
+            start_y = y if m >= 4 else y - 1
+            inferred = f"FY{start_y % 100:02d}-{(start_y + 1) % 100:02d}"
+            con.execute("UPDATE snapshots SET financial_year=? WHERE id=?", (inferred, sid))
+
+
 MIGRATIONS: list[tuple[int, str, callable]] = [
     (1, "v1.5 baseline tables and query indexes", _migration_1_v15_baseline_indexes),
     (2, "v1.6 phase 2 normalized master/lines and audit tables", _migration_2_v16_phase2_tables),
@@ -1417,6 +1437,7 @@ MIGRATIONS: list[tuple[int, str, callable]] = [
     (21, "v3.0 forgot password requests and one-time reset codes", _migration_21_v30_password_reset_requests),
     (22, "v3.0 super admin otp_only flag and otp_challenges", _migration_22_v30_super_admin_otp),
     (23, "v3.0 super admin otp_phone for SMS/WhatsApp OTP delivery", _migration_23_v30_super_admin_otp_phone),
+    (24, "v3.0 snapshot financial_year and historical FY flag", _migration_24_v30_snapshot_financial_year),
 ]
 
 

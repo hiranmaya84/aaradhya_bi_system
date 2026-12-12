@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
 import streamlit as st
 
 from app_modules.common import csv_download
@@ -15,6 +16,11 @@ from core.formatting import format_inr
 from core.sales_calculations import (
     classify_period_customer_mix,
     compute_growth_decomposition,
+    compute_multi_fy_company_growth_and_forecast,
+    compute_multi_fy_customer_growth_and_forecast,
+    compute_multi_fy_growth_and_forecast,
+    compute_multi_fy_product_growth_and_forecast,
+    compute_quarterly_growth_and_product_demand,
     compute_sales_concentration,
     compute_sales_stability,
     compute_sales_trends,
@@ -31,7 +37,7 @@ def render_sales_intelligence_tab(
     cfg: dict,
 ) -> None:
     """Render advanced sales trend, concentration, stability, mix, and decomposition views."""
-    st.subheader("Advanced sales intelligence")
+    st.subheader(":material/analytics: Advanced sales intelligence")
     st.caption(
         "Validated invoice-level sales using mdis.FINAL (customer code AKYK excluded). "
         "Growth decomposition identifies observed associations, not causal proof."
@@ -61,7 +67,7 @@ def render_sales_intelligence_tab(
         f"{ytd['qoq_growth_pct']:+.1f}%" if ytd["qoq_growth_pct"] is not None else "N/A",
     )
 
-    st.markdown("**Sales trend view**")
+    st.markdown(":material/trending_up: Sales trend view")
     granularity = st.selectbox(
         "Trend granularity",
         ["Monthly", "Weekly", "Daily", "Quarterly"],
@@ -108,7 +114,7 @@ def render_sales_intelligence_tab(
 
     left, right = st.columns(2)
     with left:
-        st.markdown("**Top 20 customers by recorded sales**")
+        st.markdown(":material/groups: Top 20 customers by recorded sales")
         top_c = conc["top_customers"]
         if not top_c.empty:
             fig_top = px.bar(
@@ -219,3 +225,287 @@ def render_sales_intelligence_tab(
         )
     else:
         st.info("At least six complete months are needed for 3-month vs 3-month growth decomposition.")
+
+    st.divider()
+    st.subheader(":material/auto_graph: Multi-FY Growth & Revenue Prediction")
+    st.caption(
+        "Combines all uploaded Financial Year snapshots (deduplicated by latest snapshot per month) "
+        "to compare year-over-year performance and project future monthly revenue."
+    )
+    fc_horizon = st.selectbox(
+        "Forecast horizon (months ahead)",
+        [3, 6, 12],
+        index=1,
+        key="multi_fy_fc_horizon",
+    )
+    mfy = compute_multi_fy_growth_and_forecast(con, forecast_months=int(fc_horizon))
+    fy_df = mfy["fy_summary"]
+    m_all = mfy["monthly_series"]
+    fc_df = mfy["forecast"]
+
+    if fy_df.empty:
+        st.info("No monthly sales snapshots available yet.")
+        return
+
+    with st.grid(4, gap="small"):
+        st.metric("Financial Years Loaded", f"{len(fy_df):,}", border=True, height="stretch")
+        st.metric("Historical Months", f"{len(m_all):,}", border=True, height="stretch")
+        latest_yoy = fy_df["yoy_growth_pct"].dropna()
+        st.metric(
+            "Latest FY Run-Rate YoY",
+            f"{float(latest_yoy.iloc[-1]):+.1f}%" if not latest_yoy.empty else "Upload prior FY",
+            border=True,
+            height="stretch",
+        )
+        st.metric(
+            f"Projected {mfy['current_fy']} Total",
+            format_inr(mfy["projected_current_fy_sales"]),
+            delta=f"YTD {format_inr(mfy['current_fy_ytd_sales'])}",
+            delta_color="off",
+            border=True,
+            height="stretch",
+        )
+
+    c_fy, c_fc = st.columns(2, gap="medium")
+    with c_fy:
+        with st.container(border=True):
+            st.markdown("**Financial Year Comparison (Apr–Mar)**")
+            fig_fy = px.line(
+                m_all.sort_values(["financial_year", "fy_month_num"]),
+                x="fy_month_label",
+                y="sales",
+                color="financial_year",
+                markers=True,
+                labels={"fy_month_label": "Month", "sales": "Sales (₹)", "financial_year": "FY"},
+            )
+            fig_fy.update_layout(height=300, margin=dict(l=10, r=10, t=10, b=10))
+            st.plotly_chart(fig_fy, width="stretch", config={"displayModeBar": False})
+
+    with c_fc:
+        with st.container(border=True):
+            st.markdown(f"**Actual vs {fc_horizon}-Month Seasonal Prediction**")
+            fig_pred = go.Figure()
+            fig_pred.add_trace(
+                go.Scatter(
+                    x=m_all["month"],
+                    y=m_all["sales"],
+                    mode="lines+markers",
+                    name="Actual",
+                    line=dict(color="#2563EB", width=2.5),
+                )
+            )
+            if not fc_df.empty:
+                fig_pred.add_trace(
+                    go.Scatter(
+                        x=fc_df["month"],
+                        y=fc_df["predicted_sales"],
+                        mode="lines+markers",
+                        name="Predicted",
+                        line=dict(color="#16A34A", width=2.5, dash="dash"),
+                    )
+                )
+                fig_pred.add_trace(
+                    go.Scatter(
+                        x=list(fc_df["month"]) + list(fc_df["month"])[::-1],
+                        y=list(fc_df["upper_bound"]) + list(fc_df["lower_bound"])[::-1],
+                        fill="toself",
+                        fillcolor="rgba(22, 163, 74, 0.12)",
+                        line=dict(color="rgba(255,255,255,0)"),
+                        name="80% Band",
+                        showlegend=True,
+                    )
+                )
+            fig_pred.update_layout(height=300, margin=dict(l=10, r=10, t=10, b=10))
+            st.plotly_chart(fig_pred, width="stretch", config={"displayModeBar": False})
+
+    st.markdown("**Financial Year Summary**")
+    st.dataframe(
+        fy_df,
+        column_config={
+            "total_sales": st.column_config.NumberColumn("Total Sales (₹)", format="₹%.0f"),
+            "avg_monthly_sales": st.column_config.NumberColumn("Avg Monthly (₹)", format="₹%.0f"),
+            "annualized_sales": st.column_config.NumberColumn("Annualized Run-Rate (₹)", format="₹%.0f"),
+            "yoy_growth_pct": st.column_config.NumberColumn("YoY Run-Rate %", format="%.1f%%"),
+        },
+        width="stretch",
+        hide_index=True,
+    )
+    if not fc_df.empty:
+        with st.expander(f"Predicted Monthly Revenue Table ({fc_horizon} months)", expanded=False):
+            st.dataframe(
+                fc_df,
+                column_config={
+                    "predicted_sales": st.column_config.NumberColumn("Predicted (₹)", format="₹%.0f"),
+                    "lower_bound": st.column_config.NumberColumn("Low Est (₹)", format="₹%.0f"),
+                    "upper_bound": st.column_config.NumberColumn("High Est (₹)", format="₹%.0f"),
+                },
+                width="stretch",
+                hide_index=True,
+            )
+            csv_download(fc_df, f"aaradhya_revenue_forecast_{fc_horizon}m.csv", "Download forecast CSV")
+
+    def _render_entity_fy_section(res: dict, *, code_col: str, name_col: str, label: str, key_prefix: str) -> None:
+        sdf = res["summary"]
+        mdf_e = res["monthly_series"]
+        fdf_e = res["forecast"]
+        if sdf.empty:
+            st.info(f"No multi-FY {label.lower()} invoice data available yet.")
+            return
+        with st.grid(3, gap="small"):
+            st.metric(f"{label}s Tracked", f"{len(sdf):,}", border=True, height="stretch")
+            yoy_vals = sdf["yoy_run_rate_pct"].dropna()
+            st.metric(
+                f"Growing {label}s (YoY > 0%)",
+                f"{int((yoy_vals > 0).sum()):,}" if not yoy_vals.empty else "Upload prior FY",
+                border=True,
+                height="stretch",
+            )
+            st.metric(
+                f"Predicted Next {fc_horizon}m ({label}s)",
+                format_inr(float(sdf["predicted_next_sales"].sum())),
+                border=True,
+                height="stretch",
+            )
+        st.dataframe(
+            sdf,
+            column_config={
+                code_col: st.column_config.TextColumn("Code", width="small"),
+                name_col: st.column_config.TextColumn(label, width="medium"),
+                "total_sales": st.column_config.NumberColumn("Total Sales (₹)", format="₹%.0f"),
+                "prior_fy_sales": st.column_config.NumberColumn(f"Prior FY ({res['prior_fy'] or '-'})", format="₹%.0f"),
+                "current_fy_ytd": st.column_config.NumberColumn(f"Current FY ({res['current_fy'] or '-'})", format="₹%.0f"),
+                "yoy_run_rate_pct": st.column_config.NumberColumn("YoY Run-Rate %", format="%.1f%%"),
+                "predicted_next_sales": st.column_config.NumberColumn(f"Next {fc_horizon}m Pred (₹)", format="₹%.0f"),
+                "projected_current_fy": st.column_config.NumberColumn("Projected FY Total (₹)", format="₹%.0f"),
+            },
+            width="stretch",
+            height=340,
+            hide_index=True,
+        )
+        csv_download(sdf, f"aaradhya_multi_fy_{label.lower()}_forecast.csv", f"Download {label.lower()} growth & forecast CSV")
+
+        sel_code = st.selectbox(
+            f"Inspect {label} Actual vs {fc_horizon}-Month Prediction",
+            sdf[code_col].tolist(),
+            format_func=lambda c: f"{c} · {sdf.loc[sdf[code_col].eq(c), name_col].iloc[0]}",
+            key=f"{key_prefix}_pick",
+        )
+        act_e = mdf_e[mdf_e[code_col] == sel_code].sort_values("month")
+        fc_e = fdf_e[fdf_e[code_col] == sel_code].sort_values("month")
+        fig_e = go.Figure()
+        if not act_e.empty:
+            fig_e.add_trace(go.Scatter(x=act_e["month"], y=act_e["sales"], mode="lines+markers", name="Actual", line=dict(color="#2563EB", width=2.5)))
+        if not fc_e.empty:
+            fig_e.add_trace(go.Scatter(x=fc_e["month"], y=fc_e["predicted_sales"], mode="lines+markers", name="Predicted", line=dict(color="#16A34A", width=2.5, dash="dash")))
+        fig_e.update_layout(height=280, margin=dict(l=10, r=10, t=10, b=10))
+        st.plotly_chart(fig_e, width="stretch", config={"displayModeBar": False})
+
+    tab_comp_fy, tab_qtr_fy, tab_cust_fy, tab_prod_fy = st.tabs(
+        [
+            ":material/apartment: Company-Wise Growth & Forecast",
+            ":material/date_range: Quarterly Growth & Product Demands",
+            ":material/group: Customer Growth & Revenue Prediction",
+            ":material/inventory_2: Product Growth & Revenue Prediction",
+        ]
+    )
+    with tab_comp_fy:
+        comp_fy_res = compute_multi_fy_company_growth_and_forecast(
+            con, archive_dir=archive_dir, forecast_months=int(fc_horizon)
+        )
+        _render_entity_fy_section(
+            comp_fy_res,
+            code_col="company_code",
+            name_col="company_name",
+            label="Company",
+            key_prefix="mfy_comp",
+        )
+    with tab_qtr_fy:
+        qd = compute_quarterly_growth_and_product_demand(con, archive_dir=archive_dir)
+        ov_q = qd["overall_quarterly"]
+        if ov_q.empty:
+            st.info("No quarterly invoice-line data available yet.")
+        else:
+            q1, q2 = st.columns(2, gap="medium")
+            with q1:
+                fig_oq = px.bar(
+                    ov_q,
+                    x="fy_quarter",
+                    y="sales",
+                    text_auto=".2s",
+                    title="Quarterly Sales Progression (Apr–Mar Indian FY)",
+                    labels={"fy_quarter": "Quarter", "sales": "Sales (₹)"},
+                )
+                fig_oq.update_layout(height=300, margin=dict(l=10, r=10, t=36, b=10))
+                st.plotly_chart(fig_oq, width="stretch", config={"displayModeBar": False})
+            with q2:
+                st.markdown("**Overall Quarterly Growth (QoQ & YoY)**")
+                st.dataframe(
+                    ov_q,
+                    column_config={
+                        "fy_quarter": st.column_config.TextColumn("Quarter"),
+                        "sales": st.column_config.NumberColumn("Sales (₹)", format="₹%.0f"),
+                        "qoq_growth_pct": st.column_config.NumberColumn("QoQ %", format="%.1f%%"),
+                        "yoy_quarter_pct": st.column_config.NumberColumn("YoY Qtr %", format="%.1f%%"),
+                    },
+                    width="stretch",
+                    height=280,
+                    hide_index=True,
+                )
+
+            cq_df = qd["company_quarterly"]
+            if not cq_df.empty:
+                st.markdown("**Company-Wise Quarterly Sales & Growth**")
+                comp_opts = ["All Companies"] + sorted(cq_df["company_name"].dropna().unique().tolist())
+                sel_cq = st.selectbox("Filter by Company", comp_opts, key="qtr_comp_filter")
+                cq_view = cq_df if sel_cq == "All Companies" else cq_df[cq_df["company_name"] == sel_cq]
+                st.dataframe(
+                    cq_view.sort_values(["fy_quarter", "sales"], ascending=[False, False]),
+                    column_config={
+                        "sales": st.column_config.NumberColumn("Sales (₹)", format="₹%.0f"),
+                        "qoq_growth_pct": st.column_config.NumberColumn("QoQ %", format="%.1f%%"),
+                    },
+                    width="stretch",
+                    height=260,
+                    hide_index=True,
+                )
+
+            pq_sum = qd["product_quarterly_summary"]
+            pq_piv = qd["product_quarterly_pivot"]
+            if not pq_sum.empty:
+                st.markdown(
+                    f"**Quarterly Product Demands** *(Latest: `{qd.get('latest_quarter', '')}` vs Prior: `{qd.get('prev_quarter', '-')}`)*"
+                )
+                st.dataframe(
+                    pq_sum,
+                    column_config={
+                        "product_code": st.column_config.TextColumn("Code", width="small"),
+                        "product_name": st.column_config.TextColumn("Product", width="medium"),
+                        "company_name": st.column_config.TextColumn("Company", width="medium"),
+                        "latest_q_sales": st.column_config.NumberColumn(f"{qd.get('latest_quarter', 'Latest')} (₹)", format="₹%.0f"),
+                        "prev_q_sales": st.column_config.NumberColumn(f"{qd.get('prev_quarter', 'Prior')} (₹)", format="₹%.0f"),
+                        "qoq_demand_pct": st.column_config.NumberColumn("QoQ Demand %", format="%.1f%%"),
+                        "total_sales": st.column_config.NumberColumn("Total Sales (₹)", format="₹%.0f"),
+                    },
+                    width="stretch",
+                    height=340,
+                    hide_index=True,
+                )
+                csv_download(pq_piv, "aaradhya_quarterly_product_demands.csv", "Download Quarterly Product Demands CSV")
+    with tab_cust_fy:
+        cust_fy_res = compute_multi_fy_customer_growth_and_forecast(con, forecast_months=int(fc_horizon))
+        _render_entity_fy_section(
+            cust_fy_res,
+            code_col="customer_code",
+            name_col="customer_name",
+            label="Customer",
+            key_prefix="mfy_cust",
+        )
+    with tab_prod_fy:
+        prod_fy_res = compute_multi_fy_product_growth_and_forecast(con, forecast_months=int(fc_horizon))
+        _render_entity_fy_section(
+            prod_fy_res,
+            code_col="product_code",
+            name_col="product_name",
+            label="Product",
+            key_prefix="mfy_prod",
+        )

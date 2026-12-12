@@ -243,11 +243,11 @@ def test_auth_01_to_09_mandatory_auth_password_policy_and_lifecycle(
         assert not any("Disable RBAC" in b.label or "Enable RBAC" in b.label for b in at.button)
 
         # Weak password via create_user_form triggers UI error without crash
-        at.text_input[0].set_value("rep_ui")
-        at.text_input[1].set_value("Rep UI")
-        at.selectbox[0].select("Sales Representative")
-        at.text_input[2].set_value("short")
-        at.text_input[3].set_value("short")
+        [t for t in at.text_input if t.label == "Username"][0].set_value("rep_ui")
+        [t for t in at.text_input if t.label == "Display name"][0].set_value("Rep UI")
+        [s for s in at.selectbox if s.label == "Role"][0].select("Sales Representative")
+        [t for t in at.text_input if t.label.startswith("Password (")][0].set_value("short")
+        [t for t in at.text_input if t.label == "Confirm password"][0].set_value("short")
         create_btn = [b for b in at.form_submit_button if "Create user" in b.label][0]
         create_btn.click().run()
         assert not at.exception
@@ -374,7 +374,7 @@ def test_sess_01_to_06_first_admin_race_and_session_revalidation(
         at.text_input[1].set_value(STRONG_PW_A)
         at.form_submit_button[0].click().run()
         assert not at.exception
-        assert "Navigation" in [h.value for h in at.header]
+        assert any(b.label == "Sign out" for b in at.button)
 
         signout_btn = [b for b in at.button if b.label == "Sign out"][0]
         signout_btn.click().run()
@@ -916,14 +916,14 @@ def test_credentials_persist_across_app_relaunch_and_admin_recovery_flow(
         at1.text_input[1].set_value(STRONG_PW_A)
         at1.form_submit_button[0].click().run()
         assert not at1.exception
-        assert "Navigation" in [h.value for h in at1.header]
+        assert any(b.label == "Sign out" for b in at1.button)
 
         at1.radio(key="main_nav_section").set_value("Settings & Administration").run()
-        at1.text_input[0].set_value("fieldrep1")
-        at1.text_input[1].set_value("Field Rep One")
-        at1.selectbox[0].select("Sales Representative")
-        at1.text_input[2].set_value(STRONG_PW_B)
-        at1.text_input[3].set_value(STRONG_PW_B)
+        [t for t in at1.text_input if t.label == "Username"][0].set_value("fieldrep1")
+        [t for t in at1.text_input if t.label == "Display name"][0].set_value("Field Rep One")
+        [s for s in at1.selectbox if s.label == "Role"][0].select("Sales Representative")
+        [t for t in at1.text_input if t.label.startswith("Password (")][0].set_value(STRONG_PW_B)
+        [t for t in at1.text_input if t.label == "Confirm password"][0].set_value(STRONG_PW_B)
         create_btn = [b for b in at1.form_submit_button if "Create user" in b.label][0]
         create_btn.click().run()
         assert not at1.exception
@@ -932,13 +932,13 @@ def test_credentials_persist_across_app_relaunch_and_admin_recovery_flow(
         st.cache_resource.clear()
         at2 = AppTest.from_file(str(APP_PATH), default_timeout=45).run()
         assert any("Sign in required" in s.value for s in at2.subheader)
-        assert any(str(db_path) in c.value for c in at2.caption)
+        assert any(db_path.name in c.value for c in at2.caption)
 
         at2.text_input[0].set_value("AARADHYA")
         at2.text_input[1].set_value(STRONG_PW_A)
         at2.form_submit_button[0].click().run()
         assert not at2.exception
-        assert "Navigation" in [h.value for h in at2.header]
+        assert any(b.label == "Sign out" for b in at2.button)
 
         # Also verify secondary user sign-in after another relaunch
         st.cache_resource.clear()
@@ -947,6 +947,6 @@ def test_credentials_persist_across_app_relaunch_and_admin_recovery_flow(
         at3.text_input[1].set_value(STRONG_PW_B)
         at3.form_submit_button[0].click().run()
         assert not at3.exception
-        assert "Navigation" in [h.value for h in at3.header]
+        assert any(b.label == "Sign out" for b in at3.button)
     finally:
         st.cache_resource.clear()

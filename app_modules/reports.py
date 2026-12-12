@@ -360,7 +360,27 @@ def render_reports_and_alerts_section(
             key="inapp_alert_sev",
         )
         aview = all_alerts[all_alerts["status"].isin(st_f) & all_alerts["severity"].isin(sev_f)]
-        st.dataframe(aview, width="stretch", height=300, alt="In-app business alerts")
+        st.dataframe(
+            aview,
+            column_config={
+                "alert_id": st.column_config.NumberColumn("Alert #", format="%d", width="small"),
+                "severity": st.column_config.TextColumn("Severity", width="small"),
+                "alert_type": st.column_config.TextColumn("Type"),
+                "customer_code": st.column_config.TextColumn("Customer code", width="small"),
+                "customer_name": st.column_config.TextColumn("Customer"),
+                "message": st.column_config.TextColumn("Message"),
+                "status": st.column_config.TextColumn("Status", width="small"),
+                "created_at": st.column_config.TextColumn("Created"),
+                "acknowledged_at": st.column_config.TextColumn("Acknowledged"),
+                "acknowledged_by": st.column_config.TextColumn("Ack by", width="small"),
+                "dedup_key": st.column_config.TextColumn("Dedup key", width="small"),
+                "snapshot_key": st.column_config.TextColumn("Snapshot", width="small"),
+            },
+            width="stretch",
+            height=300,
+            hide_index=True,
+            alt="In-app business alerts",
+        )
 
         active_ids = all_alerts[all_alerts["status"] == "Active"]["alert_id"].tolist()
         if active_ids:
@@ -381,4 +401,19 @@ def render_reports_and_alerts_section(
         if rhist.empty:
             st.info("No reports logged yet.")
         else:
-            st.dataframe(rhist, width="stretch", alt="Report generation history")
+            st.dataframe(
+                rhist,
+                column_config={
+                    "report_id": st.column_config.NumberColumn("#", format="%d", width="small"),
+                    "generated_at": st.column_config.TextColumn("Generated"),
+                    "generated_by": st.column_config.TextColumn("By", width="small"),
+                    "report_name": st.column_config.TextColumn("Report"),
+                    "frequency": st.column_config.TextColumn("Frequency", width="small"),
+                    "snapshot_key": st.column_config.TextColumn("Snapshot", width="small"),
+                    "period_label": st.column_config.TextColumn("Period", width="small"),
+                    "export_format": st.column_config.TextColumn("Format", width="small"),
+                },
+                width="stretch",
+                hide_index=True,
+                alt="Report generation history",
+            )

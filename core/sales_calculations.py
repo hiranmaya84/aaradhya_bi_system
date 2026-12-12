@@ -756,8 +756,10 @@ def compute_sales_concentration(cust: pd.DataFrame) -> dict:
     top20_sales = float(top20["total_sales"].sum())
 
     dec = cust.copy()
-    dec["sales_delta_3m"] = pd.to_numeric(dec.get("recent3_sales", 0), errors="coerce").fillna(0.0) - pd.to_numeric(
-        dec.get("prior3_sales", 0), errors="coerce"
+    rec3 = dec["recent3_sales"] if "recent3_sales" in dec.columns else pd.Series(0.0, index=dec.index)
+    pri3 = dec["prior3_sales"] if "prior3_sales" in dec.columns else pd.Series(0.0, index=dec.index)
+    dec["sales_delta_3m"] = pd.to_numeric(rec3, errors="coerce").fillna(0.0) - pd.to_numeric(
+        pri3, errors="coerce"
     ).fillna(0.0)
     largest_declines = (
         dec[dec["sales_delta_3m"] < 0]
@@ -1500,3 +1502,865 @@ def compute_customer_profit_from_snapshot(
     agg["city"] = agg["customer_code"].map(lambda c: cust_map.get(c, ("", ""))[1])
     agg = agg[cols].sort_values("profit_amount", ascending=False).reset_index(drop=True)
     return agg
+
+
+def compute_multi_fy_growth_and_forecast(con, forecast_months: int = 6) -> dict:
+    """Aggregate deduplicated monthly sales across all FY snapshots and compute seasonal trend forecast."""
+    from core.database import infer_financial_year
+
+    rows = con.execute(
+        """SELECT ms.month, ms.sales, ms.invoices, ms.customers,
+                  s.snapshot_key, s.cutoff_date, s.id AS snap_id
+           FROM monthly_sales ms
+           JOIN snapshots s ON s.snapshot_key = ms.snapshot_key
+           ORDER BY s.cutoff_date DESC, s.id DESC"""
+    ).fetchall()
+    if not rows:
+        return {
+            "monthly_series": pd.DataFrame(),
+            "fy_summary": pd.DataFrame(),
+            "forecast": pd.DataFrame(),
+            "projected_current_fy_sales": 0.0,
+            "current_fy": "",
+        }
+
+    # Keep the latest snapshot's reading for each YYYY-MM month
+    dedup: dict[str, dict] = {}
+    for m_str, sales, inv, cust_cnt, skey, cutoff, _sid in rows:
+        m_norm = str(m_str or "").strip()[:7]
+        if len(m_norm) != 7 or m_norm in dedup:
+            continue
+        parts = m_norm.split("-")
+        if not (parts[0].isdigit() and parts[1].isdigit()):
+            continue
+        cal_m = int(parts[1])
+        fy_label = infer_financial_year(m_norm)
+        fy_m_num = (cal_m - 4) % 12 + 1  # Apr=1 .. Mar=12
+        fy_m_lbl = datetime(2000, cal_m, 1).strftime("%b")
+        dedup[m_norm] = {
+            "month": m_norm,
+            "cal_month": cal_m,
+            "financial_year": fy_label,
+            "fy_month_num": fy_m_num,
+            "fy_month_label": fy_m_lbl,
+            "sales": float(sales or 0.0),
+            "invoices": int(inv or 0),
+            "customers": int(cust_cnt or 0),
+            "source_snapshot": skey,
+        }
+
+    if not dedup:
+        return {
+            "monthly_series": pd.DataFrame(),
+            "fy_summary": pd.DataFrame(),
+            "forecast": pd.DataFrame(),
+            "projected_current_fy_sales": 0.0,
+            "current_fy": "",
+        }
+
+    mdf = pd.DataFrame(sorted(dedup.values(), key=lambda x: x["month"]))
+
+    # FY summary
+    fy_grp = (
+        mdf.groupby("financial_year", as_index=False)
+        .agg(
+            months_covered=("month", "count"),
+            total_sales=("sales", "sum"),
+            avg_monthly_sales=("sales", "mean"),
+            total_invoices=("invoices", "sum"),
+            avg_monthly_customers=("customers", "mean"),
+        )
+        .sort_values("financial_year")
+        .reset_index(drop=True)
+    )
+    fy_grp["annualized_sales"] = (fy_grp["avg_monthly_sales"] * 12.0).round(2)
+    fy_grp["yoy_growth_pct"] = (
+        fy_grp["avg_monthly_sales"].pct_change() * 100.0
+    ).round(1)
+
+    # Seasonal index by calendar month (1..12)
+    overall_mean = float(mdf["sales"].mean()) or 1.0
+    cal_means = mdf.groupby("cal_month")["sales"].mean().to_dict()
+    seasonal_idx = {m: max(0.35, min(2.5, float(cal_means.get(m, overall_mean)) / overall_mean)) for m in range(1, 13)}
+
+    deseas = np.array([float(r["sales"]) / seasonal_idx[int(r["cal_month"])] for _, r in mdf.iterrows()], dtype=float)
+    t_idx = np.arange(len(deseas), dtype=float)
+    if len(deseas) >= 3:
+        slope, intercept = np.polyfit(t_idx, deseas, 1)
+        # Dampen extreme slopes on short series
+        if len(deseas) < 8:
+            slope *= 0.5
+        fitted = intercept + slope * t_idx
+        resid_std = float(np.std(deseas - fitted))
+    else:
+        slope, intercept = 0.0, float(deseas.mean())
+        resid_std = float(deseas.mean() * 0.15)
+
+    last_ym = mdf["month"].iloc[-1]
+    ly, lm = int(last_ym[:4]), int(last_ym[5:7])
+    fc_rows = []
+    for step in range(1, max(1, int(forecast_months)) + 1):
+        nm = lm + step
+        ny = ly + (nm - 1) // 12
+        nm_cal = (nm - 1) % 12 + 1
+        ym_str = f"{ny:04d}-{nm_cal:02d}"
+        fy_lbl = infer_financial_year(ym_str)
+        base_level = max(0.0, intercept + slope * (len(deseas) - 1 + step))
+        s_idx = seasonal_idx[nm_cal]
+        pred = round(max(0.0, base_level * s_idx), 2)
+        band = round(1.28 * resid_std * s_idx, 2)
+        fc_rows.append(
+            {
+                "month": ym_str,
+                "financial_year": fy_lbl,
+                "fy_month_num": (nm_cal - 4) % 12 + 1,
+                "fy_month_label": datetime(2000, nm_cal, 1).strftime("%b"),
+                "predicted_sales": pred,
+                "lower_bound": round(max(0.0, pred - band), 2),
+                "upper_bound": round(pred + band, 2),
+                "seasonal_index": round(s_idx, 2),
+            }
+        )
+    fc_df = pd.DataFrame(fc_rows)
+
+    current_fy = str(mdf["financial_year"].iloc[-1])
+    ytd_actual = float(mdf.loc[mdf["financial_year"] == current_fy, "sales"].sum())
+    rem_fc = float(fc_df.loc[fc_df["financial_year"] == current_fy, "predicted_sales"].sum()) if not fc_df.empty else 0.0
+
+    return {
+        "monthly_series": mdf,
+        "fy_summary": fy_grp,
+        "forecast": fc_df,
+        "current_fy": current_fy,
+        "current_fy_ytd_sales": round(ytd_actual, 2),
+        "projected_current_fy_sales": round(ytd_actual + rem_fc, 2),
+    }
+
+
+def _compute_entity_fy_growth_and_forecast(
+    entity_monthly_df: pd.DataFrame,
+    *,
+    code_col: str,
+    name_col: str,
+    forecast_months: int = 6,
+    top_n: int = 100,
+) -> dict:
+    """Shared Multi-FY YoY growth and seasonal linear forecast helper for Customer or Product series."""
+    from core.database import infer_financial_year
+
+    if entity_monthly_df is None or entity_monthly_df.empty:
+        return {"summary": pd.DataFrame(), "monthly_series": pd.DataFrame(), "forecast": pd.DataFrame(), "current_fy": "", "prior_fy": ""}
+
+    df = entity_monthly_df.copy()
+    df["cal_month"] = df["month"].str.slice(5, 7).astype(int)
+    df["financial_year"] = df["month"].map(infer_financial_year)
+    all_fys = sorted(df["financial_year"].dropna().unique().tolist())
+    current_fy = all_fys[-1] if all_fys else ""
+    prior_fy = all_fys[-2] if len(all_fys) >= 2 else ""
+
+    last_ym = str(df["month"].max())
+    ly, lm = int(last_ym[:4]), int(last_ym[5:7])
+
+    # Keep top_n entities by total historical sales for fast, responsive UI rendering
+    top_codes = (
+        df.groupby(code_col)["sales"]
+        .sum()
+        .sort_values(ascending=False)
+        .head(max(1, int(top_n)))
+        .index.tolist()
+    )
+    df = df[df[code_col].isin(top_codes)].copy()
+
+    summary_rows = []
+    fc_rows = []
+    for ecode, grp in df.groupby(code_col):
+        grp = grp.sort_values("month")
+        ename = str(grp[name_col].iloc[-1] or ecode)
+        tot_sales = float(grp["sales"].sum())
+        fy_map = grp.groupby("financial_year")["sales"].sum().to_dict()
+        fy_months = grp.groupby("financial_year")["month"].nunique().to_dict()
+        curr_val = float(fy_map.get(current_fy, 0.0))
+        prev_val = float(fy_map.get(prior_fy, 0.0)) if prior_fy else 0.0
+        curr_run = curr_val / max(1, int(fy_months.get(current_fy, 1))) * 12.0 if current_fy in fy_map else 0.0
+        prev_run = prev_val / max(1, int(fy_months.get(prior_fy, 1))) * 12.0 if prior_fy and prior_fy in fy_map else 0.0
+        yoy_pct = round(((curr_run - prev_run) / prev_run * 100.0), 1) if prev_run > 0 else np.nan
+
+        mean_val = float(grp["sales"].mean()) or 1.0
+        cal_means = grp.groupby("cal_month")["sales"].mean().to_dict()
+        s_idx_map = {m: max(0.35, min(2.5, float(cal_means.get(m, mean_val)) / mean_val)) for m in range(1, 13)}
+        deseas = np.array([float(r["sales"]) / s_idx_map[int(r["cal_month"])] for _, r in grp.iterrows()], dtype=float)
+        if len(deseas) >= 3:
+            t_idx = np.arange(len(deseas), dtype=float)
+            slope, intercept = np.polyfit(t_idx, deseas, 1)
+            if len(deseas) < 8:
+                slope *= 0.5
+        else:
+            slope, intercept = 0.0, float(deseas.mean())
+
+        pred_horizon_sum = 0.0
+        rem_curr_fy_sum = 0.0
+        for step in range(1, max(1, int(forecast_months)) + 1):
+            nm = lm + step
+            ny = ly + (nm - 1) // 12
+            nm_cal = (nm - 1) % 12 + 1
+            ym_str = f"{ny:04d}-{nm_cal:02d}"
+            fy_lbl = infer_financial_year(ym_str)
+            base_lvl = max(0.0, intercept + slope * (len(deseas) - 1 + step))
+            pred = round(max(0.0, base_lvl * s_idx_map[nm_cal]), 2)
+            pred_horizon_sum += pred
+            if fy_lbl == current_fy:
+                rem_curr_fy_sum += pred
+            fc_rows.append(
+                {
+                    code_col: ecode,
+                    name_col: ename,
+                    "month": ym_str,
+                    "financial_year": fy_lbl,
+                    "predicted_sales": pred,
+                }
+            )
+
+        summary_rows.append(
+            {
+                code_col: ecode,
+                name_col: ename,
+                "fys_active": int(grp["financial_year"].nunique()),
+                "months_active": int(grp["month"].nunique()),
+                "total_sales": round(tot_sales, 2),
+                "prior_fy_sales": round(prev_val, 2),
+                "current_fy_ytd": round(curr_val, 2),
+                "yoy_run_rate_pct": yoy_pct,
+                "predicted_next_sales": round(pred_horizon_sum, 2),
+                "projected_current_fy": round(curr_val + rem_curr_fy_sum, 2),
+            }
+        )
+
+    sum_df = pd.DataFrame(summary_rows).sort_values("predicted_next_sales", ascending=False).reset_index(drop=True)
+    return {
+        "summary": sum_df,
+        "monthly_series": df.sort_values([code_col, "month"]).reset_index(drop=True),
+        "forecast": pd.DataFrame(fc_rows),
+        "current_fy": current_fy,
+        "prior_fy": prior_fy,
+    }
+
+
+def compute_multi_fy_customer_growth_and_forecast(
+    con,
+    forecast_months: int = 6,
+    top_n: int = 100,
+) -> dict:
+    """Compute per-customer Multi-FY YoY growth and revenue predictions across all snapshots."""
+    rows = con.execute(
+        """SELECT inv.invoice_key, inv.customer_code, SUBSTR(inv.invoice_date, 1, 7) AS ym,
+                  COALESCE(inv.final_amount, 0) AS amt
+           FROM invoice_sales inv
+           JOIN snapshots s ON s.snapshot_key = inv.snapshot_key
+           WHERE LENGTH(inv.invoice_date) >= 7
+           ORDER BY s.cutoff_date DESC, s.id DESC"""
+    ).fetchall()
+    if not rows:
+        return {"summary": pd.DataFrame(), "monthly_series": pd.DataFrame(), "forecast": pd.DataFrame(), "current_fy": "", "prior_fy": ""}
+
+    # Deduplicate by invoice_key (latest snapshot wins)
+    seen_inv: set[str] = set()
+    agg_map: dict[tuple[str, str], float] = {}
+    for ikey, ccode, ym, amt in rows:
+        if not ikey or ikey in seen_inv:
+            continue
+        seen_inv.add(ikey)
+        cc = str(ccode or "").strip().upper()
+        ym_s = str(ym or "").strip()
+        if not cc or cc == "AKYK" or len(ym_s) != 7 or not (ym_s[:4].isdigit() and ym_s[5:7].isdigit()):
+            continue
+        agg_map[(cc, ym_s)] = agg_map.get((cc, ym_s), 0.0) + float(amt or 0.0)
+
+    if not agg_map:
+        return {"summary": pd.DataFrame(), "monthly_series": pd.DataFrame(), "forecast": pd.DataFrame(), "current_fy": "", "prior_fy": ""}
+
+    cname_map: dict[str, str] = {}
+    try:
+        import json
+
+        for c_code, c_name in con.execute(
+            "SELECT code, customer_name FROM customers WHERE customer_name IS NOT NULL AND TRIM(customer_name) != ''"
+        ).fetchall():
+            cc_up = str(c_code or "").strip().upper()
+            if cc_up:
+                cname_map[cc_up] = str(c_name).strip()
+        for (payload_raw,) in con.execute(
+            """SELECT cm.payload FROM customer_metrics cm
+               JOIN snapshots s ON s.snapshot_key = cm.snapshot_key
+               ORDER BY s.cutoff_date ASC, s.id ASC"""
+        ).fetchall():
+            obj = json.loads(payload_raw)
+            c_code = str(obj.get("code") or "").strip().upper()
+            c_name = str(obj.get("customer_name") or "").strip()
+            if c_code and c_name:
+                cname_map[c_code] = c_name
+    except Exception:
+        pass
+
+    ent_df = pd.DataFrame(
+        [
+            {"customer_code": cc, "customer_name": cname_map.get(cc, cc), "month": ym, "sales": round(val, 2)}
+            for (cc, ym), val in agg_map.items()
+        ]
+    )
+    return _compute_entity_fy_growth_and_forecast(
+        ent_df,
+        code_col="customer_code",
+        name_col="customer_name",
+        forecast_months=forecast_months,
+        top_n=top_n,
+    )
+
+
+def compute_multi_fy_product_growth_and_forecast(
+    con,
+    forecast_months: int = 6,
+    top_n: int = 100,
+) -> dict:
+    """Compute per-product Multi-FY YoY growth and revenue predictions across all snapshots."""
+    # Pick the latest snapshot_key for each YYYY-MM present in invoice_lines
+    month_snap_rows = con.execute(
+        """SELECT DISTINCT SUBSTR(il.invoice_date, 1, 7) AS ym, s.snapshot_key
+           FROM invoice_lines il
+           JOIN snapshots s ON s.snapshot_key = il.snapshot_key
+           WHERE LENGTH(il.invoice_date) >= 7
+           ORDER BY s.cutoff_date DESC, s.id DESC"""
+    ).fetchall()
+    if not month_snap_rows:
+        return {"summary": pd.DataFrame(), "monthly_series": pd.DataFrame(), "forecast": pd.DataFrame(), "current_fy": "", "prior_fy": ""}
+
+    ym_to_snap: dict[str, str] = {}
+    for ym, skey in month_snap_rows:
+        ym_s = str(ym or "").strip()
+        if len(ym_s) == 7 and ym_s[:4].isdigit() and ym_s[5:7].isdigit() and ym_s not in ym_to_snap:
+            ym_to_snap[ym_s] = str(skey)
+
+    agg_map: dict[tuple[str, str], float] = {}
+    pname_map: dict[str, str] = {}
+    for ym_s, skey in ym_to_snap.items():
+        lines = con.execute(
+            """SELECT product_code, MAX(product_name) AS pname, SUM(COALESCE(line_amount, 0)) AS amt
+               FROM invoice_lines
+               WHERE snapshot_key=? AND SUBSTR(invoice_date, 1, 7)=?
+               GROUP BY product_code""",
+            (skey, ym_s),
+        ).fetchall()
+        for pcode, pname, amt in lines:
+            pc = str(pcode or "").strip().upper()
+            if not pc:
+                continue
+            if pname and str(pname).strip():
+                pname_map[pc] = str(pname).strip()
+            agg_map[(pc, ym_s)] = agg_map.get((pc, ym_s), 0.0) + float(amt or 0.0)
+
+    if not agg_map:
+        return {"summary": pd.DataFrame(), "monthly_series": pd.DataFrame(), "forecast": pd.DataFrame(), "current_fy": "", "prior_fy": ""}
+
+    ent_df = pd.DataFrame(
+        [
+            {"product_code": pc, "product_name": pname_map.get(pc, pc), "month": ym, "sales": round(val, 2)}
+            for (pc, ym), val in agg_map.items()
+        ]
+    )
+    return _compute_entity_fy_growth_and_forecast(
+        ent_df,
+        code_col="product_code",
+        name_col="product_name",
+        forecast_months=forecast_months,
+        top_n=top_n,
+    )
+
+
+def compute_bi_kpi_justification_scorecard(
+    con,
+    archive_dir,
+    selected_snapshot,
+    cust_df: pd.DataFrame,
+    monthly_df: pd.DataFrame,
+    cfg: dict,
+) -> dict:
+    """Compute the 6-pillar Executive KPI Justification Scorecard including walk-forward forecast backtest."""
+    from pathlib import Path
+    from core.database import (
+        load_field_visits,
+        load_invoices,
+    )
+    from core.financial_reconciliation import (
+        load_collection_commitments,
+        load_financial_customer_metrics,
+        load_financial_reconciliation_runs,
+    )
+    from core.formatting import format_inr
+    from core.inventory_intelligence import load_inventory_batches, load_inventory_products
+
+    skey = str(getattr(selected_snapshot, "snapshot_key", "") or "") if selected_snapshot is not None else ""
+    cutoff_str = str(getattr(selected_snapshot, "cutoff_date", "") or "") if selected_snapshot is not None else ""
+    eff_arch = Path(archive_dir) if archive_dir is not None else Path("snapshots")
+
+    # 1. Forecast Accuracy (Walk-Forward Backtest) & FY Pace
+    mfy = compute_multi_fy_growth_and_forecast(con, forecast_months=6)
+    m_all = mfy["monthly_series"]
+    fy_df = mfy["fy_summary"]
+    backtest_rows = []
+    mape_pct = None
+    bias_pct = None
+    hit_rate_pct = None
+    if not m_all.empty and len(m_all) >= 6:
+        k = min(3, len(m_all) - 3)
+        for idx in range(len(m_all) - k, len(m_all)):
+            train = m_all.iloc[:idx]
+            actual_row = m_all.iloc[idx]
+            overall_mean = float(train["sales"].mean()) or 1.0
+            cal_means = train.groupby("cal_month")["sales"].mean().to_dict()
+            s_idx = {m: max(0.35, min(2.5, float(cal_means.get(m, overall_mean)) / overall_mean)) for m in range(1, 13)}
+            deseas = np.array([float(r["sales"]) / s_idx[int(r["cal_month"])] for _, r in train.iterrows()], dtype=float)
+            t_idx = np.arange(len(deseas), dtype=float)
+            slope, intercept = np.polyfit(t_idx, deseas, 1)
+            if len(deseas) < 8:
+                slope *= 0.5
+            resid_std = float(np.std(deseas - (intercept + slope * t_idx)))
+            cm = int(actual_row["cal_month"])
+            pred = round(max(0.0, (intercept + slope * len(deseas)) * s_idx[cm]), 2)
+            band = round(1.28 * resid_std * s_idx[cm], 2)
+            act = float(actual_row["sales"])
+            err_pct = round(abs(act - pred) / act * 100.0, 1) if act > 0 else 0.0
+            in_band = (pred - band) <= act <= (pred + band)
+            backtest_rows.append(
+                {
+                    "month": str(actual_row["month"]),
+                    "actual_sales": round(act, 2),
+                    "predicted_sales": pred,
+                    "error_pct": err_pct,
+                    "in_80_band": in_band,
+                }
+            )
+        bt_df = pd.DataFrame(backtest_rows)
+        mape_pct = round(float(bt_df["error_pct"].mean()), 1)
+        tot_act = float(bt_df["actual_sales"].sum())
+        tot_pred = float(bt_df["predicted_sales"].sum())
+        bias_pct = round(((tot_act - tot_pred) / tot_act * 100.0), 1) if tot_act > 0 else 0.0
+        hit_rate_pct = round(float(bt_df["in_80_band"].mean() * 100.0), 1)
+    else:
+        bt_df = pd.DataFrame(columns=["month", "actual_sales", "predicted_sales", "error_pct", "in_80_band"])
+
+    fy_target = 10800000.0  # Default ₹9L x 12 = ₹1.08 Cr
+    try:
+        trow = con.execute(
+            "SELECT COALESCE(MAX(target_sales), 0) FROM sales_targets WHERE UPPER(period_type) LIKE '%YEAR%' OR UPPER(period_type) LIKE '%FY%'"
+        ).fetchone()
+        if trow and float(trow[0] or 0) > 0:
+            fy_target = float(trow[0])
+    except Exception:
+        pass
+    proj_fy = float(mfy.get("projected_current_fy_sales") or 0.0)
+    fy_pace_pct = round((proj_fy / fy_target * 100.0), 1) if fy_target > 0 else 0.0
+
+    # 2. Multi-FY Growth & Revenue Quality
+    yoy_series = fy_df["yoy_growth_pct"].dropna() if not fy_df.empty else pd.Series(dtype=float)
+    yoy_run_rate_pct = round(float(yoy_series.iloc[-1]), 1) if not yoy_series.empty else None
+    conc = compute_sales_concentration(cust_df) if cust_df is not None and not cust_df.empty else {"top_10_share_pct": 0.0}
+    invdf = load_invoices(con, skey) if skey else pd.DataFrame()
+    thresholds = (cfg or {}).get("thresholds", {})
+    cadence = (
+        compute_customer_reorder_cadence(
+            cust_df,
+            invdf,
+            cutoff_str,
+            overdue_factor=float(thresholds.get("reorder_overdue_factor", 1.5)),
+            min_invoices=int(thresholds.get("reorder_min_invoices", 3)),
+        )
+        if cust_df is not None and not cust_df.empty and not invdf.empty
+        else {"summary": {"early_churn_risk": 0, "overdue_reorder": 0}}
+    )
+
+    # 3. Profitability & Margin
+    prof_df = (
+        compute_customer_profit_from_snapshot(con, eff_arch, selected_snapshot, cust_df)
+        if selected_snapshot is not None
+        else pd.DataFrame()
+    )
+    tot_sold_p = float(prof_df["sold_amount"].sum()) if not prof_df.empty else 0.0
+    tot_prof = float(prof_df["profit_amount"].sum()) if not prof_df.empty else 0.0
+    gross_margin_pct = round((tot_prof / tot_sold_p * 100.0), 2) if tot_sold_p > 0 else 0.0
+    neg_margin_cnt = int((prof_df["profit_amount"] < 0).sum()) if not prof_df.empty else 0
+    neg_margin_loss = round(float(prof_df.loc[prof_df["profit_amount"] < 0, "profit_amount"].sum()), 2) if not prof_df.empty else 0.0
+
+    # 4. Credit Health & Working Capital
+    fin_runs = load_financial_reconciliation_runs(con)
+    fin_metrics = load_financial_customer_metrics(con, int(fin_runs.iloc[0]["run_id"])) if not fin_runs.empty else pd.DataFrame()
+    reconciled_pct = 0.0
+    overdue_gt_60 = 0.0
+    overdue_gt_90 = 0.0
+    if not fin_metrics.empty:
+        reconciled_pct = round(
+            float((fin_metrics["reconciliation_status"] == "Reconciled").mean() * 100.0), 1
+        ) if "reconciliation_status" in fin_metrics.columns else 0.0
+        overdue_gt_60 = round(
+            float(
+                (
+                    pd.to_numeric(fin_metrics.get("bucket_61_90", 0), errors="coerce").fillna(0.0)
+                    + pd.to_numeric(fin_metrics.get("bucket_90_plus", 0), errors="coerce").fillna(0.0)
+                ).sum()
+            ),
+            2,
+        )
+        overdue_gt_90 = round(float(pd.to_numeric(fin_metrics.get("bucket_90_plus", 0), errors="coerce").fillna(0.0).sum()), 2)
+    comms = load_collection_commitments(con)
+    comm_fulfil_pct = None
+    if not comms.empty and "status" in comms.columns:
+        closed_c = comms[comms["status"].isin(["Fulfilled", "Broken", "Partially Fulfilled"])]
+        if not closed_c.empty:
+            comm_fulfil_pct = round(float((closed_c["status"] == "Fulfilled").mean() * 100.0), 1)
+
+    # 5. Inventory & Expiry Control
+    inv_prods = load_inventory_products(con, skey) if skey else pd.DataFrame()
+    inv_bats = load_inventory_batches(con, skey) if skey else pd.DataFrame()
+    fast_cnt = int((inv_prods["movement_class"] == "Fast moving").sum()) if not inv_prods.empty and "movement_class" in inv_prods.columns else 0
+    crit_stock_cnt = int(inv_prods["stock_alert_severity"].isin(["Critical", "High"]).sum()) if not inv_prods.empty and "stock_alert_severity" in inv_prods.columns else 0
+    near_exp_val = 0.0
+    exp_batches_cnt = 0
+    if not inv_bats.empty and "expiry_bucket" in inv_bats.columns:
+        near_mask = inv_bats["expiry_bucket"].isin(["0-30 days", "31-60 days", "61-90 days"])
+        near_exp_val = round(float(pd.to_numeric(inv_bats.loc[near_mask, "batch_value"], errors="coerce").fillna(0.0).sum()), 2)
+        exp_batches_cnt = int((inv_bats["expiry_bucket"] == "Expired").sum())
+
+    # 6. Field Force Execution
+    visits_df = load_field_visits(con)
+    completed_visits = int((visits_df["status"] == "Completed").sum()) if not visits_df.empty and "status" in visits_df.columns else 0
+    gps_verified_pct = None
+    if not visits_df.empty and "gps_status" in visits_df.columns:
+        gps_tracked = visits_df[visits_df["gps_status"].isin(["In-Geofence", "Outside-Geofence"])]
+        if not gps_tracked.empty:
+            gps_verified_pct = round(float((gps_tracked["gps_status"] == "In-Geofence").mean() * 100.0), 1)
+    act_rows = con.execute("SELECT status, due_date, updated_at FROM actions").fetchall()
+    sla_pct = None
+    if act_rows:
+        closed_act = [r for r in act_rows if str(r[0]) in ("Completed", "Closed")]
+        if closed_act:
+            on_time = sum(1 for _st, dd, ua in closed_act if not dd or str(ua or "")[:10] <= str(dd)[:10])
+            sla_pct = round(on_time / len(closed_act) * 100.0, 1)
+
+    scorecard_rows = [
+        {"Pillar": "1. Forecast Accuracy", "KPI": "Walk-Forward MAPE %", "Value": f"{mape_pct:.1f}%" if mape_pct is not None else "Need >=6m", "Target": "< 10.0%", "Status": "Green" if mape_pct is not None and mape_pct < 10 else ("Amber" if mape_pct is not None else "Pending")},
+        {"Pillar": "1. Forecast Accuracy", "KPI": "80% Prediction Band Hit Rate", "Value": f"{hit_rate_pct:.1f}%" if hit_rate_pct is not None else "Need >=6m", "Target": ">= 80.0%", "Status": "Green" if hit_rate_pct is not None and hit_rate_pct >= 80 else "Amber"},
+        {"Pillar": "1. Forecast Accuracy", "KPI": "Projected FY Target Pace", "Value": f"{fy_pace_pct:.1f}% ({format_inr(proj_fy)})", "Target": ">= 100.0%", "Status": "Green" if fy_pace_pct >= 100 else "Amber"},
+        {"Pillar": "2. Multi-FY Growth", "KPI": "YoY Annualized Run-Rate Growth", "Value": f"{yoy_run_rate_pct:+.1f}%" if yoy_run_rate_pct is not None else "Upload prior FY", "Target": "> 0.0%", "Status": "Green" if yoy_run_rate_pct is not None and yoy_run_rate_pct > 0 else "Amber"},
+        {"Pillar": "2. Multi-FY Growth", "KPI": "Top-10 Customer Concentration", "Value": f"{conc['top_10_share_pct']:.1f}%", "Target": "< 50.0%", "Status": "Green" if conc["top_10_share_pct"] < 50 else "Amber"},
+        {"Pillar": "2. Multi-FY Growth", "KPI": "Early Churn / Overdue Reorder", "Value": f"{cadence['summary']['early_churn_risk']:,} / {cadence['summary']['overdue_reorder']:,}", "Target": "Minimize", "Status": "Amber" if cadence["summary"]["early_churn_risk"] > 0 else "Green"},
+        {"Pillar": "3. Profitability (Admin)", "KPI": "Net Gross Profit & Margin %", "Value": f"{format_inr(tot_prof)} ({gross_margin_pct:.2f}%)", "Target": ">= 15.0%", "Status": "Green" if gross_margin_pct >= 15 else "Amber"},
+        {"Pillar": "3. Profitability (Admin)", "KPI": "Negative-Margin Customers", "Value": f"{neg_margin_cnt:,} ({format_inr(neg_margin_loss)})", "Target": "0", "Status": "Green" if neg_margin_cnt == 0 else "Red"},
+        {"Pillar": "4. Credit Health", "KPI": "Ledger Reconciliation Coverage", "Value": f"{reconciled_pct:.1f}%", "Target": "100.0%", "Status": "Green" if reconciled_pct >= 95 else "Amber"},
+        {"Pillar": "4. Credit Health", "KPI": ">60d / >90d Overdue Exposure", "Value": f"{format_inr(overdue_gt_60)} / {format_inr(overdue_gt_90)}", "Target": "₹0 >60d", "Status": "Green" if overdue_gt_60 == 0 else "Red"},
+        {"Pillar": "4. Credit Health", "KPI": "Promise-to-Pay Fulfilment %", "Value": f"{comm_fulfil_pct:.1f}%" if comm_fulfil_pct is not None else "No closed promises", "Target": ">= 80.0%", "Status": "Green" if comm_fulfil_pct is not None and comm_fulfil_pct >= 80 else "Amber"},
+        {"Pillar": "5. Inventory & Expiry", "KPI": "Fast-Moving SKUs / Critical Alerts", "Value": f"{fast_cnt:,} / {crit_stock_cnt:,}", "Target": "0 Critical", "Status": "Green" if crit_stock_cnt == 0 else "Amber"},
+        {"Pillar": "5. Inventory & Expiry", "KPI": "Near-Expiry (<=90d) Value / Expired", "Value": f"{format_inr(near_exp_val)} / {exp_batches_cnt:,} batches", "Target": "Clear <=90d", "Status": "Green" if exp_batches_cnt == 0 and near_exp_val == 0 else "Amber"},
+        {"Pillar": "6. Field Execution", "KPI": "Completed Visits / On-Time Task SLA", "Value": f"{completed_visits:,} / {sla_pct:.1f}%" if sla_pct is not None else f"{completed_visits:,} / N/A", "Target": ">= 95.0% SLA", "Status": "Green" if sla_pct is not None and sla_pct >= 95 else "Amber"},
+        {"Pillar": "6. Field Execution", "KPI": "GPS Geofence Verified Visits %", "Value": f"{gps_verified_pct:.1f}%" if gps_verified_pct is not None else "No GPS logs", "Target": ">= 90.0%", "Status": "Green" if gps_verified_pct is not None and gps_verified_pct >= 90 else "Amber"},
+    ]
+
+    return {
+        "mape_pct": mape_pct,
+        "bias_pct": bias_pct,
+        "hit_rate_pct": hit_rate_pct,
+        "backtest_df": bt_df,
+        "projected_fy_sales": proj_fy,
+        "fy_target": fy_target,
+        "fy_pace_pct": fy_pace_pct,
+        "yoy_run_rate_pct": yoy_run_rate_pct,
+        "gross_profit": tot_prof,
+        "gross_margin_pct": gross_margin_pct,
+        "neg_margin_cnt": neg_margin_cnt,
+        "overdue_gt_60": overdue_gt_60,
+        "overdue_gt_90": overdue_gt_90,
+        "near_exp_val": near_exp_val,
+        "scorecard_df": pd.DataFrame(scorecard_rows),
+    }
+
+
+def load_product_company_map(con, archive_dir=None) -> dict[str, tuple[str, str]]:
+    """Map product_code -> (company_code, company_name) from saletype.csv (SGCODE='ZZZZZZ'), catalog gcode, and products."""
+    import csv
+    import io
+    import zipfile
+    from pathlib import Path
+
+    gcode_to_name: dict[str, str] = {}
+    arch_path = Path(archive_dir) if archive_dir is not None else Path("snapshots")
+    if arch_path.exists():
+        for zpath in sorted(arch_path.glob("*.zip")):
+            try:
+                with zipfile.ZipFile(zpath) as zf:
+                    st_files = [n for n in zf.namelist() if n.lower().endswith("/saletype.csv") or n.lower() == "saletype.csv"]
+                    if not st_files:
+                        continue
+                    raw = zf.read(st_files[0]).decode("utf-8", "replace")
+                    for row in csv.DictReader(io.StringIO(raw)):
+                        if str(row.get("SGCODE") or "").strip().upper() == "ZZZZZZ":
+                            sc = str(row.get("SCODE") or "").strip().upper()
+                            sn = str(row.get("SNAME") or row.get("PARNAM") or sc).strip()
+                            if sc and sn:
+                                gcode_to_name[sc] = sn
+            except Exception:
+                continue
+
+    prod_map: dict[str, tuple[str, str]] = {}
+    try:
+        for pcode, gcode in con.execute(
+            """SELECT p.product_code, p.gcode
+               FROM product_commercial_catalog p
+               JOIN snapshots s ON s.snapshot_key = p.snapshot_key
+               ORDER BY s.cutoff_date ASC, s.id ASC"""
+        ).fetchall():
+            pc = str(pcode or "").strip().upper()
+            gc = str(gcode or "").strip().upper()
+            if pc and gc:
+                prod_map[pc] = (gc, gcode_to_name.get(gc, gc))
+    except Exception:
+        pass
+
+    try:
+        for pcode, mfr, brand in con.execute(
+            "SELECT code, manufacturer, brand FROM products"
+        ).fetchall():
+            pc = str(pcode or "").strip().upper()
+            if not pc or pc in prod_map:
+                continue
+            cname = str(mfr or brand or "").strip()
+            if cname:
+                prod_map[pc] = (cname.upper()[:16], cname)
+    except Exception:
+        pass
+    return prod_map
+
+
+def _dedup_invoice_lines_by_month(con) -> tuple[dict[str, str], list[tuple[str, str, str, float, str]]]:
+    """Return (ym_to_snap, [(ym, product_code, product_name, line_amount, invoice_key), ...]) deduplicated by latest snapshot per YYYY-MM."""
+    month_snap_rows = con.execute(
+        """SELECT DISTINCT SUBSTR(il.invoice_date, 1, 7) AS ym, s.snapshot_key
+           FROM invoice_lines il
+           JOIN snapshots s ON s.snapshot_key = il.snapshot_key
+           WHERE LENGTH(il.invoice_date) >= 7
+           ORDER BY s.cutoff_date DESC, s.id DESC"""
+    ).fetchall()
+    ym_to_snap: dict[str, str] = {}
+    for ym, skey in month_snap_rows:
+        ym_s = str(ym or "").strip()
+        if len(ym_s) == 7 and ym_s[:4].isdigit() and ym_s[5:7].isdigit() and ym_s not in ym_to_snap:
+            ym_to_snap[ym_s] = str(skey)
+    return ym_to_snap, []
+
+
+def _ym_to_fy_quarter(ym: str) -> str:
+    """Convert YYYY-MM to Indian Financial Quarter label like 'FY25-26 Q1'."""
+    from core.database import infer_financial_year
+
+    fy = infer_financial_year(ym)
+    if not fy or len(ym) < 7:
+        return ""
+    cal_m = int(ym[5:7])
+    q_num = ((cal_m - 4) % 12) // 3 + 1
+    return f"{fy} Q{q_num}"
+
+
+def compute_multi_fy_company_growth_and_forecast(
+    con,
+    archive_dir=None,
+    forecast_months: int = 6,
+    top_n: int = 100,
+) -> dict:
+    """Compute Company-wise (manufacturer/brand) Multi-FY sales, YoY growth, and seasonal revenue predictions."""
+    ym_to_snap, _ = _dedup_invoice_lines_by_month(con)
+    if not ym_to_snap:
+        return {"summary": pd.DataFrame(), "monthly_series": pd.DataFrame(), "forecast": pd.DataFrame(), "current_fy": "", "prior_fy": ""}
+
+    comp_map = load_product_company_map(con, archive_dir=archive_dir)
+    agg_map: dict[tuple[str, str], float] = {}
+    cname_map: dict[str, str] = {}
+
+    for ym_s, skey in ym_to_snap.items():
+        rows = con.execute(
+            """SELECT product_code, SUM(COALESCE(line_amount, 0)) AS amt
+               FROM invoice_lines
+               WHERE snapshot_key=? AND SUBSTR(invoice_date, 1, 7)=?
+               GROUP BY product_code""",
+            (skey, ym_s),
+        ).fetchall()
+        for pcode, amt in rows:
+            pc = str(pcode or "").strip().upper()
+            cc, cname = comp_map.get(pc, ("UNASSIGNED", "Unassigned Company"))
+            cname_map[cc] = cname
+            agg_map[(cc, ym_s)] = agg_map.get((cc, ym_s), 0.0) + float(amt or 0.0)
+
+    if not agg_map:
+        return {"summary": pd.DataFrame(), "monthly_series": pd.DataFrame(), "forecast": pd.DataFrame(), "current_fy": "", "prior_fy": ""}
+
+    ent_df = pd.DataFrame(
+        [
+            {"company_code": cc, "company_name": cname_map.get(cc, cc), "month": ym, "sales": round(val, 2)}
+            for (cc, ym), val in agg_map.items()
+        ]
+    )
+    return _compute_entity_fy_growth_and_forecast(
+        ent_df,
+        code_col="company_code",
+        name_col="company_name",
+        forecast_months=forecast_months,
+        top_n=top_n,
+    )
+
+
+def compute_quarterly_growth_and_product_demand(
+    con,
+    archive_dir=None,
+    top_n: int = 100,
+) -> dict:
+    """Compute overall & company quarterly growth plus quarterly product demand across all snapshots."""
+    ym_to_snap, _ = _dedup_invoice_lines_by_month(con)
+    if not ym_to_snap:
+        return {
+            "overall_quarterly": pd.DataFrame(),
+            "company_quarterly": pd.DataFrame(),
+            "product_quarterly_summary": pd.DataFrame(),
+            "product_quarterly_pivot": pd.DataFrame(),
+        }
+
+    comp_map = load_product_company_map(con, archive_dir=archive_dir)
+    q_overall: dict[str, dict] = {}
+    q_comp: dict[tuple[str, str, str], float] = {}
+    q_prod: dict[tuple[str, str], dict] = {}
+    pname_map: dict[str, str] = {}
+
+    for ym_s, skey in ym_to_snap.items():
+        fy_q = _ym_to_fy_quarter(ym_s)
+        if not fy_q:
+            continue
+        ov_bucket = q_overall.setdefault(fy_q, {"sales": 0.0, "invoices": set(), "customers": set(), "skus": set()})
+        lines = con.execute(
+            """SELECT product_code, MAX(product_name) AS pname, invoice_key, customer_code,
+                      SUM(COALESCE(line_amount, 0)) AS amt
+               FROM invoice_lines
+               WHERE snapshot_key=? AND SUBSTR(invoice_date, 1, 7)=?
+               GROUP BY product_code, invoice_key, customer_code""",
+            (skey, ym_s),
+        ).fetchall()
+        for pcode, pname, ikey, ccode, amt in lines:
+            pc = str(pcode or "").strip().upper()
+            val = float(amt or 0.0)
+            if not pc:
+                continue
+            if pname and str(pname).strip():
+                pname_map[pc] = str(pname).strip()
+            ov_bucket["sales"] += val
+            if ikey:
+                ov_bucket["invoices"].add(ikey)
+            if ccode:
+                ov_bucket["customers"].add(ccode)
+            ov_bucket["skus"].add(pc)
+
+            cc, cname = comp_map.get(pc, ("UNASSIGNED", "Unassigned Company"))
+            q_comp[(cc, cname, fy_q)] = q_comp.get((cc, cname, fy_q), 0.0) + val
+
+            pb = q_prod.setdefault((pc, fy_q), {"sales": 0.0, "orders": 0, "customers": set()})
+            pb["sales"] += val
+            pb["orders"] += 1
+            if ccode:
+                pb["customers"].add(ccode)
+
+    # 1. Overall quarterly growth
+    ov_rows = []
+    for fq in sorted(q_overall.keys()):
+        b = q_overall[fq]
+        ov_rows.append(
+            {
+                "fy_quarter": fq,
+                "sales": round(b["sales"], 2),
+                "invoices": len(b["invoices"]),
+                "active_customers": len(b["customers"]),
+                "active_skus": len(b["skus"]),
+            }
+        )
+    ov_df = pd.DataFrame(ov_rows)
+    if not ov_df.empty:
+        ov_df["qoq_growth_pct"] = (ov_df["sales"].pct_change() * 100.0).round(1)
+        # YoY same-quarter growth (shift 4 quarters)
+        ov_df["yoy_quarter_pct"] = (ov_df["sales"].pct_change(4) * 100.0).round(1)
+
+    # 2. Company quarterly
+    cq_df = pd.DataFrame(
+        [
+            {"company_code": cc, "company_name": cname, "fy_quarter": fq, "sales": round(val, 2)}
+            for (cc, cname, fq), val in q_comp.items()
+        ]
+    )
+    if not cq_df.empty:
+        cq_df = cq_df.sort_values(["company_name", "fy_quarter"]).reset_index(drop=True)
+        cq_df["qoq_growth_pct"] = (cq_df.groupby("company_code")["sales"].pct_change() * 100.0).round(1)
+
+    # 3. Product quarterly demand
+    pq_rows = []
+    for (pc, fq), pb in q_prod.items():
+        _cc, cname = comp_map.get(pc, ("UNASSIGNED", "Unassigned Company"))
+        pq_rows.append(
+            {
+                "product_code": pc,
+                "product_name": pname_map.get(pc, pc),
+                "company_name": cname,
+                "fy_quarter": fq,
+                "sales": round(pb["sales"], 2),
+                "order_lines": pb["orders"],
+                "ordering_customers": len(pb["customers"]),
+            }
+        )
+    pq_raw = pd.DataFrame(pq_rows)
+    if pq_raw.empty:
+        return {
+            "overall_quarterly": ov_df,
+            "company_quarterly": cq_df,
+            "product_quarterly_summary": pd.DataFrame(),
+            "product_quarterly_pivot": pd.DataFrame(),
+        }
+
+    all_qs = sorted(pq_raw["fy_quarter"].unique().tolist())
+    latest_q = all_qs[-1]
+    prev_q = all_qs[-2] if len(all_qs) >= 2 else ""
+
+    piv = pq_raw.pivot_table(
+        index=["product_code", "product_name", "company_name"],
+        columns="fy_quarter",
+        values="sales",
+        aggfunc="sum",
+        fill_value=0.0,
+    ).reset_index()
+    piv["total_sales"] = piv[all_qs].sum(axis=1).round(2)
+    piv["latest_q_sales"] = piv[latest_q].round(2)
+    piv["prev_q_sales"] = piv[prev_q].round(2) if prev_q else 0.0
+    piv["qoq_demand_pct"] = np.where(
+        piv["prev_q_sales"] > 0,
+        ((piv["latest_q_sales"] - piv["prev_q_sales"]) / piv["prev_q_sales"] * 100.0).round(1),
+        np.nan,
+    )
+    piv["peak_quarter"] = piv[all_qs].idxmax(axis=1)
+    piv = piv.sort_values(["latest_q_sales", "total_sales"], ascending=[False, False]).head(max(1, int(top_n))).reset_index(drop=True)
+
+    sum_cols = [
+        "product_code",
+        "product_name",
+        "company_name",
+        "latest_q_sales",
+        "prev_q_sales",
+        "qoq_demand_pct",
+        "peak_quarter",
+        "total_sales",
+    ]
+    return {
+        "overall_quarterly": ov_df,
+        "company_quarterly": cq_df,
+        "product_quarterly_summary": piv[sum_cols],
+        "product_quarterly_pivot": piv[["product_code", "product_name", "company_name", *all_qs, "total_sales"]],
+        "latest_quarter": latest_q,
+        "prev_quarter": prev_q,
+    }

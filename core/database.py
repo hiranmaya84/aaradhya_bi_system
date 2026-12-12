@@ -125,6 +125,17 @@ def log_import_attempt(
     con.commit()
 
 
+def infer_financial_year(date_str: str) -> str:
+    """Infer Indian Financial Year label (Apr-Mar, e.g. 'FY25-26') from a YYYY-MM-DD or YYYY-MM string."""
+    dt = str(date_str or "").strip()[:10]
+    parts = dt.split("-")
+    if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+        y, m = int(parts[0]), int(parts[1])
+        start_y = y if m >= 4 else y - 1
+        return f"FY{start_y % 100:02d}-{(start_y + 1) % 100:02d}"
+    return ""
+
+
 def save_snapshot(
     con: sqlite3.Connection,
     archive_dir: Path,
@@ -133,6 +144,8 @@ def save_snapshot(
     raw_bytes: bytes,
     *,
     acting_user_id: int | None = None,
+    financial_year: str | None = None,
+    is_historical_fy: bool = False,
 ) -> tuple[bool, str]:
     """Persist an analysed snapshot transactionally (requires upload_snapshot permission)."""
     acting_user = require_permission(con, acting_user_id, "upload_snapshot")
@@ -155,9 +168,12 @@ def save_snapshot(
     uploaded = datetime.now().isoformat(timespec="seconds")
     snap_status = "Validated with warnings" if result["warnings"] else "Validated"
 
+    fy_label = (financial_year or "").strip() or infer_financial_year(str(result.get("cutoff") or ""))
+    hist_flag = 1 if is_historical_fy else 0
+
     try:
         con.execute(
-            "INSERT INTO snapshots(snapshot_key,source_file,sha256,uploaded_at,cutoff_date,period_start,period_end,status,methodology,audit_json,warnings_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO snapshots(snapshot_key,source_file,sha256,uploaded_at,cutoff_date,period_start,period_end,status,methodology,audit_json,warnings_json,financial_year,is_historical_fy) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 key,
                 filename,
@@ -170,6 +186,8 @@ def save_snapshot(
                 METHOD_VERSION,
                 json.dumps(result["audit"]),
                 json.dumps(result["warnings"]),
+                fy_label,
+                hist_flag,
             ),
         )
         for _, r in result["customers"].iterrows():
@@ -357,8 +375,8 @@ def delete_snapshot(
 
 
 def load_snapshots(con: sqlite3.Connection) -> pd.DataFrame:
-    """Return snapshots ordered newest-first."""
-    return pd.read_sql_query("SELECT * FROM snapshots ORDER BY uploaded_at DESC", con)
+    """Return snapshots ordered newest cutoff-date first so historical FY uploads do not displace active FY."""
+    return pd.read_sql_query("SELECT * FROM snapshots ORDER BY cutoff_date DESC, uploaded_at DESC", con)
 
 
 def load_customers(con: sqlite3.Connection, key: str) -> pd.DataFrame:

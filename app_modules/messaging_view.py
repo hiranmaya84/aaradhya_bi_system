@@ -13,6 +13,7 @@ from core.messaging_engine import (
     build_campaign_audience,
     delete_campaign_automation_rule,
     delete_message_template,
+    dispatch_aarawacrm_batch,
     dispatch_webhook_batch,
     execute_campaign_automation_rule,
     import_customer_whatsapp_numbers,
@@ -23,6 +24,8 @@ from core.messaging_engine import (
     record_message_dispatch,
     run_due_server_campaign_automations,
     save_messaging_webhook_settings,
+    sync_contacts_to_aarawacrm,
+    test_aarawacrm_connection,
     upsert_campaign_automation_rule,
     upsert_message_template,
 )
@@ -147,7 +150,38 @@ def render_messaging_campaigns_section(
             st.info("No customers match the current segment / overdue filters.")
         else:
             webhook_cfg = load_messaging_webhook_settings(con)
-            if webhook_cfg.get("webhook_enabled") and webhook_cfg.get("webhook_url") and can_manage and not is_rep:
+            use_aara = bool(
+                webhook_cfg.get("webhook_enabled")
+                and str(webhook_cfg.get("gateway_mode") or "aarawacrm") == "aarawacrm"
+                and str(webhook_cfg.get("aarawacrm_base_url") or "").strip()
+                and str(webhook_cfg.get("aarawacrm_api_key") or "").strip()
+            )
+            use_generic = bool(
+                webhook_cfg.get("webhook_enabled")
+                and str(webhook_cfg.get("gateway_mode") or "aarawacrm") != "aarawacrm"
+                and str(webhook_cfg.get("webhook_url") or "").strip()
+            )
+            if use_aara and can_manage and not is_rep:
+                c_disp, c_crm = st.columns([2, 1])
+                if c_disp.button("Dispatch batch via AaraWACRM (/api/v1/messages)", type="primary", width="stretch"):
+                    try:
+                        res = dispatch_aarawacrm_batch(
+                            con,
+                            audience.head(100),
+                            base_url=str(webhook_cfg["aarawacrm_base_url"]),
+                            api_key=str(webhook_cfg["aarawacrm_api_key"]),
+                            default_country_code=str(webhook_cfg.get("default_country_code") or "91"),
+                            actor=actor,
+                            snapshot_key=snapshot_key,
+                        )
+                        st.session_state["msg_saved_banner"] = (
+                            f"AaraWACRM batch completed: {res['sent']} sent, {res['failed']} failed, {res['skipped_no_phone']} skipped (no phone)."
+                        )
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc))
+                c_crm.link_button("Open AaraWACRM Inbox", str(webhook_cfg["aarawacrm_base_url"]), use_container_width=True)
+            elif use_generic and can_manage and not is_rep:
                 if st.button("Dispatch batch via configured Webhook API", type="primary"):
                     try:
                         res = dispatch_webhook_batch(
@@ -413,25 +447,76 @@ def render_messaging_campaigns_section(
 
         if can_manage and not is_rep:
             st.divider()
-            st.markdown("**Automated WhatsApp / SMS Webhook Gateway Settings**")
+            st.markdown("**AaraWACRM (hiranmaya84/aarawacrm) & WhatsApp Gateway Settings**")
+            st.caption(
+                "Connect your self-hosted AaraWACRM instance (`Settings → API keys → New API key` with "
+                "`messages:send` & `contacts:write` scopes) or use a generic webhook."
+            )
             wcfg = load_messaging_webhook_settings(con)
+            gw_opts = ["aarawacrm", "generic_webhook"]
+            cur_gw = str(wcfg.get("gateway_mode") or "aarawacrm")
+            if cur_gw not in gw_opts:
+                cur_gw = "aarawacrm"
             with st.form("webhook_settings_form"):
-                w_en = st.checkbox("Enable automated Webhook API batch dispatch", value=bool(wcfg.get("webhook_enabled")))
-                w_url = st.text_input("Webhook endpoint URL (https://...)", value=str(wcfg.get("webhook_url") or ""))
-                w_tok = st.text_input("Bearer token (optional)", value=str(wcfg.get("auth_token") or ""), type="password")
-                if st.form_submit_button("Save messaging gateway settings"):
+                gw_mode = st.selectbox(
+                    "Gateway provider",
+                    gw_opts,
+                    index=gw_opts.index(cur_gw),
+                    format_func=lambda m: "AaraWACRM (/api/v1 REST API)" if m == "aarawacrm" else "Generic Webhook API",
+                )
+                w_en = st.checkbox("Enable automated WhatsApp API batch & server-rule dispatch", value=bool(wcfg.get("webhook_enabled")))
+                aara_url = st.text_input(
+                    "AaraWACRM Base URL (e.g. https://crm.yourdomain.com or http://localhost:3000)",
+                    value=str(wcfg.get("aarawacrm_base_url") or ""),
+                )
+                aara_key = st.text_input(
+                    "AaraWACRM API Key (wacrm_live_...)",
+                    value=str(wcfg.get("aarawacrm_api_key") or ""),
+                    type="password",
+                )
+                w_url = st.text_input("Generic Webhook endpoint URL (if Generic Webhook)", value=str(wcfg.get("webhook_url") or ""))
+                w_tok = st.text_input("Generic Bearer token (optional)", value=str(wcfg.get("auth_token") or ""), type="password")
+                if st.form_submit_button("Save messaging gateway settings", type="primary"):
                     save_messaging_webhook_settings(
                         con,
                         {
+                            "gateway_mode": gw_mode,
                             "webhook_enabled": bool(w_en),
+                            "aarawacrm_base_url": aara_url.strip().rstrip("/"),
+                            "aarawacrm_api_key": aara_key.strip(),
                             "webhook_url": w_url.strip(),
                             "auth_token": w_tok.strip(),
                             "default_country_code": "91",
                         },
                         acting_user_id=user_id,
                     )
-                    st.session_state["msg_saved_banner"] = "Saved messaging gateway settings."
+                    st.session_state["msg_saved_banner"] = "Saved AaraWACRM & messaging gateway settings."
                     st.rerun()
+
+            t1, t2 = st.columns(2)
+            if t1.button("Test AaraWACRM Connection (GET /api/v1/me)", width="stretch"):
+                res_me = test_aarawacrm_connection(
+                    str(wcfg.get("aarawacrm_base_url") or ""),
+                    str(wcfg.get("aarawacrm_api_key") or ""),
+                )
+                if res_me.get("ok"):
+                    st.success(f"Connected to AaraWACRM! Account info: {res_me.get('data')}")
+                else:
+                    st.error(f"AaraWACRM connection failed: {res_me.get('error')}")
+            if t2.button("Sync Customer Contacts to AaraWACRM", width="stretch"):
+                try:
+                    sres = sync_contacts_to_aarawacrm(
+                        con,
+                        cust,
+                        base_url=str(wcfg.get("aarawacrm_base_url") or ""),
+                        api_key=str(wcfg.get("aarawacrm_api_key") or ""),
+                        default_country_code=str(wcfg.get("default_country_code") or "91"),
+                    )
+                    st.success(
+                        f"Contact sync complete: {sres['synced']} synced, {sres['failed']} failed, {sres['skipped_no_phone']} skipped (no phone)."
+                    )
+                except Exception as exc:
+                    st.error(str(exc))
 
     with tabs[4]:
         log_df = load_message_dispatch_log(con, limit=300)
