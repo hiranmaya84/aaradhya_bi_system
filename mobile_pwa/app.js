@@ -2120,6 +2120,171 @@
     renderBeatHub();
     renderFollowupsAndCommitments();
     renderSyncAndScorecard();
+    renderDataIntelligence();
+  }
+
+  function renderDataIntelligence() {
+    const kpiEl = document.getElementById("bi-kpi-grid");
+    const boxEl = document.getElementById("bi-charts-container");
+    const metaEl = document.getElementById("bi-offline-meta");
+    const badgeEl = document.getElementById("bi-mode-badge");
+    if (!kpiEl || !boxEl) return;
+
+    const snap = state.pack && state.pack.snapshot;
+    if (metaEl) {
+      metaEl.textContent = snap
+        ? `Cutoff ${snap.cutoff_date} • ${navigator.onLine ? "Online" : "Offline (Cached in Device)"}`
+        : "Sync once to cache analytics offline";
+    }
+    if (badgeEl) {
+      badgeEl.textContent = navigator.onLine ? "Live / Cached" : "Offline Ready";
+      badgeEl.className = navigator.onLine ? "badge ok" : "badge warn";
+    }
+
+    const di = state.pack && state.pack.data_intelligence;
+    if (!di) {
+      kpiEl.innerHTML = "";
+      boxEl.innerHTML = `<div class="card muted">Sync pack once while online to unlock offline Data Intelligence charts.</div>`;
+      return;
+    }
+
+    const ks = di.kpi_summary || {};
+    kpiEl.innerHTML = `
+      <div class="kpi"><div class="lbl">Snapshot Sales</div><div class="val">${fmtInr(ks.total_sales || 0)}</div></div>
+      <div class="kpi"><div class="lbl">Active Chemists</div><div class="val">${esc(ks.total_customers || 0)}</div></div>
+      <div class="kpi"><div class="lbl">Near-Expiry (&le;90d)</div><div class="val" style="color:var(--warn);">${fmtInr(ks.near_expiry_value || 0)}</div></div>
+      <div class="kpi"><div class="lbl">Next 6m Forecast</div><div class="val" style="color:var(--ok);">${fmtInr(ks.forecast_next_6m || 0)}</div></div>`;
+
+    const buildAreaChartSvg = (series) => {
+      if (!series || !series.length) return `<div class="muted">No monthly trend data.</div>`;
+      const W = 320, H = 135, PL = 12, PR = 12, PT = 14, PB = 24;
+      const vals = series.map((d) => Number(d.sales || 0));
+      const maxV = Math.max(...vals, 1);
+      const minV = Math.min(...vals, 0);
+      const span = Math.max(maxV - minV, 1);
+      const pts = series.map((d, i) => {
+        const x = series.length === 1 ? W / 2 : PL + (i / (series.length - 1)) * (W - PL - PR);
+        const y = PT + (1 - (Number(d.sales || 0) - minV) / span) * (H - PT - PB);
+        return { x, y, lbl: String(d.month || "").slice(2), val: Number(d.sales || 0) };
+      });
+      const lineD = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+      const areaD = `${lineD} L${pts[pts.length - 1].x.toFixed(1)},${H - PB} L${pts[0].x.toFixed(1)},${H - PB} Z`;
+      const xLabels = pts.filter((_, i) => i === 0 || i === pts.length - 1 || i === Math.floor(pts.length / 2))
+        .map((p) => `<text x="${p.x.toFixed(1)}" y="${H - 6}" text-anchor="middle" font-size="9" fill="#64748b">${esc(p.lbl)}</text>`).join("");
+      return `
+        <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">
+          <defs>
+            <linearGradient id="biRevGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#2563eb" stop-opacity="0.28"/>
+              <stop offset="100%" stop-color="#2563eb" stop-opacity="0.02"/>
+            </linearGradient>
+          </defs>
+          <path d="${areaD}" fill="url(#biRevGrad)"/>
+          <path d="${lineD}" fill="none" stroke="#2563eb" stroke-width="2.4" stroke-linecap="round"/>
+          ${pts.map((p) => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3" fill="#fff" stroke="#2563eb" stroke-width="1.8"/>`).join("")}
+          ${xLabels}
+        </svg>
+        <div class="between muted" style="font-size:0.74rem;margin-top:4px;">
+          <span>Low: ${fmtInr(minV)}</span>
+          <span>Peak: ${fmtInr(maxV)}</span>
+        </div>`;
+    };
+
+    const buildBarChartSvg = (items, labelKey, valKey, colorHex) => {
+      if (!items || !items.length) return `<div class="muted">No data available.</div>`;
+      const slice = items.slice(-6);
+      const W = 320, H = 135, PL = 10, PR = 10, PT = 16, PB = 26;
+      const maxV = Math.max(...slice.map((d) => Number(d[valKey] || 0)), 1);
+      const bw = (W - PL - PR) / slice.length;
+      return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">
+        ${slice.map((d, i) => {
+          const v = Number(d[valKey] || 0);
+          const bh = Math.max(4, (v / maxV) * (H - PT - PB));
+          const x = PL + i * bw + bw * 0.18;
+          const w = bw * 0.64;
+          const y = H - PB - bh;
+          const lbl = String(d[labelKey] || "").replace(/^FY\d+-\d+\s*/, "");
+          return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${bh.toFixed(1)}" rx="4" fill="${colorHex}"/>
+                  <text x="${(x + w / 2).toFixed(1)}" y="${H - 7}" text-anchor="middle" font-size="9" fill="#64748b">${esc(lbl)}</text>`;
+        }).join("")}
+      </svg>`;
+    };
+
+    const buildDonutSvg = (segs) => {
+      if (!segs || !segs.length) return `<div class="muted">No segment breakdown available.</div>`;
+      const palette = ["#2563eb", "#7c3aed", "#16a34a", "#f59e0b", "#0ea5e9", "#64748b"];
+      const top = segs.slice(0, 5);
+      const tot = top.reduce((s, d) => s + Number(d.sales || 0), 0) || 1;
+      const R = 36, C = 2 * Math.PI * R;
+      let offset = 0;
+      const circles = top.map((d, idx) => {
+        const pct = Number(d.sales || 0) / tot;
+        const dash = pct * C;
+        const el = `<circle cx="50" cy="50" r="${R}" fill="none" stroke="${palette[idx % palette.length]}" stroke-width="14" stroke-dasharray="${dash.toFixed(2)} ${C.toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}"/>`;
+        offset += dash;
+        return el;
+      }).join("");
+      const legend = top.map((d, idx) => `
+        <div class="between" style="font-size:0.78rem;padding:2px 0;">
+          <span><span style="display:inline-block;width:9px;height:9px;border-radius:99px;background:${palette[idx % palette.length]};margin-right:6px;"></span>${esc(d.segment)} (${esc(d.count)})</span>
+          <strong>${Math.round(Number(d.sales || 0) / tot * 100)}%</strong>
+        </div>`).join("");
+      return `<div class="row" style="gap:14px;align-items:center;">
+        <svg viewBox="0 0 100 100" width="96" height="96" style="flex-shrink:0;transform:rotate(-90deg);">
+          ${circles}
+        </svg>
+        <div style="flex:1;min-width:140px;">${legend}</div>
+      </div>`;
+    };
+
+    const buildHBarList = (items, nameKey, valKey, subFn, colorHex) => {
+      if (!items || !items.length) return `<div class="muted">No records available.</div>`;
+      const maxV = Math.max(...items.map((d) => Number(d[valKey] || 0)), 1);
+      return items.slice(0, 8).map((d) => {
+        const v = Number(d[valKey] || 0);
+        const w = Math.max(4, Math.round((v / maxV) * 100));
+        return `<div style="margin-bottom:8px;">
+          <div class="between" style="font-size:0.8rem;">
+            <strong>${esc(d[nameKey])}</strong>
+            <span>${fmtInr(v)}</span>
+          </div>
+          <div class="prog-track" style="height:6px;margin:3px 0;"><div class="prog-fill" style="width:${w}%;background:${colorHex};"></div></div>
+          ${subFn ? `<div class="muted" style="font-size:0.72rem;">${subFn(d)}</div>` : ""}
+        </div>`;
+      }).join("");
+    };
+
+    const qTrend = di.quarterly_trend || [];
+    const compList = di.company_sales || [];
+    const prodList = di.top_products_demand || [];
+    const expList = di.expiry_summary || [];
+
+    boxEl.innerHTML = `
+      <div class="card">
+        <h3>Monthly Revenue Trend (Offline Cached)</h3>
+        ${buildAreaChartSvg(di.monthly_trend || [])}
+      </div>
+      <div class="card">
+        <h3>Quarterly Sales Progression</h3>
+        ${buildBarChartSvg(qTrend, "fy_quarter", "sales", "#0f766e")}
+        ${qTrend.length ? `<div class="row" style="margin-top:6px;">${qTrend.slice(-4).map((q) => `<span class="badge">${esc(q.fy_quarter)}: ${fmtInr(q.sales || 0)}${q.qoq_growth_pct ? ` (${Number(q.qoq_growth_pct) >= 0 ? "+" : ""}${Number(q.qoq_growth_pct).toFixed(1)}%)` : ""}</span>`).join("")}</div>` : ""}
+      </div>
+      <div class="card">
+        <h3>Sales by Customer Segment</h3>
+        ${buildDonutSvg(di.segment_breakdown || [])}
+      </div>
+      <div class="card">
+        <h3>Company-Wise Sales &amp; 6m Forecast</h3>
+        ${buildHBarList(compList, "company_name", "total_sales", (c) => `Next 6m Pred: ${fmtInr(c.predicted_next_sales || 0)}${c.yoy_run_rate_pct ? ` • YoY: ${Number(c.yoy_run_rate_pct).toFixed(1)}%` : ""}`, "#2563eb")}
+      </div>
+      <div class="card">
+        <h3>Quarterly Product Demand (Top SKUs)</h3>
+        ${buildHBarList(prodList, "product_name", "latest_q_sales", (p) => `${esc(p.company_name || "")} • Peak: ${esc(p.peak_quarter || "-")}`, "#7c3aed")}
+      </div>
+      <div class="card">
+        <h3>Expiry Risk Breakdown (&le;90d)</h3>
+        ${buildHBarList(expList, "bucket", "value", (b) => `${esc(b.batches)} batches at risk`, "#d97706")}
+      </div>`;
   }
 
   function renderAdminForecast(isAdminUser) {

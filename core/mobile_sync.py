@@ -1383,6 +1383,93 @@ def build_mobile_bootstrap_payload(
         except Exception:
             admin_forecast = None
 
+    data_intelligence = None
+    try:
+        from core.sales_calculations import (
+            compute_multi_fy_company_growth_and_forecast,
+            compute_multi_fy_growth_and_forecast,
+            compute_quarterly_growth_and_product_demand,
+        )
+
+        m_rows = con.execute(
+            "SELECT month, sales, invoices, customers FROM monthly_sales WHERE snapshot_key=? ORDER BY month",
+            (key,),
+        ).fetchall()
+        monthly_trend = [
+            {"month": str(r[0]), "sales": round(float(r[1] or 0), 2), "invoices": int(r[2] or 0), "customers": int(r[3] or 0)}
+            for r in m_rows[-12:]
+        ]
+
+        seg_buckets: dict[str, dict[str, float]] = {}
+        for cr in cust_records:
+            seg = str(cr.get("segment") or cr.get("lifecycle_stage") or "Other").strip() or "Other"
+            b = seg_buckets.setdefault(seg, {"segment": seg, "count": 0, "sales": 0.0})
+            b["count"] += 1
+            b["sales"] += float(cr.get("total_sales") or 0.0)
+        segment_breakdown = sorted(
+            [
+                {"segment": k, "count": int(v["count"]), "sales": round(v["sales"], 2)}
+                for k, v in seg_buckets.items()
+            ],
+            key=lambda x: -x["sales"],
+        )
+
+        exp_buckets: dict[str, dict[str, float]] = {}
+        for eb in near_exp:
+            bname = str(eb.get("expiry_bucket") or "0-90d")
+            b = exp_buckets.setdefault(bname, {"bucket": bname, "batches": 0, "value": 0.0})
+            b["batches"] += 1
+            b["value"] += float(eb.get("batch_value") or 0.0)
+        expiry_summary = [
+            {"bucket": k, "batches": int(v["batches"]), "value": round(v["value"], 2)}
+            for k, v in exp_buckets.items()
+        ]
+
+        qd = compute_quarterly_growth_and_product_demand(con, archive_dir=None, top_n=15)
+        quarterly_trend = (
+            qd["overall_quarterly"].fillna(0).to_dict("records")
+            if not qd["overall_quarterly"].empty
+            else []
+        )
+        top_products_demand = (
+            qd["product_quarterly_summary"].fillna(0).to_dict("records")[:10]
+            if not qd["product_quarterly_summary"].empty
+            else []
+        )
+
+        comp_fc = compute_multi_fy_company_growth_and_forecast(con, archive_dir=None, forecast_months=6, top_n=10)
+        company_sales = (
+            comp_fc["summary"].fillna(0).to_dict("records")[:8]
+            if not comp_fc["summary"].empty
+            else []
+        )
+
+        mfy_all = compute_multi_fy_growth_and_forecast(con, forecast_months=6)
+        fc_next_6m = (
+            float(mfy_all["forecast"]["predicted_sales"].sum())
+            if not mfy_all["forecast"].empty
+            else 0.0
+        )
+
+        data_intelligence = {
+            "kpi_summary": {
+                "total_sales": round(sum(float(c.get("total_sales") or 0.0) for c in cust_records), 2),
+                "total_customers": len(cust_records),
+                "fast_moving_count": len(fast_moving_items),
+                "near_expiry_value": round(sum(float(b.get("value") or 0.0) for b in expiry_summary), 2),
+                "forecast_next_6m": round(fc_next_6m, 2),
+                "projected_fy_sales": round(float(mfy_all.get("projected_current_fy_sales") or 0.0), 2),
+            },
+            "monthly_trend": monthly_trend,
+            "quarterly_trend": quarterly_trend,
+            "segment_breakdown": segment_breakdown,
+            "company_sales": company_sales,
+            "top_products_demand": top_products_demand,
+            "expiry_summary": expiry_summary,
+        }
+    except Exception:
+        data_intelligence = None
+
     return {
         "synced_at": datetime.now().isoformat(timespec="seconds"),
         "snapshot": {
@@ -1392,6 +1479,7 @@ def build_mobile_bootstrap_payload(
         },
         "user": user,
         "admin_forecast": admin_forecast,
+        "data_intelligence": data_intelligence,
         "associate_summary": associate_summary,
         "impersonatable_users": impersonatable_users,
         "customers": cust_records,

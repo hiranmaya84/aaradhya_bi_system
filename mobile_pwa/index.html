@@ -234,7 +234,7 @@
       background: #ffffff;
       border-top: 1px solid var(--border);
       display: grid;
-      grid-template-columns: repeat(5, 1fr);
+      grid-template-columns: repeat(6, 1fr);
       z-index: 30;
     }
     nav.bottom-nav button {
@@ -677,6 +677,20 @@
           <div id="expiry-list" class="muted">No near-expiry batches loaded.</div>
         </div>
       </section>
+
+      <section id="tab-bi" class="tab-pane">
+        <div class="card" style="border-color:var(--primary);">
+          <div class="between">
+            <div>
+              <h2 style="margin:0;">Data Intelligence &amp; Charts</h2>
+              <div class="muted" id="bi-offline-meta">Offline-ready cached analytics</div>
+            </div>
+            <span class="badge ok" id="bi-mode-badge">Cached</span>
+          </div>
+        </div>
+        <div id="bi-kpi-grid" class="kpi-grid"></div>
+        <div id="bi-charts-container"></div>
+      </section>
     </div>
   </main>
 
@@ -691,6 +705,7 @@
     <button type="button" data-tab="tab-ledger"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2m-6 7h6m-6 4h4"/></svg><span>Ledger</span></button>
     <button type="button" data-tab="tab-followups"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span>Tasks</span></button>
     <button type="button" data-tab="tab-sync"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg><span>Stock</span></button>
+    <button type="button" data-tab="tab-bi"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 16v-5m5 5V8m5 8v-3"/></svg><span>BI Charts</span></button>
   </nav>
 
   <script src="/mobile/app.js"></script>
