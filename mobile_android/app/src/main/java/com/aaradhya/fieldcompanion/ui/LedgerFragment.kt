@@ -134,7 +134,7 @@ class LedgerFragment : Fragment() {
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> LedgerBottomSheetHelper.show(this, item)
-                    1 -> (activity as? MainActivity)?.jumpToChemistAction(item.accountCode, R.id.nav_followups)
+                    1 -> (activity as? MainActivity)?.jumpToChemistAction(item.accountCode, R.id.nav_ledger_tasks)
                     2 -> (activity as? MainActivity)?.jumpToChemistAction(item.accountCode, R.id.nav_visit)
                     3 -> (activity as? MainActivity)?.jumpToChemistAction(item.accountCode, R.id.nav_chemists)
                 }

@@ -7,7 +7,22 @@ import androidx.security.crypto.MasterKey
 import com.aaradhya.fieldcompanion.model.UserInfo
 import org.json.JSONObject
 
+enum class ServerMode(val key: String, val label: String) {
+    LOCAL("local", "Local Server"),
+    LIVE("live", "Live Server");
+
+    companion object {
+        fun fromKey(raw: String?): ServerMode =
+            if (raw.equals("live", ignoreCase = true)) LIVE else LOCAL
+    }
+}
+
 class PrefsStore(context: Context) {
+    companion object {
+        const val DEFAULT_LOCAL_URL = "http://aaradhya-pharmaceuticals.local:8501"
+        const val DEFAULT_LIVE_URL = "https://aaradhya-bi-system.onrender.com"
+    }
+
     private val prefs = context.getSharedPreferences("aaradhya_field_prefs", Context.MODE_PRIVATE)
     private val securePrefs: SharedPreferences = createSecurePrefs(context)
 
@@ -40,12 +55,69 @@ class PrefsStore(context: Context) {
         context.getSharedPreferences("aaradhya_field_secure_prefs_fallback", Context.MODE_PRIVATE)
     }
 
-    var serverUrl: String
-        get() = prefs.getString("server_url", "http://aaradhya-pharmaceuticals.local:8501")
-            ?: "http://aaradhya-pharmaceuticals.local:8501"
+    var serverMode: ServerMode
+        get() = ServerMode.fromKey(prefs.getString("server_mode", ServerMode.LOCAL.key))
         set(value) {
-            prefs.edit().putString("server_url", value.trim().trimEnd('/')).apply()
+            prefs.edit().putString("server_mode", value.key).apply()
         }
+
+    var localServerUrl: String
+        get() = prefs.getString("local_server_url", null)?.takeIf { it.isNotBlank() }
+            ?: prefs.getString("server_url", DEFAULT_LOCAL_URL)?.takeIf {
+                it.isNotBlank() && ServerMode.fromKey(prefs.getString("server_mode", null)) == ServerMode.LOCAL
+            }
+            ?: DEFAULT_LOCAL_URL
+        set(value) {
+            val clean = value.trim().trimEnd('/')
+            prefs.edit().putString("local_server_url", clean).apply()
+            if (serverMode == ServerMode.LOCAL) {
+                prefs.edit().putString("server_url", clean).apply()
+            }
+        }
+
+    var liveServerUrl: String
+        get() = prefs.getString("live_server_url", null)?.takeIf { it.isNotBlank() }
+            ?: DEFAULT_LIVE_URL
+        set(value) {
+            val clean = value.trim().trimEnd('/')
+            prefs.edit().putString("live_server_url", clean).apply()
+            if (serverMode == ServerMode.LIVE) {
+                prefs.edit().putString("server_url", clean).apply()
+            }
+        }
+
+    var serverUrl: String
+        get() = when (serverMode) {
+            ServerMode.LOCAL -> localServerUrl
+            ServerMode.LIVE -> liveServerUrl
+        }
+        set(value) {
+            val clean = value.trim().trimEnd('/')
+            when (serverMode) {
+                ServerMode.LOCAL -> prefs.edit()
+                    .putString("local_server_url", clean)
+                    .putString("server_url", clean)
+                    .apply()
+                ServerMode.LIVE -> prefs.edit()
+                    .putString("live_server_url", clean)
+                    .putString("server_url", clean)
+                    .apply()
+            }
+        }
+
+    fun setServerConfig(mode: ServerMode, url: String) {
+        val clean = url.trim().trimEnd('/')
+        val editor = prefs.edit().putString("server_mode", mode.key).putString("server_url", clean)
+        if (mode == ServerMode.LOCAL) {
+            editor.putString("local_server_url", clean)
+        } else {
+            editor.putString("live_server_url", clean)
+        }
+        editor.apply()
+    }
+
+    fun urlForMode(mode: ServerMode): String =
+        if (mode == ServerMode.LOCAL) localServerUrl else liveServerUrl
 
     var bootstrapEtag: String?
         get() = prefs.getString("bootstrap_etag", null)

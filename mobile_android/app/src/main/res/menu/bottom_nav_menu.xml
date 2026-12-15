@@ -1,23 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <menu xmlns:android="http://schemas.android.com/apk/res/android">
     <item
+        android:id="@+id/nav_today"
+        android:icon="@drawable/ic_sync"
+        android:title="Today" />
+    <item
         android:id="@+id/nav_chemists"
         android:icon="@drawable/ic_store"
         android:title="Chemists" />
     <item
-        android:id="@+id/nav_ledger"
-        android:icon="@drawable/ic_ledger"
-        android:title="Ledger" />
-    <item
         android:id="@+id/nav_visit"
         android:icon="@drawable/ic_add_visit"
-        android:title="My Day" />
+        android:title="Visit &amp; Order" />
     <item
-        android:id="@+id/nav_followups"
-        android:icon="@drawable/ic_checklist"
-        android:title="Tasks" />
-    <item
-        android:id="@+id/nav_sync"
-        android:icon="@drawable/ic_sync"
-        android:title="Stock" />
+        android:id="@+id/nav_ledger_tasks"
+        android:icon="@drawable/ic_ledger"
+        android:title="Ledger &amp; Tasks" />
 </menu>

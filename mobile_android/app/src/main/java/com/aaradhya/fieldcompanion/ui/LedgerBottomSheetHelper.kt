@@ -237,7 +237,7 @@ object LedgerBottomSheetHelper {
 
         b.plBtnPromise.setOnClickListener {
             dlg.dismiss()
-            (fragment.activity as? MainActivity)?.jumpToChemistAction(ledger.accountCode, R.id.nav_followups)
+            (fragment.activity as? MainActivity)?.jumpToChemistAction(ledger.accountCode, R.id.nav_ledger_tasks)
         }
         dlg.setContentView(b.root)
         dlg.setOnShowListener { dialog ->

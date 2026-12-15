@@ -18,6 +18,7 @@ import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.aaradhya.fieldcompanion.R
 import com.aaradhya.fieldcompanion.data.MobileDbHelper
+import com.aaradhya.fieldcompanion.data.ServerMode
 import com.aaradhya.fieldcompanion.databinding.FragmentSyncKpiBinding
 import com.aaradhya.fieldcompanion.databinding.ItemExpiryBinding
 import com.aaradhya.fieldcompanion.databinding.ItemSimpleRowBinding
@@ -129,8 +130,69 @@ class SyncKpiFragment : Fragment() {
             (activity as? MainActivity)?.performSignOut()
         }
 
+        setupServerSwitcher()
+
         (activity as? MainActivity)?.repo?.addListener(repoListener)
         renderAll()
+    }
+
+    private fun selectedSyncServerMode(): ServerMode =
+        if (binding.toggleSyncServerMode.checkedButtonId == R.id.btn_sync_mode_live) ServerMode.LIVE else ServerMode.LOCAL
+
+    private fun setupServerSwitcher() {
+        val repo = (activity as? MainActivity)?.repo ?: return
+        val mode = repo.prefs.serverMode
+        binding.toggleSyncServerMode.check(
+            if (mode == ServerMode.LIVE) R.id.btn_sync_mode_live else R.id.btn_sync_mode_local
+        )
+        binding.etSyncServerUrl.setText(repo.prefs.urlForMode(mode))
+        binding.btnSyncFindWifi.visibility = if (mode == ServerMode.LOCAL) View.VISIBLE else View.GONE
+
+        binding.toggleSyncServerMode.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            val nextMode = if (checkedId == R.id.btn_sync_mode_live) ServerMode.LIVE else ServerMode.LOCAL
+            binding.etSyncServerUrl.setText(repo.prefs.urlForMode(nextMode))
+            binding.btnSyncFindWifi.visibility = if (nextMode == ServerMode.LOCAL) View.VISIBLE else View.GONE
+            binding.tilSyncServerUrl.hint = if (nextMode == ServerMode.LIVE) {
+                "Live BI Server URL (HTTPS)"
+            } else {
+                "Local BI Server URL (Wi-Fi / LAN)"
+            }
+        }
+
+        binding.btnSyncFindWifi.setOnClickListener {
+            val cur = binding.etSyncServerUrl.text?.toString()?.trim() ?: ""
+            binding.btnSyncFindWifi.isEnabled = false
+            binding.btnSyncFindWifi.text = "Searching..."
+            repo.autoDiscoverServer(cur) { found ->
+                _binding?.btnSyncFindWifi?.isEnabled = true
+                _binding?.btnSyncFindWifi?.text = "Auto-Find Wi-Fi"
+                if (!found.isNullOrBlank()) {
+                    _binding?.etSyncServerUrl?.setText(found)
+                    _binding?.root?.let { root ->
+                        Snackbar.make(root, "Found Local Server at $found", Snackbar.LENGTH_SHORT).show()
+                    }
+                } else {
+                    _binding?.root?.let { root ->
+                        Snackbar.make(root, "No Local Server found on Wi-Fi.", Snackbar.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+
+        binding.btnApplyServer.setOnClickListener {
+            val targetMode = selectedSyncServerMode()
+            val url = binding.etSyncServerUrl.text?.toString()?.trim() ?: ""
+            binding.btnApplyServer.isEnabled = false
+            binding.btnApplyServer.text = "Switching..."
+            repo.switchServer(targetMode, url) { ok, msg ->
+                _binding?.btnApplyServer?.isEnabled = true
+                _binding?.btnApplyServer?.text = "Apply & Sync"
+                _binding?.root?.let { root ->
+                    Snackbar.make(root, msg, if (ok) Snackbar.LENGTH_SHORT else Snackbar.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 
     override fun onDestroyView() {
@@ -168,6 +230,7 @@ class SyncKpiFragment : Fragment() {
         val pack = repo.cachedPack
         val meta = if (pack != null) "Cutoff ${pack.cutoffDate} • " else ""
         b.tvSyncSummary.text = "$meta${repo.lastSyncMessage}"
+        b.tvActiveServerInfo.text = "Active: ${repo.prefs.serverMode.label} (${repo.prefs.serverUrl})"
 
         val user = repo.getCurrentUser()
         val isImp = !user?.impersonatedByUsername.isNullOrBlank()

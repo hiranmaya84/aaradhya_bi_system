@@ -61,6 +61,10 @@ def init_db(
     if backup_dir is not None:
         Path(backup_dir).mkdir(parents=True, exist_ok=True)
     db_file.parent.mkdir(parents=True, exist_ok=True)
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        from core.cloud_sync import restore_db_from_cloud_if_needed
+
+        restore_db_from_cloud_if_needed(db_file)
 
     con = sqlite3.connect(str(db_file), check_same_thread=False, timeout=30.0)
     try:

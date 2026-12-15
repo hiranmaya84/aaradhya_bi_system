@@ -15,6 +15,13 @@ services:
         value: /var/data/logs
       - key: AARADHYA_DB_PATH
         value: /var/data/data/aaradhya_intelligence.sqlite
+      # Optional: Automatic SQLite backup/restore via Supabase Storage (enables persistence on Render Free tier without paid disk)
+      # - key: SUPABASE_URL
+      #   sync: false
+      # - key: SUPABASE_SERVICE_KEY
+      #   sync: false
+      # - key: SUPABASE_STORAGE_BUCKET
+      #   value: aaradhya-backups
     disk:
       name: aaradhya-sqlite-disk
       mountPath: /var/data

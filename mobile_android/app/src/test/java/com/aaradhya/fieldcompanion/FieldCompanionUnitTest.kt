@@ -1,6 +1,8 @@
 package com.aaradhya.fieldcompanion
 
 import com.aaradhya.fieldcompanion.BuildConfig
+import com.aaradhya.fieldcompanion.data.PrefsStore
+import com.aaradhya.fieldcompanion.data.ServerMode
 import com.aaradhya.fieldcompanion.model.BootstrapPack
 import com.aaradhya.fieldcompanion.model.ChemistItem
 import com.aaradhya.fieldcompanion.model.FieldOpsCalculator
@@ -86,5 +88,15 @@ class FieldCompanionUnitTest {
         // ~1110m outside 150m geofence
         val farMeters = FieldOpsCalculator.haversineMeters(21.000, 83.000, 21.010, 83.000)
         assertTrue(farMeters > 1000.0)
+    }
+
+    @Test
+    fun serverModeDefaultsAndParsing() {
+        assertEquals(ServerMode.LOCAL, ServerMode.fromKey(null))
+        assertEquals(ServerMode.LOCAL, ServerMode.fromKey("local"))
+        assertEquals(ServerMode.LIVE, ServerMode.fromKey("live"))
+        assertEquals(ServerMode.LIVE, ServerMode.fromKey("LIVE"))
+        assertTrue(PrefsStore.DEFAULT_LOCAL_URL.startsWith("http://"))
+        assertTrue(PrefsStore.DEFAULT_LIVE_URL.startsWith("https://"))
     }
 }

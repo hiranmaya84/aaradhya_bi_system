@@ -15,16 +15,25 @@ import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.LinearLayout
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.Fragment
 import com.aaradhya.fieldcompanion.R
+import com.aaradhya.fieldcompanion.data.ServerMode
 import com.aaradhya.fieldcompanion.databinding.ActivityMainBinding
 import com.aaradhya.fieldcompanion.sync.NetworkMonitor
 import com.aaradhya.fieldcompanion.sync.SyncRepository
+import com.aaradhya.fieldcompanion.ui.compose.ModernLoginScreen
+import com.aaradhya.fieldcompanion.ui.compose.ProfileServerSheet
+import com.aaradhya.fieldcompanion.ui.theme.AaradhyaTheme
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
+import java.net.URI
 
 class MainActivity : AppCompatActivity() {
     lateinit var repo: SyncRepository
@@ -34,6 +43,16 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var online: Boolean = false
     private var pwaLoadedUrl: String? = null
+
+    private var composeServerMode by mutableStateOf(ServerMode.LOCAL)
+    private var composeServerUrl by mutableStateOf("")
+    private var composeLoginBusy by mutableStateOf(false)
+    private var composeDiscovering by mutableStateOf(false)
+    private var composeTesting by mutableStateOf(false)
+    private var composeLoginError by mutableStateOf<String?>(null)
+    private var composeStatusMsg by mutableStateOf<String?>(null)
+    private var showServerSheet by mutableStateOf(false)
+    private var pendingLedgerSubTab: Int? = null
 
     private val repoListener: () -> Unit = { updateChrome() }
 
@@ -58,14 +77,15 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
-        binding.etServerUrl.setText(repo.prefs.serverUrl)
+        setupServerModeSelector()
+        setupComposeViews()
         setupPwaWebView()
         binding.btnFindServer.setOnClickListener { findServerOnWifi() }
+        binding.btnTestServer.setOnClickListener { testServerConnection() }
         binding.btnLogin.setOnClickListener { attemptLogin() }
         binding.btnForgotPassword.setOnClickListener { showForgotPasswordDialog() }
-        binding.chipOutboxCount.setOnClickListener {
-            binding.bottomNav.selectedItemId = R.id.nav_sync
-        }
+        binding.statusBarStrip.setOnClickListener { openServerSheet() }
+        binding.chipOutboxCount.setOnClickListener { openServerSheet() }
         binding.btnExitImpersonation.setOnClickListener {
             binding.btnExitImpersonation.isEnabled = false
             binding.btnExitImpersonation.text = "Exiting..."
@@ -80,12 +100,15 @@ class MainActivity : AppCompatActivity() {
 
         binding.bottomNav.setOnItemSelectedListener { item ->
             val frag: Fragment = when (item.itemId) {
+                R.id.nav_today -> TodayDashboardFragment()
                 R.id.nav_chemists -> ChemistsFragment()
-                R.id.nav_ledger -> LedgerFragment()
                 R.id.nav_visit -> VisitFragment()
-                R.id.nav_followups -> FollowupsFragment()
-                R.id.nav_sync -> SyncKpiFragment()
-                else -> ChemistsFragment()
+                R.id.nav_ledger_tasks -> {
+                    val sub = pendingLedgerSubTab ?: 0
+                    pendingLedgerSubTab = null
+                    LedgerAndTasksFragment.newInstance(sub)
+                }
+                else -> TodayDashboardFragment()
             }
             supportFragmentManager.beginTransaction()
                 .replace(R.id.fragment_container, frag)
@@ -108,12 +131,13 @@ class MainActivity : AppCompatActivity() {
         repo.addListener(repoListener)
 
         if (savedInstanceState == null && repo.isSignedIn()) {
-            binding.bottomNav.selectedItemId = R.id.nav_visit
+            binding.bottomNav.selectedItemId = R.id.nav_today
             if (online) repo.syncNow()
-        } else if (savedInstanceState == null && online && !repo.isSignedIn()) {
-            // Silently resolve live BI Server LAN IP when opening login screen
-            repo.autoDiscoverServer(binding.etServerUrl.text?.toString() ?: "") { found ->
-                if (!found.isNullOrBlank()) {
+        } else if (savedInstanceState == null && online && !repo.isSignedIn() && repo.prefs.serverMode == ServerMode.LOCAL) {
+            // Silently resolve live BI Server LAN IP when opening login screen in Local mode
+            repo.autoDiscoverServer(composeServerUrl) { found ->
+                if (!found.isNullOrBlank() && composeServerMode == ServerMode.LOCAL) {
+                    composeServerUrl = found
                     binding.etServerUrl.setText(found)
                 }
             }
@@ -129,8 +153,25 @@ class MainActivity : AppCompatActivity() {
 
     fun isDeviceOnline(): Boolean = online
 
+    fun selectTab(navItemId: Int) {
+        binding.bottomNav.selectedItemId = navItemId
+    }
+
+    fun openLedgerOrTasks(initialSubTab: Int = 0) {
+        pendingLedgerSubTab = initialSubTab
+        binding.bottomNav.selectedItemId = R.id.nav_ledger_tasks
+    }
+
+    fun openServerSheet() {
+        showServerSheet = true
+        binding.composeOverlayView.visibility = View.VISIBLE
+    }
+
     fun jumpToChemistAction(chemistCode: String, navItemId: Int) {
         repo.preselectedChemistCode = chemistCode
+        if (navItemId == R.id.nav_ledger_tasks) {
+            pendingLedgerSubTab = 1
+        }
         binding.bottomNav.selectedItemId = navItemId
     }
 
@@ -232,25 +273,221 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun setupComposeViews() {
+        composeServerMode = repo.prefs.serverMode
+        composeServerUrl = repo.prefs.urlForMode(composeServerMode)
+
+        binding.composeLoginView.apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                AaradhyaTheme {
+                    ModernLoginScreen(
+                        serverMode = composeServerMode,
+                        serverUrl = composeServerUrl,
+                        isOnline = online,
+                        isBusy = composeLoginBusy,
+                        isDiscovering = composeDiscovering,
+                        isTesting = composeTesting,
+                        errorMessage = composeLoginError,
+                        statusMessage = composeStatusMsg,
+                        onSelectMode = { nextMode ->
+                            val curUrl = composeServerUrl.trim()
+                            if (curUrl.isNotEmpty()) {
+                                if (composeServerMode == ServerMode.LOCAL) {
+                                    repo.prefs.localServerUrl = curUrl
+                                } else {
+                                    repo.prefs.liveServerUrl = curUrl
+                                }
+                            }
+                            repo.prefs.serverMode = nextMode
+                            composeServerMode = nextMode
+                            composeServerUrl = repo.prefs.urlForMode(nextMode)
+                            composeLoginError = null
+                            composeStatusMsg = null
+                        },
+                        onServerUrlChange = {
+                            composeServerUrl = it
+                            composeStatusMsg = null
+                        },
+                        onAutoFindWifi = {
+                            composeDiscovering = true
+                            composeLoginError = null
+                            composeStatusMsg = null
+                            repo.autoDiscoverServer(composeServerUrl) { found ->
+                                composeDiscovering = false
+                                if (!found.isNullOrBlank()) {
+                                    composeServerUrl = found
+                                    composeStatusMsg = "Found Local Server at $found"
+                                } else {
+                                    composeLoginError = "No Local BI Server found on Wi-Fi. Ensure PC & phone share Wi-Fi and port 8501 is open."
+                                }
+                            }
+                        },
+                        onTestConnection = {
+                            composeTesting = true
+                            composeLoginError = null
+                            composeStatusMsg = null
+                            repo.testServerConnection(composeServerMode, composeServerUrl) { ok, resolvedUrl, msg ->
+                                composeTesting = false
+                                if (ok) {
+                                    if (resolvedUrl.isNotBlank()) {
+                                        composeServerUrl = resolvedUrl
+                                        repo.prefs.setServerConfig(composeServerMode, resolvedUrl)
+                                    }
+                                    composeStatusMsg = msg
+                                } else {
+                                    composeLoginError = msg
+                                }
+                            }
+                        },
+                        onSignIn = { user, pass ->
+                            val url = composeServerUrl.trim()
+                            if (url.isEmpty() || user.isEmpty() || pass.isEmpty()) {
+                                composeLoginError = "Server URL, username, and password are required."
+                                return@ModernLoginScreen
+                            }
+                            composeLoginError = null
+                            composeStatusMsg = null
+                            composeLoginBusy = true
+                            repo.login(url, user, pass, composeServerMode) { ok, err ->
+                                composeLoginBusy = false
+                                composeServerUrl = repo.prefs.serverUrl
+                                if (ok) {
+                                    binding.bottomNav.selectedItemId = R.id.nav_today
+                                    updateChrome()
+                                } else {
+                                    composeLoginError = err ?: "Sign in failed."
+                                }
+                            }
+                        },
+                        onForgotPassword = { prefill ->
+                            binding.etServerUrl.setText(composeServerUrl)
+                            binding.etUsername.setText(prefill)
+                            showForgotPasswordDialog()
+                        }
+                    )
+                }
+            }
+        }
+
+        binding.composeOverlayView.apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                AaradhyaTheme {
+                    if (showServerSheet) {
+                        ProfileServerSheet(
+                            user = repo.getCurrentUser(),
+                            initialMode = repo.prefs.serverMode,
+                            localUrl = repo.prefs.localServerUrl,
+                            liveUrl = repo.prefs.liveServerUrl,
+                            lastSyncMessage = repo.lastSyncMessage,
+                            outboxCount = repo.getOutbox().size,
+                            isSyncing = repo.isSyncing,
+                            onDismiss = {
+                                showServerSheet = false
+                                binding.composeOverlayView.visibility = View.GONE
+                            },
+                            onAutoFindLocal = { cur, cb -> repo.autoDiscoverServer(cur, cb) },
+                            onApplyServer = { mode, url ->
+                                repo.switchServer(mode, url) { ok, msg ->
+                                    updateChrome()
+                                    Snackbar.make(binding.root, msg, if (ok) Snackbar.LENGTH_SHORT else Snackbar.LENGTH_LONG).show()
+                                }
+                            },
+                            onSyncNow = { repo.syncNow() },
+                            onSignOut = { performSignOut() }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun selectedServerMode(): ServerMode =
+        if (binding.toggleServerMode.checkedButtonId == R.id.btn_mode_live) ServerMode.LIVE else ServerMode.LOCAL
+
+    private fun setupServerModeSelector() {
+        val initialMode = repo.prefs.serverMode
+        binding.toggleServerMode.check(
+            if (initialMode == ServerMode.LIVE) R.id.btn_mode_live else R.id.btn_mode_local
+        )
+        applyServerModeUi(initialMode, loadSavedUrl = true)
+
+        binding.toggleServerMode.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            val prevMode = repo.prefs.serverMode
+            val currentInput = binding.etServerUrl.text?.toString()?.trim() ?: ""
+            if (currentInput.isNotEmpty()) {
+                if (prevMode == ServerMode.LOCAL) {
+                    repo.prefs.localServerUrl = currentInput
+                } else {
+                    repo.prefs.liveServerUrl = currentInput
+                }
+            }
+            val nextMode = if (checkedId == R.id.btn_mode_live) ServerMode.LIVE else ServerMode.LOCAL
+            repo.prefs.serverMode = nextMode
+            applyServerModeUi(nextMode, loadSavedUrl = true)
+            binding.tvLoginError.visibility = View.GONE
+        }
+    }
+
+    private fun applyServerModeUi(mode: ServerMode, loadSavedUrl: Boolean) {
+        if (loadSavedUrl) {
+            binding.etServerUrl.setText(repo.prefs.urlForMode(mode))
+        }
+        if (mode == ServerMode.LIVE) {
+            binding.tilServerUrl.hint = "Live BI Server URL (HTTPS Cloud)"
+            binding.tilServerUrl.helperText = "Cloud deployment URL (HTTPS required, e.g. Render)"
+            binding.btnFindServer.visibility = View.GONE
+        } else {
+            binding.tilServerUrl.hint = "Local BI Server URL (Wi-Fi / LAN / Tailscale)"
+            binding.tilServerUrl.helperText = "Automatically finds PC on Wi-Fi even if IP changes"
+            binding.btnFindServer.visibility = View.VISIBLE
+        }
+    }
+
+    private fun testServerConnection() {
+        val mode = selectedServerMode()
+        val cur = binding.etServerUrl.text?.toString()?.trim() ?: ""
+        binding.btnTestServer.isEnabled = false
+        binding.btnTestServer.text = "Testing..."
+        binding.tvLoginError.visibility = View.GONE
+        repo.testServerConnection(mode, cur) { ok, resolvedUrl, msg ->
+            binding.btnTestServer.isEnabled = true
+            binding.btnTestServer.text = "Test Connection"
+            if (ok) {
+                if (resolvedUrl.isNotBlank()) {
+                    binding.etServerUrl.setText(resolvedUrl)
+                    repo.prefs.setServerConfig(mode, resolvedUrl)
+                }
+                Snackbar.make(binding.root, msg, Snackbar.LENGTH_SHORT).show()
+            } else {
+                binding.tvLoginError.text = msg
+                binding.tvLoginError.visibility = View.VISIBLE
+            }
+        }
+    }
+
     private fun findServerOnWifi() {
         val cur = binding.etServerUrl.text?.toString()?.trim() ?: ""
         binding.btnFindServer.isEnabled = false
-        binding.btnFindServer.text = "Searching Wi-Fi..."
+        binding.btnFindServer.text = "Searching..."
         binding.tvLoginError.visibility = View.GONE
         repo.autoDiscoverServer(cur) { found ->
             binding.btnFindServer.isEnabled = true
-            binding.btnFindServer.text = "Auto-Find BI Server on Wi-Fi"
+            binding.btnFindServer.text = "Auto-Find Wi-Fi"
             if (!found.isNullOrBlank()) {
                 binding.etServerUrl.setText(found)
-                Snackbar.make(binding.root, "Connected to BI Server at $found", Snackbar.LENGTH_SHORT).show()
+                Snackbar.make(binding.root, "Connected to Local BI Server at $found", Snackbar.LENGTH_SHORT).show()
             } else {
-                binding.tvLoginError.text = "No BI Server found on Wi-Fi. Ensure PC and phone share Wi-Fi and port 8501 is open."
+                binding.tvLoginError.text = "No Local BI Server found on Wi-Fi. Ensure PC and phone share Wi-Fi and port 8501 is open."
                 binding.tvLoginError.visibility = View.VISIBLE
             }
         }
     }
 
     private fun attemptLogin() {
+        val mode = selectedServerMode()
         val url = binding.etServerUrl.text?.toString()?.trim() ?: ""
         val user = binding.etUsername.text?.toString()?.trim() ?: ""
         val pass = binding.etPassword.text?.toString() ?: ""
@@ -263,7 +500,7 @@ class MainActivity : AppCompatActivity() {
         binding.loginProgress.visibility = View.VISIBLE
         binding.btnLogin.isEnabled = false
 
-        repo.login(url, user, pass) { ok, err ->
+        repo.login(url, user, pass, mode) { ok, err ->
             binding.loginProgress.visibility = View.GONE
             binding.btnLogin.isEnabled = true
             binding.etServerUrl.setText(repo.prefs.serverUrl)
@@ -317,23 +554,26 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateChrome() {
         val signedIn = repo.isSignedIn()
-        binding.loginContainer.visibility = if (signedIn) View.GONE else View.VISIBLE
-        binding.pwaWebView.visibility = if (signedIn) View.VISIBLE else View.GONE
-        binding.fragmentContainer.visibility = View.GONE
-        binding.bottomNav.visibility = View.GONE
-        binding.statusBarStrip.visibility = View.GONE
+        binding.composeLoginView.visibility = if (signedIn) View.GONE else View.VISIBLE
+        binding.loginContainer.visibility = View.GONE
+        binding.pwaWebView.visibility = View.GONE
+        binding.fragmentContainer.visibility = if (signedIn) View.VISIBLE else View.GONE
+        binding.bottomNav.visibility = if (signedIn) View.VISIBLE else View.GONE
+        binding.statusBarStrip.visibility = if (signedIn) View.VISIBLE else View.GONE
 
         if (!signedIn) {
             pwaLoadedUrl = null
+            showServerSheet = false
+            binding.composeOverlayView.visibility = View.GONE
             binding.toolbar.subtitle = "Offline-first Pharm BI Companion"
             binding.impersonationBanner.visibility = View.GONE
             return
         }
 
-        val targetUrl = repo.prefs.serverUrl.trimEnd('/') + "/mobile/"
-        if (pwaLoadedUrl != targetUrl) {
-            pwaLoadedUrl = targetUrl
-            binding.pwaWebView.loadUrl(targetUrl)
+        if (supportFragmentManager.findFragmentById(R.id.fragment_container) == null) {
+            supportFragmentManager.beginTransaction()
+                .replace(R.id.fragment_container, TodayDashboardFragment())
+                .commit()
         }
 
         val u = repo.getCurrentUser()
@@ -347,7 +587,17 @@ class MainActivity : AppCompatActivity() {
         }
         binding.toolbar.subtitle = "${u?.displayName ?: ""} (${u?.role ?: ""})"
         val outCount = repo.getOutbox().size
-        binding.tvNetStatus.text = if (online) "Online • LAN/Tailscale" else "Offline • Local SQLite"
+        val hostLabel = try {
+            URI(repo.prefs.serverUrl).host ?: repo.prefs.serverUrl
+        } catch (_: Exception) {
+            repo.prefs.serverUrl
+        }
+        val modeLabel = repo.prefs.serverMode.label
+        binding.tvNetStatus.text = if (online) {
+            "Online • $modeLabel ($hostLabel)"
+        } else {
+            "Offline • Local SQLite ($modeLabel)"
+        }
         binding.chipOutboxCount.text = "$outCount queued"
 
         fun setTabBadge(itemId: Int, count: Int) {
@@ -362,7 +612,6 @@ class MainActivity : AppCompatActivity() {
         }
         val pack = repo.cachedPack
         setTabBadge(R.id.nav_visit, pack?.visitTickets?.size ?: 0)
-        setTabBadge(R.id.nav_followups, (pack?.openFollowups?.size ?: 0) + (pack?.assignedActions?.size ?: 0))
-        setTabBadge(R.id.nav_sync, outCount)
+        setTabBadge(R.id.nav_ledger_tasks, (pack?.openFollowups?.size ?: 0) + (pack?.assignedActions?.size ?: 0))
     }
 }

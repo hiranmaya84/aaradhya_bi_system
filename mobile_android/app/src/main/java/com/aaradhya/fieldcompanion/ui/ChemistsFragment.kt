@@ -326,7 +326,7 @@ class ChemistsFragment : Fragment() {
         }
         sb.bsBtnPromise.setOnClickListener {
             dlg.dismiss()
-            (activity as? MainActivity)?.jumpToChemistAction(item.code, R.id.nav_followups)
+            (activity as? MainActivity)?.jumpToChemistAction(item.code, R.id.nav_ledger_tasks)
         }
         sb.bsBtnPinGps.setOnClickListener {
             val loc = currentBestLocation()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import gzip
 import hashlib
 import json
@@ -17,6 +18,11 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
+from core.cloud_sync import (
+    is_cloud_sync_configured,
+    sync_db_to_cloud,
+    trigger_cloud_sync_async,
+)
 from core.config import APK_FILENAME, load_config
 from core.database import get_app_paths, init_db
 from core.server_scheduler import start_background_scheduler
@@ -408,6 +414,7 @@ async def api_mobile_sync(request: Request):
             return JSONResponse({"error": "Unauthorized or expired session token."}, status_code=401)
         snapshot_key = body.get("snapshot_key") or None
         res = process_mobile_sync_batch(con, user=user, items=items, snapshot_key=snapshot_key)
+        trigger_cloud_sync_async(get_app_paths(ROOT_DIR)["db_path"])
         return JSONResponse(res, status_code=200)
     except PermissionError as exc:
         return JSONResponse({"error": str(exc)}, status_code=403)
@@ -519,6 +526,7 @@ async def api_mobile_ping(request: Request):
         {
             "ok": True,
             "service": "aaradhya_bi",
+            "cloud_sync": is_cloud_sync_configured(),
             "hostname": _mdns_hostname(),
             "ips": _local_ipv4s(),
         },
@@ -619,5 +627,6 @@ def build_mobile_routes() -> list[Route]:
 
 _start_udp_discovery_responder()
 if not os.environ.get("PYTEST_CURRENT_TEST"):
+    atexit.register(sync_db_to_cloud, get_app_paths(ROOT_DIR)["db_path"])
     start_background_scheduler(ROOT_DIR, interval_seconds=60)
 app = st.App(str(ROOT_DIR / "app.py"), routes=build_mobile_routes())

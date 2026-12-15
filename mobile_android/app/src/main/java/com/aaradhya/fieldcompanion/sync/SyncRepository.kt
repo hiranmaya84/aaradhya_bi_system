@@ -12,6 +12,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.aaradhya.fieldcompanion.data.MobileDbHelper
 import com.aaradhya.fieldcompanion.data.PrefsStore
+import com.aaradhya.fieldcompanion.data.ServerMode
 import com.aaradhya.fieldcompanion.model.BootstrapPack
 import com.aaradhya.fieldcompanion.model.OutboxItem
 import com.aaradhya.fieldcompanion.model.PartyLedgerItem
@@ -76,10 +77,80 @@ class SyncRepository(context: Context) {
         executor.execute {
             val resolved = api.resolveReachableServerUrl(currentUrl)
             if (!resolved.isNullOrBlank()) {
-                prefs.serverUrl = resolved
+                prefs.localServerUrl = resolved
                 notifyListeners()
             }
             main.post { onComplete(resolved) }
+        }
+    }
+
+    fun testServerConnection(
+        mode: ServerMode,
+        serverUrl: String,
+        onComplete: (Boolean, String, String) -> Unit
+    ) {
+        val cleanUrl = serverUrl.trim().trimEnd('/')
+        executor.execute {
+            if (cleanUrl.isEmpty()) {
+                main.post { onComplete(false, cleanUrl, "Server URL is required.") }
+                return@execute
+            }
+            if (mode == ServerMode.LIVE && !cleanUrl.startsWith("https://", ignoreCase = true)) {
+                main.post { onComplete(false, cleanUrl, "Live server requires an https:// URL.") }
+                return@execute
+            }
+            val effectiveUrl = if (mode == ServerMode.LOCAL) {
+                api.resolveReachableServerUrl(cleanUrl) ?: cleanUrl
+            } else {
+                cleanUrl
+            }
+            val timeout = if (mode == ServerMode.LIVE) 15000 else 1800
+            val ok = api.ping(effectiveUrl, timeout)
+            val msg = if (ok) {
+                "Connected to ${mode.label} ($effectiveUrl)"
+            } else if (mode == ServerMode.LIVE) {
+                "Live server unreachable at $effectiveUrl"
+            } else {
+                "Local server unreachable at $effectiveUrl"
+            }
+            main.post { onComplete(ok, effectiveUrl, msg) }
+        }
+    }
+
+    fun switchServer(
+        mode: ServerMode,
+        serverUrl: String,
+        onComplete: (Boolean, String) -> Unit
+    ) {
+        val cleanUrl = serverUrl.trim().trimEnd('/')
+        if (cleanUrl.isEmpty()) {
+            onComplete(false, "Server URL is required.")
+            return
+        }
+        if (mode == ServerMode.LIVE && !cleanUrl.startsWith("https://", ignoreCase = true)) {
+            onComplete(false, "Live server requires an https:// URL.")
+            return
+        }
+        executor.execute {
+            val effectiveUrl = if (mode == ServerMode.LOCAL) {
+                api.resolveReachableServerUrl(cleanUrl) ?: cleanUrl
+            } else {
+                cleanUrl
+            }
+            val timeout = if (mode == ServerMode.LIVE) 15000 else 1800
+            val reachable = api.ping(effectiveUrl, timeout)
+            prefs.setServerConfig(mode, effectiveUrl)
+            prefs.bootstrapEtag = null
+            lastSyncMessage = if (reachable) {
+                "Switched to ${mode.label}: $effectiveUrl"
+            } else {
+                "Saved ${mode.label} ($effectiveUrl) — server currently unreachable."
+            }
+            notifyListeners()
+            if (reachable && isSignedIn()) {
+                syncNow()
+            }
+            main.post { onComplete(reachable, lastSyncMessage) }
         }
     }
 
@@ -87,19 +158,28 @@ class SyncRepository(context: Context) {
         serverUrl: String,
         username: String,
         password: String,
+        mode: ServerMode = prefs.serverMode,
         onComplete: (Boolean, String?) -> Unit
     ) {
         val cleanUrl = serverUrl.trim().trimEnd('/')
-        prefs.serverUrl = cleanUrl
+        if (mode == ServerMode.LIVE && !cleanUrl.startsWith("https://", ignoreCase = true)) {
+            onComplete(false, "Live server requires an https:// URL.")
+            return
+        }
+        prefs.setServerConfig(mode, cleanUrl)
         executor.execute {
-            val effectiveUrl = api.resolveReachableServerUrl(cleanUrl) ?: cleanUrl
+            val effectiveUrl = if (mode == ServerMode.LOCAL) {
+                api.resolveReachableServerUrl(cleanUrl) ?: cleanUrl
+            } else {
+                cleanUrl
+            }
             if (effectiveUrl != cleanUrl) {
-                prefs.serverUrl = effectiveUrl
+                prefs.setServerConfig(mode, effectiveUrl)
             }
             val deviceLabel = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
             val (session, err) = api.login(effectiveUrl, username.trim(), password, deviceLabel)
             if (session == null) {
-                val helpfulErr = if (effectiveUrl == cleanUrl && err != null &&
+                val helpfulErr = if (mode == ServerMode.LOCAL && effectiveUrl == cleanUrl && err != null &&
                     (err.contains("Unable to resolve host", ignoreCase = true) ||
                         err.contains("Failed to connect", ignoreCase = true) ||
                         err.contains("timed out", ignoreCase = true))
@@ -152,8 +232,13 @@ class SyncRepository(context: Context) {
         onComplete: (Boolean, String) -> Unit
     ) {
         val cleanUrl = serverUrl.trim().trimEnd('/')
+        val mode = prefs.serverMode
         executor.execute {
-            val effectiveUrl = api.resolveReachableServerUrl(cleanUrl) ?: cleanUrl
+            val effectiveUrl = if (mode == ServerMode.LOCAL) {
+                api.resolveReachableServerUrl(cleanUrl) ?: cleanUrl
+            } else {
+                cleanUrl
+            }
             val (ok, msg) = api.requestPasswordReset(effectiveUrl, username.trim(), note.trim())
             main.post { onComplete(ok, msg) }
         }
@@ -168,8 +253,13 @@ class SyncRepository(context: Context) {
         onComplete: (Boolean, String) -> Unit
     ) {
         val cleanUrl = serverUrl.trim().trimEnd('/')
+        val mode = prefs.serverMode
         executor.execute {
-            val effectiveUrl = api.resolveReachableServerUrl(cleanUrl) ?: cleanUrl
+            val effectiveUrl = if (mode == ServerMode.LOCAL) {
+                api.resolveReachableServerUrl(cleanUrl) ?: cleanUrl
+            } else {
+                cleanUrl
+            }
             val (ok, msg) = api.redeemPasswordReset(
                 effectiveUrl,
                 username.trim(),

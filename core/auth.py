@@ -385,6 +385,7 @@ def create_first_admin(
             audit_action="initial_admin_created",
         )
         con.commit()
+        _trigger_cloud_sync_for_con(con)
         return uid
     except Exception:
         if con.in_transaction:
@@ -416,7 +417,20 @@ def create_user(
         actor=actor or acting_user["username"],
     )
     con.commit()
+    _trigger_cloud_sync_for_con(con)
     return uid
+
+
+def _trigger_cloud_sync_for_con(con: sqlite3.Connection) -> None:
+    try:
+        from core.cloud_sync import trigger_cloud_sync_async
+
+        row = con.execute("PRAGMA database_list").fetchone()
+        db_file = str(row[2] or "").strip() if row and len(row) >= 3 else ""
+        if db_file and db_file != ":memory:":
+            trigger_cloud_sync_async(db_file)
+    except Exception:
+        pass
 
 
 def _ensure_otp_schema(con: sqlite3.Connection) -> None:
@@ -646,7 +660,20 @@ def recover_administrator_local(
         (now, uname, json.dumps({"user_id": uid})),
     )
     con.commit()
+    _trigger_cloud_sync_for_con(con)
     return uid
+
+
+def _trigger_cloud_sync_for_con(con: sqlite3.Connection) -> None:
+    try:
+        from core.cloud_sync import trigger_cloud_sync_async
+
+        row = con.execute("PRAGMA database_list").fetchone()
+        db_file = str(row[2] or "").strip() if row and len(row) >= 3 else ""
+        if db_file and db_file != ":memory:":
+            trigger_cloud_sync_async(db_file)
+    except Exception:
+        pass
 
 
 def get_allowed_sections(role: str | None) -> tuple[str, ...]:
@@ -850,7 +877,20 @@ def create_super_admin(
         (now, uname, json.dumps({"user_id": uid, "otp_only": True, "otp_phone": _mask_phone(phone_clean)})),
     )
     con.commit()
+    _trigger_cloud_sync_for_con(con)
     return uid
+
+
+def _trigger_cloud_sync_for_con(con: sqlite3.Connection) -> None:
+    try:
+        from core.cloud_sync import trigger_cloud_sync_async
+
+        row = con.execute("PRAGMA database_list").fetchone()
+        db_file = str(row[2] or "").strip() if row and len(row) >= 3 else ""
+        if db_file and db_file != ":memory:":
+            trigger_cloud_sync_async(db_file)
+    except Exception:
+        pass
 
 
 def request_login_otp(

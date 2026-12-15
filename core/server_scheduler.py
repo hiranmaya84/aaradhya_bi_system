@@ -240,6 +240,12 @@ def run_scheduler_tick(root_dir: Path | None = None, *, now_dt: datetime | None 
         return {"watch_folder": watch_res, "campaigns": camp_res, "saturday_digest": sat_res}
     finally:
         con.close()
+        try:
+            from core.cloud_sync import sync_db_to_cloud
+
+            sync_db_to_cloud(paths["db_path"])
+        except Exception as exc:
+            _LOGGER.warning("Cloud DB sync tick failed: %s", exc)
 
 
 def start_background_scheduler(root_dir: Path | None = None, *, interval_seconds: int = 60) -> None:
