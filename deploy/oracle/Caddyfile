@@ -1,0 +1,7 @@
+{$AARADHYA_DOMAIN::80} {
+    encode gzip zstd
+
+    reverse_proxy aaradhya-bi:8501 {
+        flush_interval -1
+    }
+}

@@ -1,0 +1,44 @@
+services:
+  aaradhya-bi:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    container_name: aaradhya-bi
+    restart: unless-stopped
+    environment:
+      PORT: "8501"
+      AARADHYA_DATA_DIR: /var/data/data
+      AARADHYA_ARCHIVE_DIR: /var/data/snapshots
+      AARADHYA_BACKUP_DIR: /var/data/backups
+      AARADHYA_LOG_DIR: /var/data/logs
+      AARADHYA_DB_PATH: /var/data/data/aaradhya_intelligence.sqlite
+    volumes:
+      - aaradhya_data:/var/data
+    expose:
+      - "8501"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: aaradhya-caddy
+    restart: unless-stopped
+    depends_on:
+      - aaradhya-bi
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      AARADHYA_DOMAIN: ${AARADHYA_DOMAIN:-:80}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  aaradhya_data:
+  caddy_data:
+  caddy_config:
