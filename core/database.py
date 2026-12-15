@@ -68,7 +68,7 @@ def init_db(
 
     con = sqlite3.connect(str(db_file), check_same_thread=False, timeout=30.0)
     try:
-        con.execute("PRAGMA busy_timeout=5000")
+        con.execute("PRAGMA busy_timeout=15000")
         con.execute("PRAGMA journal_mode=WAL")
     except sqlite3.Error:
         pass

@@ -166,7 +166,8 @@ def sync_db_to_cloud(db_path: Path | str, *, force: bool = False) -> bool:
             src_con = sqlite3.connect(str(target), timeout=30.0)
             dst_con = sqlite3.connect(str(tmp_snap), timeout=30.0)
             try:
-                src_con.backup(dst_con)
+                src_con.execute("PRAGMA busy_timeout=15000")
+                src_con.backup(dst_con, pages=100, sleep=0.05)
             finally:
                 dst_con.close()
                 src_con.close()
