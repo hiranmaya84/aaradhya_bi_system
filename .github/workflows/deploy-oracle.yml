@@ -1,0 +1,49 @@
+name: Deploy to Oracle Cloud VM
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check deployment secrets
+        id: check_secrets
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+        run: |
+          if [ -z "$ORACLE_HOST" ] || [ -z "$ORACLE_SSH_KEY" ]; then
+            echo "ORACLE_HOST or ORACLE_SSH_KEY secret is not set; skipping deploy."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Deploy via SSH
+        if: steps.check_secrets.outputs.configured == 'true'
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_USER: ${{ secrets.ORACLE_USER || 'ubuntu' }}
+          ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+          AARADHYA_DOMAIN: ${{ secrets.AARADHYA_DOMAIN }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$ORACLE_SSH_KEY" > ~/.ssh/oracle_deploy.key
+          chmod 600 ~/.ssh/oracle_deploy.key
+          ssh-keyscan -H "$ORACLE_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          TARGET_DOMAIN="${AARADHYA_DOMAIN:-${ORACLE_HOST}.sslip.io}"
+          ssh -i ~/.ssh/oracle_deploy.key -o StrictHostKeyChecking=yes "${ORACLE_USER}@${ORACLE_HOST}" "
+            set -e
+            cd ~/aaradhya_bi_system
+            git fetch origin main
+            git reset --hard origin/main
+            cd deploy/oracle
+            sudo AARADHYA_DOMAIN='${TARGET_DOMAIN}' docker compose up -d --build
+            sudo docker image prune -f >/dev/null 2>&1 || true
+          "
