@@ -17,6 +17,10 @@ import com.aaradhya.fieldcompanion.R
 import com.aaradhya.fieldcompanion.data.MobileDbHelper
 import com.aaradhya.fieldcompanion.databinding.BottomsheetPartyLedgerBinding
 import com.aaradhya.fieldcompanion.model.PartyLedgerItem
+import com.aaradhya.fieldcompanion.ui.compose.ChartSlice
+import com.aaradhya.fieldcompanion.ui.compose.StackedBreakdownBarCard
+import com.aaradhya.fieldcompanion.ui.theme.AaradhyaPalette
+import com.aaradhya.fieldcompanion.ui.theme.AaradhyaTheme
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -71,6 +75,24 @@ object LedgerBottomSheetHelper {
         b.plMeta.text =
             "Group: ${ledger.accountGroup.ifBlank { "-" }} • Rep: ${ledger.assignedRep} • " +
             "${ledger.reconciliationStatus} (${ledger.reportingDate})"
+
+        val b0_30 = maxOf(0.0, ledger.bucketNotDue + ledger.bucketCurrent + ledger.bucket1To30)
+        val b31_60 = maxOf(0.0, ledger.bucket31To60)
+        val b61_90 = maxOf(0.0, ledger.bucket61To90)
+        val b90p = maxOf(0.0, ledger.bucket90Plus)
+        b.plAgingBar.setContent {
+            AaradhyaTheme {
+                StackedBreakdownBarCard(
+                    title = "Party Aging Breakdown",
+                    slices = listOf(
+                        ChartSlice("0–30d", b0_30, MobileDbHelper.formatInr(b0_30), AaradhyaPalette.Ok),
+                        ChartSlice("31–60d", b31_60, MobileDbHelper.formatInr(b31_60), AaradhyaPalette.Cobalt),
+                        ChartSlice("61–90d", b61_90, MobileDbHelper.formatInr(b61_90), AaradhyaPalette.Warn),
+                        ChartSlice("90+d", b90p, MobileDbHelper.formatInr(b90p), AaradhyaPalette.Bad)
+                    )
+                )
+            }
+        }
 
         b.plOpeningVal.text = MobileDbHelper.formatInr(ledger.ledgerOpening)
         b.plClosingVal.text = MobileDbHelper.formatInr(ledger.ledgerClosing)

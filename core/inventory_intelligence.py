@@ -869,3 +869,61 @@ def compute_batch_clearance_discounts(
         ascending=[False, True, False],
         na_position="last",
     ).reset_index(drop=True)
+
+
+def load_company_purchase_sale_movements(
+    con: sqlite3.Connection,
+    snapshot_key: str,
+) -> pd.DataFrame:
+    """Load movement rows enriched with company (gcode/supplier), item name, rates, and date/month/year."""
+    df = pd.read_sql_query(
+        """SELECT m.movement_date,
+                  m.product_code,
+                  COALESCE(NULLIF(TRIM(p.product_name), ''), m.product_code) AS product_name,
+                  COALESCE(NULLIF(TRIM(p.category), ''), 'Uncategorized') AS category,
+                  COALESCE(NULLIF(TRIM(m.unit), ''), COALESCE(p.unit, '')) AS unit,
+                  COALESCE(NULLIF(TRIM(c.gcode), ''), '') AS gcode,
+                  COALESCE(NULLIF(TRIM(m.supplier_code), ''), '') AS supplier_code,
+                  m.movement_type,
+                  m.quantity_in,
+                  m.quantity_out,
+                  COALESCE(c.prate, 0.0) AS prate,
+                  COALESCE(c.rate_ptr, 0.0) AS rate_ptr
+           FROM inventory_movements m
+           LEFT JOIN inventory_products p
+             ON p.snapshot_key = m.snapshot_key AND p.product_code = m.product_code
+           LEFT JOIN product_commercial_catalog c
+             ON c.snapshot_key = m.snapshot_key AND c.product_code = m.product_code
+           WHERE m.snapshot_key = ?""",
+        con,
+        params=(snapshot_key,),
+    )
+    if df.empty:
+        return df
+
+    df["company"] = (
+        df["gcode"]
+        .where(df["gcode"].astype(str).str.strip() != "", df["supplier_code"])
+        .replace("", "UNASSIGNED")
+    )
+    mtype = df["movement_type"].astype(str).str.strip()
+    qin = pd.to_numeric(df["quantity_in"], errors="coerce").fillna(0.0)
+    qout = pd.to_numeric(df["quantity_out"], errors="coerce").fillna(0.0)
+    prate = pd.to_numeric(df["prate"], errors="coerce").fillna(0.0)
+    ptr = pd.to_numeric(df["rate_ptr"], errors="coerce").fillna(0.0)
+
+    df["purchase_qty"] = qin.where(mtype == "Purchase", 0.0)
+    df["purchase_return_qty"] = qout.where(mtype == "Purchase Return", 0.0)
+    df["net_purchase_qty"] = df["purchase_qty"] - df["purchase_return_qty"]
+    df["est_purchase_value"] = (df["net_purchase_qty"] * prate).round(2)
+
+    df["sale_qty"] = qout.where(mtype == "Sale", 0.0)
+    df["sales_return_qty"] = qin.where(mtype == "Sales Return", 0.0)
+    df["net_sale_qty"] = df["sale_qty"] - df["sales_return_qty"]
+    df["est_sale_value"] = (df["net_sale_qty"] * ptr).round(2)
+
+    dt = pd.to_datetime(df["movement_date"], errors="coerce")
+    df["date"] = dt.dt.strftime("%Y-%m-%d").fillna(df["movement_date"].astype(str).str.slice(0, 10))
+    df["month"] = dt.dt.strftime("%Y-%m").fillna(df["movement_date"].astype(str).str.slice(0, 7))
+    df["year"] = dt.dt.strftime("%Y").fillna(df["movement_date"].astype(str).str.slice(0, 4))
+    return df

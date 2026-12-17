@@ -23,6 +23,12 @@
         android:textColor="@color/text_muted"
         android:textSize="14sp" />
 
+    <androidx.compose.ui.platform.ComposeView
+        android:id="@+id/bs_credit_progress"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp" />
+
     <com.google.android.material.button.MaterialButton
         android:id="@+id/bs_btn_order"
         android:layout_width="match_parent"

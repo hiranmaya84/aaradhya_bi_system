@@ -20,6 +20,7 @@ from core.inventory_intelligence import (
     build_purchase_order_proposals,
     compute_batch_clearance_discounts,
     compute_expiry_exposure_summary,
+    load_company_purchase_sale_movements,
     load_inventory_batches,
     load_inventory_movements,
     load_inventory_products,
@@ -145,6 +146,7 @@ def render_inventory_intelligence_tab(
             "Stock-outs & reorder suggestions",
             "Company PO proposals",
             "Movement ledger",
+            "Company purchase & sale",
         ]
     )
 
@@ -267,6 +269,130 @@ def render_inventory_intelligence_tab(
         else:
             st.dataframe(mov_df, width="stretch", height=380, hide_index=True, alt="Product stock movements")
             csv_download(mov_df, "aaradhya_inventory_movements.csv", "Download movements CSV")
+
+    with tabs[5]:
+        _render_company_purchase_sale_tab(con, str(selected.snapshot_key))
+
+
+def _render_company_purchase_sale_tab(con, snapshot_key: str) -> None:
+    """Render Company-wise Purchase & Sale analytics across Item, Date, Month, and Year."""
+    import plotly.express as px
+
+    cps = load_company_purchase_sale_movements(con, snapshot_key)
+    if cps.empty:
+        st.info("No movement records available for company-wise purchase & sale analytics.")
+        return
+
+    st.caption(
+        "Company-wise Purchase & Sale quantities and estimated values (PRATE for Purchase, PTR for Sale) "
+        "sliced by Item, Date, Month, and Year."
+    )
+
+    c1, c2, c3, c4 = st.columns([1.2, 1, 1.2, 1.2])
+    companies = sorted(cps["company"].dropna().astype(str).unique().tolist())
+    sel_companies = c1.multiselect("Company / Group", companies, default=[], key="cps_company_f")
+    granularity = c2.segmented_control(
+        "Time view",
+        ["Date-wise", "Month-wise", "Year-wise"],
+        default="Month-wise",
+        key="cps_granularity",
+    ) or "Month-wise"
+    min_dt = str(cps["date"].min())
+    max_dt = str(cps["date"].max())
+    date_rng = c3.text_input("Date range (YYYY-MM-DD..YYYY-MM-DD)", value=f"{min_dt}..{max_dt}", key="cps_date_rng").strip()
+    item_q = c4.text_input("Search item code or name", key="cps_item_q").strip().lower()
+
+    view = cps.copy()
+    if sel_companies:
+        view = view[view["company"].isin(sel_companies)]
+    if ".." in date_rng:
+        parts = [p.strip() for p in date_rng.split("..", 1)]
+        if len(parts[0]) == 10:
+            view = view[view["date"] >= parts[0]]
+        if len(parts[1]) == 10:
+            view = view[view["date"] <= parts[1]]
+    if item_q:
+        view = view[
+            view["product_code"].astype(str).str.lower().str.contains(item_q, na=False)
+            | view["product_name"].astype(str).str.lower().str.contains(item_q, na=False)
+        ]
+
+    if view.empty:
+        st.info("No purchase/sale movements match the current filters.")
+        return
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Net Purchase Qty", f"{view['net_purchase_qty'].sum():,.0f}")
+    k2.metric("Est. Purchase Value (PRATE)", format_inr(float(view["est_purchase_value"].sum())))
+    k3.metric("Net Sale Qty", f"{view['net_sale_qty'].sum():,.0f}")
+    k4.metric("Est. Sale Value (PTR)", format_inr(float(view["est_sale_value"].sum())))
+
+    time_col = {"Date-wise": "date", "Month-wise": "month", "Year-wise": "year"}[granularity]
+
+    # Trend chart by Date / Month / Year
+    time_agg = (
+        view.groupby(time_col, as_index=False)[
+            ["purchase_qty", "purchase_return_qty", "net_purchase_qty", "est_purchase_value",
+             "sale_qty", "sales_return_qty", "net_sale_qty", "est_sale_value"]
+        ]
+        .sum()
+        .sort_values(time_col)
+    )
+    chart_long = time_agg.melt(
+        id_vars=[time_col],
+        value_vars=["net_purchase_qty", "net_sale_qty"],
+        var_name="Type",
+        value_name="Quantity",
+    )
+    chart_long["Type"] = chart_long["Type"].map({"net_purchase_qty": "Net Purchase Qty", "net_sale_qty": "Net Sale Qty"})
+    fig_time = px.bar(
+        chart_long,
+        x=time_col,
+        y="Quantity",
+        color="Type",
+        barmode="group",
+        title=f"Purchase vs Sale ({granularity})",
+    )
+    fig_time.update_layout(height=340, margin=dict(l=10, r=10, t=40, b=10))
+    st.plotly_chart(fig_time, width="stretch")
+
+    # Company-wise summary
+    comp_agg = (
+        view.groupby("company", as_index=False)[
+            ["purchase_qty", "purchase_return_qty", "net_purchase_qty", "est_purchase_value",
+             "sale_qty", "sales_return_qty", "net_sale_qty", "est_sale_value"]
+        ]
+        .sum()
+        .sort_values("est_sale_value", ascending=False)
+    )
+    st.markdown("**Company-wise Purchase & Sale Summary**")
+    st.dataframe(comp_agg, width="stretch", height=300, hide_index=True)
+    csv_download(comp_agg, "aaradhya_company_purchase_sale.csv", "Download Company-wise CSV")
+
+    # Item-wise summary
+    item_agg = (
+        view.groupby(["company", "product_code", "product_name", "unit"], as_index=False)[
+            ["purchase_qty", "purchase_return_qty", "net_purchase_qty", "est_purchase_value",
+             "sale_qty", "sales_return_qty", "net_sale_qty", "est_sale_value"]
+        ]
+        .sum()
+        .sort_values(["est_sale_value", "est_purchase_value"], ascending=False)
+    )
+    st.markdown("**Item-wise Purchase & Sale Summary**")
+    st.dataframe(item_agg, width="stretch", height=340, hide_index=True)
+    csv_download(item_agg, "aaradhya_item_purchase_sale.csv", "Download Item-wise CSV")
+
+    # Time-wise (Date / Month / Year) + Company & Item detail
+    time_detail = (
+        view.groupby([time_col, "company", "product_code", "product_name"], as_index=False)[
+            ["net_purchase_qty", "est_purchase_value", "net_sale_qty", "est_sale_value"]
+        ]
+        .sum()
+        .sort_values([time_col, "est_sale_value"], ascending=[False, False])
+    )
+    st.markdown(f"**{granularity} Company & Item Breakdown**")
+    st.dataframe(time_detail, width="stretch", height=340, hide_index=True)
+    csv_download(time_detail, f"aaradhya_{time_col}_purchase_sale.csv", f"Download {granularity} CSV")
 
 
 def render_expiry_control_tab(

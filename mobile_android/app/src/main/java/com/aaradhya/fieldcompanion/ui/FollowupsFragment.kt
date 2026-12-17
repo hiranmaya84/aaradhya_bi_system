@@ -12,6 +12,7 @@ import android.widget.LinearLayout
 import android.widget.Spinner
 import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
@@ -54,6 +55,20 @@ class FollowupsFragment : Fragment() {
         commAdapter = CommitmentAdapter { item -> showUpdateCommitmentDialog(item) }
         binding.rvActions.layoutManager = LinearLayoutManager(requireContext())
         binding.rvActions.adapter = actionAdapter
+        ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(0, ItemTouchHelper.RIGHT) {
+            override fun onMove(
+                rv: RecyclerView,
+                vh: RecyclerView.ViewHolder,
+                target: RecyclerView.ViewHolder
+            ): Boolean = false
+
+            override fun onSwiped(vh: RecyclerView.ViewHolder, direction: Int) {
+                val pos = vh.bindingAdapterPosition
+                val item = actionAdapter.currentList.getOrNull(pos) ?: return
+                vh.itemView.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
+                completeAction(item)
+            }
+        }).attachToRecyclerView(binding.rvActions)
         binding.rvFollowups.layoutManager = LinearLayoutManager(requireContext())
         binding.rvFollowups.adapter = fupAdapter
         binding.rvCommitments.layoutManager = LinearLayoutManager(requireContext())

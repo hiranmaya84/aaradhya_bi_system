@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">Aaradhya Field</string>
     <string name="default_server_url">http://aaradhya-pharmaceuticals.local:8501</string>
-    <string name="default_live_server_url">https://aaradhya-bi-system.onrender.com</string>
+    <string name="default_live_server_url">https://129.203.100.134.sslip.io</string>
     <string name="nav_chemists">Chemists</string>
     <string name="nav_visit">Log Visit</string>
     <string name="nav_followups">Follow-ups</string>

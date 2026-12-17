@@ -10,10 +10,11 @@
         android:layout_height="wrap_content"
         android:orientation="vertical">
 
-        <!-- Sync Control Card -->
+        <!-- Sync Control Card (hidden: moved to Profile & Server Sheet) -->
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:visibility="gone"
             app:cardBackgroundColor="@color/surface_card"
             app:cardCornerRadius="16dp"
             app:cardElevation="2dp"
@@ -78,11 +79,12 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Server Connection Card (Local vs Live Switcher) -->
+        <!-- Server Connection Card (hidden: moved to Profile & Server Sheet) -->
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
+            android:visibility="gone"
             app:cardBackgroundColor="@color/surface_card"
             app:cardCornerRadius="16dp"
             app:cardElevation="2dp"
@@ -260,6 +262,12 @@
                 </LinearLayout>
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
+
+        <androidx.compose.ui.platform.ComposeView
+            android:id="@+id/compose_expiry_bar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp" />
 
         <TextView
             android:id="@+id/tv_expiry_header"

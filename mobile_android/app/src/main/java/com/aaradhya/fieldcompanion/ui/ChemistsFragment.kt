@@ -30,6 +30,14 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.unit.dp
+import com.aaradhya.fieldcompanion.ui.compose.ChartSlice
+import com.aaradhya.fieldcompanion.ui.compose.ComposeOrderCartSheet
+import com.aaradhya.fieldcompanion.ui.compose.LinearProgressBar
+import com.aaradhya.fieldcompanion.ui.compose.StackedBreakdownBarCard
+import com.aaradhya.fieldcompanion.ui.theme.AaradhyaPalette
+import com.aaradhya.fieldcompanion.ui.theme.AaradhyaTheme
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.ListAdapter
@@ -210,6 +218,24 @@ class ChemistsFragment : Fragment() {
         b.tvKpiChemDue.text = MobileDbHelper.formatInr(reconciledSum)
         b.tvKpiChemQuiet.text = "$quietCnt"
 
+        val lowRisk = all.count { it.financialRiskBand.equals("Low", ignoreCase = true) }
+        val medRisk = all.count { it.financialRiskBand.equals("Medium", ignoreCase = true) }
+        val highRisk = all.count { it.financialRiskBand.equals("High", ignoreCase = true) }
+        val critRisk = all.count { it.financialRiskBand.equals("Critical", ignoreCase = true) }
+        b.composeRiskBar.setContent {
+            AaradhyaTheme {
+                StackedBreakdownBarCard(
+                    title = "Territory Financial Risk Mix (${all.size})",
+                    slices = listOf(
+                        ChartSlice("Low", lowRisk.toDouble(), "$lowRisk", AaradhyaPalette.Ok),
+                        ChartSlice("Medium", medRisk.toDouble(), "$medRisk", AaradhyaPalette.Cobalt),
+                        ChartSlice("High", highRisk.toDouble(), "$highRisk", AaradhyaPalette.Warn),
+                        ChartSlice("Critical", critRisk.toDouble(), "$critRisk", AaradhyaPalette.Bad)
+                    )
+                )
+            }
+        }
+
         val filtered = all.filter { c ->
             val matchesQuery = searchQuery.isEmpty() ||
                 c.customerName.lowercase().contains(searchQuery) ||
@@ -270,22 +296,58 @@ class ChemistsFragment : Fragment() {
             if (item.whatsappNumber.isNotBlank()) {
                 append("WhatsApp: ${item.whatsappNumber}\n")
             }
-            append("Segment: ${item.segment.ifBlank { "-" }} • Days since order: ${item.daysSince}\n")
+            append("Segment: ${item.segment.ifBlank { "-" }} â€¢ Days since order: ${item.daysSince}\n")
             append("Total Sales: ${MobileDbHelper.formatInr(item.totalSales)}\n")
             val (rwTier, rwNextAmt) = FieldOpsCalculator.calcRewardStatus(item.totalSales)
             val delivCnt = item.rewardDeliveredTiers.size
             val rwLine = if (rwTier >= 20) {
-                "Reward Gifts: 20/20 Unlocked ($delivCnt Delivered • ₹20L Max Tier)"
+                "Reward Gifts: 20/20 Unlocked ($delivCnt Delivered â€¢ â‚¹20L Max Tier)"
             } else {
-                "Reward Gifts: $rwTier/20 Unlocked ($delivCnt Delivered • ${MobileDbHelper.formatInr(rwNextAmt)} to ₹${rwTier + 1}L Gift)"
+                "Reward Gifts: $rwTier/20 Unlocked ($delivCnt Delivered â€¢ ${MobileDbHelper.formatInr(rwNextAmt)} to â‚¹${rwTier + 1}L Gift)"
             }
             append("$rwLine\n")
             append("Overdue: $ovText\n")
             append("Risk Band: ${item.financialRiskBand}\n")
             if (item.storeLat != null && item.storeLng != null) {
-                append("Store GPS: Pinned (${String.format("%.5f, %.5f", item.storeLat, item.storeLng)} · ${item.geofenceRadiusM}m)")
+                append("Store GPS: Pinned (${String.format("%.5f, %.5f", item.storeLat, item.storeLng)} Â· ${item.geofenceRadiusM}m)")
             } else {
                 append("Store GPS: Not pinned yet (tap Pin Store GPS at shop)")
+            }
+        }
+        val cg = item.creditGuard
+        val utilPct = cg.utilizationPct
+        sb.bsCreditProgress.setContent {
+            AaradhyaTheme {
+                androidx.compose.foundation.layout.Column {
+                    if (cg.creditLimit != null && cg.creditLimit > 0.0 && utilPct != null) {
+                        val frac = (utilPct / 100.0).toFloat()
+                        val barColor = when {
+                            utilPct >= 95.0 -> AaradhyaPalette.Bad
+                            utilPct >= 80.0 -> AaradhyaPalette.Warn
+                            else -> AaradhyaPalette.Ok
+                        }
+                        androidx.compose.material3.Text(
+                            text = "Credit Utilization: ${utilPct.toInt()}% of ${MobileDbHelper.formatInr(cg.creditLimit)}",
+                            style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+                            color = barColor
+                        )
+                        androidx.compose.foundation.layout.Spacer(
+                            androidx.compose.ui.Modifier.height(4.dp)
+                        )
+                        LinearProgressBar(progress = frac, color = barColor)
+                    } else {
+                        val (rwTier, _) = FieldOpsCalculator.calcRewardStatus(item.totalSales)
+                        androidx.compose.material3.Text(
+                            text = "Reward Milestone Progress: $rwTier / 20 Tiers",
+                            style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+                            color = AaradhyaPalette.Cobalt
+                        )
+                        androidx.compose.foundation.layout.Spacer(
+                            androidx.compose.ui.Modifier.height(4.dp)
+                        )
+                        LinearProgressBar(progress = rwTier / 20f, color = AaradhyaPalette.Cobalt)
+                    }
+                }
             }
         }
         sb.bsBtnPinGps.text = if (item.storeLat != null && item.storeLng != null) "Update Store GPS" else "Pin Store GPS"
@@ -358,13 +420,13 @@ class ChemistsFragment : Fragment() {
         val nextUndelivered = (1..rwTierBtn).firstOrNull { !item.rewardDeliveredTiers.contains(it) }
         sb.bsBtnDeliverGift.visibility = if (nextUndelivered != null) View.VISIBLE else View.GONE
         if (nextUndelivered != null) {
-            sb.bsBtnDeliverGift.text = "Mark Tier $nextUndelivered (₹${nextUndelivered}L) Gift Delivered"
+            sb.bsBtnDeliverGift.text = "Mark Tier $nextUndelivered (â‚¹${nextUndelivered}L) Gift Delivered"
             sb.bsBtnDeliverGift.setOnClickListener {
                 val payload = JSONObject()
                     .put("customer_code", item.code)
                     .put("customer_name", item.customerName)
                     .put("tier_lacs", nextUndelivered)
-                    .put("gift_label", "Tier $nextUndelivered (₹${nextUndelivered}L) Gift")
+                    .put("gift_label", "Tier $nextUndelivered (â‚¹${nextUndelivered}L) Gift")
                     .put("notes", "Delivered via Android Companion")
                 (activity as? MainActivity)?.repo?.queueOperation("reward_deliver", payload)
                 dlg.dismiss()
@@ -458,7 +520,7 @@ class ChemistsFragment : Fragment() {
         }
 
         val tplLabels = if (templates.isNotEmpty()) {
-            templates.map { "${it.campaignType} · ${it.name} (${it.targetSegment})" }
+            templates.map { "${it.campaignType} Â· ${it.name} (${it.targetSegment})" }
         } else {
             listOf("Payment & Offer Reminder")
         }
@@ -540,126 +602,26 @@ class ChemistsFragment : Fragment() {
             Snackbar.make(binding.root, "Sync Field Pack with pro.csv catalog first to build SKU orders.", Snackbar.LENGTH_LONG).show()
             return
         }
-        val cart = linkedMapOf<String, Pair<CatalogSkuItem, Double>>()
         val dlg = BottomSheetDialog(requireContext())
-        val ob = BottomsheetOrderCartBinding.inflate(layoutInflater)
-        ob.ocTitle.text = "Order Cart • ${item.customerName}"
-        ob.ocSubtitle.text = "${item.code} • ${catalog.size} active Marg SKUs"
-        ob.ocBtnClose.setOnClickListener { dlg.dismiss() }
-
-        if (item.creditGuard.status != "none" && item.creditGuard.status != "OK" && item.creditGuard.warningMessage.isNotBlank()) {
-            ob.ocCreditBanner.text = "Credit Guard: ${item.creditGuard.warningMessage}"
-            ob.ocCreditBanner.visibility = View.VISIBLE
-        }
-
-        var filteredSkus: List<CatalogSkuItem> = catalog.take(60)
-        fun refreshSpinner(q: String) {
-            val lq = q.trim().lowercase()
-            val clrOnly = ob.chipCartClearance.isChecked
-            filteredSkus = catalog.filter {
-                val mQ = lq.isBlank() || it.productName.lowercase().contains(lq) || it.productCode.lowercase().contains(lq)
-                val mClr = !clrOnly || it.recommendedDiscountPct > 0.0 || it.nearExpiryFlag.isNotBlank()
-                mQ && mClr
-            }.take(60)
-            val labels = filteredSkus.map { s ->
-                val sch = if (s.dealQty > 0) " [${s.dealQty.toInt()}+${s.freeQty.toInt()}]" else ""
-                val dsc = if (s.recommendedDiscountPct > 0.0) " • ${s.recommendedDiscountPct.toInt()}% OFF" else ""
-                "${s.productName}$sch$dsc • PTR ${MobileDbHelper.formatInr(s.ratePtr)}"
+        val composeCart = androidx.compose.ui.platform.ComposeView(requireContext()).apply {
+            setContent {
+                AaradhyaTheme {
+                    ComposeOrderCartSheet(
+                        chemist = item,
+                        catalog = catalog,
+                        onClose = { dlg.dismiss() },
+                        onSubmit = { builtCart, orderNotes, shareWa ->
+                            submitOrderAndOptionallyShare(repo, item, builtCart, orderNotes, shareWhatsapp = shareWa)
+                            dlg.dismiss()
+                        }
+                    )
+                }
             }
-            ob.ocSpSku.adapter = ArrayAdapter(requireContext(), android.R.layout.simple_spinner_dropdown_item, labels)
         }
-        refreshSpinner("")
-        ob.chipCartClearance.setOnCheckedChangeListener { _, _ ->
-            refreshSpinner(ob.ocEtSearch.text?.toString() ?: "")
-        }
-        ob.ocEtSearch.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) = Unit
-            override fun afterTextChanged(s: Editable?) = refreshSpinner(s?.toString() ?: "")
-        })
-
-        fun renderCartLines() {
-            ob.ocCartLinesContainer.removeAllViews()
-            if (cart.isEmpty()) {
-                ob.ocTotalSummary.text = "Cart is empty. Select a SKU above and tap + Add SKU."
-                return
-            }
-            var net = 0.0
-            var totFree = 0.0
-            val density = resources.displayMetrics.density
-            cart.values.toList().forEach { (sku, qty) ->
-                val fq = FieldOpsCalculator.calcSchemeFreeQty(qty, sku.dealQty, sku.freeQty, sku.halfScheme == 1)
-                val disc = sku.recommendedDiscountPct
-                val lineTot = qty * sku.ratePtr * (1.0 - disc / 100.0)
-                net += lineTot
-                totFree += fq
-                val row = LinearLayout(requireContext()).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = android.view.Gravity.CENTER_VERTICAL
-                    setPadding(0, (4 * density).toInt(), 0, (4 * density).toInt())
-                }
-                val infoTv = TextView(requireContext()).apply {
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                    val fStr = if (fq > 0) " + $fq FREE" else ""
-                    val dStr = if (disc > 0.0) " (${disc.toInt()}% OFF)" else ""
-                    text = "${sku.productName}$dStr\n${qty.toInt()}$fStr @ ${MobileDbHelper.formatInr(sku.ratePtr)} = ${MobileDbHelper.formatInr(lineTot)}"
-                    setTextColor(ContextCompat.getColor(requireContext(), R.color.text_primary))
-                    textSize = 12.5f
-                }
-                val btnMinus = com.google.android.material.button.MaterialButton(
-                    requireContext(),
-                    null,
-                    com.google.android.material.R.attr.materialButtonOutlinedStyle
-                ).apply {
-                    text = "-"
-                    minimumWidth = (36 * density).toInt()
-                    setOnClickListener {
-                        if (qty <= 1.0) cart.remove(sku.productCode) else cart[sku.productCode] = sku to (qty - 1.0)
-                        renderCartLines()
-                    }
-                }
-                val btnPlus = com.google.android.material.button.MaterialButton(
-                    requireContext(),
-                    null,
-                    com.google.android.material.R.attr.materialButtonOutlinedStyle
-                ).apply {
-                    text = "+"
-                    minimumWidth = (36 * density).toInt()
-                    setOnClickListener {
-                        cart[sku.productCode] = sku to (qty + 1.0)
-                        renderCartLines()
-                    }
-                }
-                row.addView(infoTv)
-                row.addView(btnMinus)
-                row.addView(btnPlus)
-                ob.ocCartLinesContainer.addView(row)
-            }
-            val freeNote = if (totFree > 0) " (+$totFree Free)" else ""
-            ob.ocTotalSummary.text = "${cart.size} SKUs$freeNote • Net ${MobileDbHelper.formatInr(net)}"
-        }
-        renderCartLines()
-
-        ob.ocBtnAddSku.setOnClickListener {
-            val sku = filteredSkus.getOrNull(ob.ocSpSku.selectedItemPosition) ?: return@setOnClickListener
-            val qty = (ob.ocEtQty.text?.toString()?.toDoubleOrNull() ?: 0.0).coerceAtLeast(1.0)
-            val prev = cart[sku.productCode]?.second ?: 0.0
-            cart[sku.productCode] = sku to (prev + qty)
-            renderCartLines()
-        }
-        ob.ocBtnSave.setOnClickListener {
-            if (cart.isEmpty()) return@setOnClickListener
-            submitOrderAndOptionallyShare(repo, item, cart, ob.ocEtNotes.text?.toString()?.trim() ?: "", shareWhatsapp = false)
-            dlg.dismiss()
-        }
-        ob.ocBtnWhatsapp.setOnClickListener {
-            if (cart.isEmpty()) return@setOnClickListener
-            submitOrderAndOptionallyShare(repo, item, cart, ob.ocEtNotes.text?.toString()?.trim() ?: "", shareWhatsapp = true)
-            dlg.dismiss()
-        }
-        dlg.setContentView(ob.root)
+        dlg.setContentView(composeCart)
         dlg.show()
     }
+
 
     private fun submitOrderAndOptionallyShare(
         repo: com.aaradhya.fieldcompanion.sync.SyncRepository,
@@ -739,7 +701,7 @@ class ChemistsFragment : Fragment() {
             openBills.forEach { b ->
                 val ref = b.vcn.ifBlank { b.voucher }
                 val cb = android.widget.CheckBox(requireContext()).apply {
-                    text = "$ref (${b.overdueDays}d) • ${MobileDbHelper.formatInr(b.outstandingBalance)}"
+                    text = "$ref (${b.overdueDays}d) â€¢ ${MobileDbHelper.formatInr(b.outstandingBalance)}"
                     textSize = 12.5f
                     setOnCheckedChangeListener { _, isChecked ->
                         if (isChecked) selectedBills[ref] = b.outstandingBalance else selectedBills.remove(ref)
@@ -880,7 +842,7 @@ class ChemistsFragment : Fragment() {
             val ctx = holder.b.root.context
             holder.b.tvChemistName.text = c.customerName
             holder.b.tvChemistMeta.text =
-                "${c.code} • ${c.city.ifBlank { "-" }} / ${c.area.ifBlank { "-" }} • Rep: ${c.assignedRep}"
+                "${c.code} â€¢ ${c.city.ifBlank { "-" }} / ${c.area.ifBlank { "-" }} â€¢ Rep: ${c.assignedRep}"
 
             holder.b.tvTile1Lbl.text = "LAST ORDER"
             holder.b.tvTile1Val.text = "${c.daysSince}d ago"
@@ -908,8 +870,8 @@ class ChemistsFragment : Fragment() {
             holder.b.tvChemistBadge.setTextColor(ContextCompat.getColor(ctx, fg))
             val isAssigned = c.assignedRep.isNotBlank() && c.assignedRep != "Unassigned"
             if (isAssigned) {
-                val nextTxt = if (c.nextVisitDate.isNotBlank()) " • Next: ${c.nextVisitDate}" else ""
-                val noteSuffix = if (c.assignmentNotes.isNotBlank()) " • ${c.assignmentNotes}" else ""
+                val nextTxt = if (c.nextVisitDate.isNotBlank()) " â€¢ Next: ${c.nextVisitDate}" else ""
+                val noteSuffix = if (c.assignmentNotes.isNotBlank()) " â€¢ ${c.assignmentNotes}" else ""
                 holder.b.tvCardFooter.text = "Status: ${c.assignmentStatus}$nextTxt$noteSuffix (Tap for actions)"
                 holder.b.tvCardFooter.visibility = View.VISIBLE
             } else {

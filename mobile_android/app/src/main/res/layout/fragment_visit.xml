@@ -15,6 +15,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginBottom="12dp"
+            android:visibility="gone"
             app:cardBackgroundColor="@color/surface_card"
             app:cardCornerRadius="14dp"
             app:cardElevation="2dp"

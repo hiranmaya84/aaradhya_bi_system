@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.AddBusiness
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Inventory2
@@ -158,7 +159,7 @@ fun TodayDashboardScreen(
                         title = "Productive Visits",
                         value = "${summary?.productiveVisitsCount ?: 0}",
                         subtitle = "${summary?.visitSuccessPct ?: 0.0}% conversion",
-                        icon = Icons.Rounded.TrendingUp,
+                        icon = Icons.AutoMirrored.Rounded.TrendingUp,
                         accent = AaradhyaPalette.Teal,
                         modifier = Modifier.weight(1f),
                         onClick = onOpenChemists
@@ -220,26 +221,58 @@ fun TodayDashboardScreen(
             }
         }
 
-        // Today's Route Timeline Header
+        // Chemist Portfolio Health Donut Chart
+        val customers = pack?.customers ?: emptyList()
+        if (customers.isNotEmpty()) {
+            item {
+                val active = customers.count { it.daysSince <= 30 }
+                val attention = customers.count { it.daysSince in 31..60 }
+                val dormant = customers.count { it.daysSince in 61..90 }
+                val inactive = customers.count { it.daysSince > 90 }
+                DonutChartCard(
+                    title = "Chemist Portfolio Health",
+                    centerPrimary = "${customers.size}",
+                    centerSecondary = "Chemists",
+                    slices = listOf(
+                        ChartSlice("Active ≤30d", active.toDouble(), "$active", AaradhyaPalette.Ok),
+                        ChartSlice("Attention", attention.toDouble(), "$attention", MaterialTheme.colorScheme.primary),
+                        ChartSlice("Dormant", dormant.toDouble(), "$dormant", AaradhyaPalette.Warn),
+                        ChartSlice("Critical 90d+", inactive.toDouble(), "$inactive", AaradhyaPalette.Bad)
+                    )
+                )
+            }
+        }
+
+        // Today's Route Timeline Header + Completion Progression Bar
         item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Today's Route (${todayItems.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Text(
-                    text = "Browse All →",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.clickable(onClick = onOpenChemists)
-                )
+            val doneCount = summary?.todayCompleted ?: todayItems.count { it.status.equals("Completed", ignoreCase = true) }
+            val totalCount = maxOf(summary?.todayAssignedTotal ?: 0, todayItems.size)
+            val routeFrac = if (totalCount > 0) doneCount.toFloat() / totalCount.toFloat() else 0f
+            Column(modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Today's Route ($doneCount/$totalCount)",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = "Browse All →",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable(onClick = onOpenChemists)
+                    )
+                }
+                if (totalCount > 0) {
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressBar(
+                        progress = routeFrac,
+                        color = if (routeFrac >= 1f) AaradhyaPalette.Ok else MaterialTheme.colorScheme.primary
+                    )
+                }
             }
         }
 
@@ -341,6 +374,12 @@ private fun MilestonePill(
                 overflow = TextOverflow.Ellipsis
             )
             if (pct != null) {
+                Spacer(Modifier.height(6.dp))
+                LinearProgressBar(
+                    progress = (pct / 100.0).toFloat(),
+                    color = if (pct >= 80.0) AaradhyaPalette.Ok else MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.height(4.dp))
                 Text(
                     text = "$pct% achieved",
                     style = MaterialTheme.typography.labelSmall,

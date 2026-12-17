@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
+import android.view.MenuItem
 import android.view.View
 import android.webkit.GeolocationPermissions
 import android.webkit.WebChromeClient
@@ -15,10 +16,13 @@ import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.LinearLayout
 import androidx.appcompat.app.AppCompatActivity
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -52,6 +56,7 @@ class MainActivity : AppCompatActivity() {
     private var composeLoginError by mutableStateOf<String?>(null)
     private var composeStatusMsg by mutableStateOf<String?>(null)
     private var showServerSheet by mutableStateOf(false)
+    private var composeBiometricEnabled by mutableStateOf(false)
     private var pendingLedgerSubTab: Int? = null
 
     private val repoListener: () -> Unit = { updateChrome() }
@@ -86,6 +91,18 @@ class MainActivity : AppCompatActivity() {
         binding.btnForgotPassword.setOnClickListener { showForgotPasswordDialog() }
         binding.statusBarStrip.setOnClickListener { openServerSheet() }
         binding.chipOutboxCount.setOnClickListener { openServerSheet() }
+        binding.toolbar.menu.add(0, 1001, 0, "Settings & Server").apply {
+            setIcon(R.drawable.ic_sync)
+            setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+        }
+        binding.toolbar.setOnMenuItemClickListener { item ->
+            if (item.itemId == 1001 && repo.isSignedIn()) {
+                openServerSheet()
+                true
+            } else {
+                false
+            }
+        }
         binding.btnExitImpersonation.setOnClickListener {
             binding.btnExitImpersonation.isEnabled = false
             binding.btnExitImpersonation.text = "Exiting..."
@@ -133,6 +150,9 @@ class MainActivity : AppCompatActivity() {
         if (savedInstanceState == null && repo.isSignedIn()) {
             binding.bottomNav.selectedItemId = R.id.nav_today
             if (online) repo.syncNow()
+            if (repo.prefs.biometricLockEnabled) {
+                promptBiometricUnlock()
+            }
         } else if (savedInstanceState == null && online && !repo.isSignedIn() && repo.prefs.serverMode == ServerMode.LOCAL) {
             // Silently resolve live BI Server LAN IP when opening login screen in Local mode
             repo.autoDiscoverServer(composeServerUrl) { found ->
@@ -273,9 +293,38 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun promptBiometricUnlock() {
+        val mgr = BiometricManager.from(this)
+        val authenticators = BiometricManager.Authenticators.BIOMETRIC_WEAK or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        if (mgr.canAuthenticate(authenticators) != BiometricManager.BIOMETRIC_SUCCESS) return
+
+        binding.fragmentContainer.visibility = View.INVISIBLE
+        val prompt = BiometricPrompt(
+            this,
+            ContextCompat.getMainExecutor(this),
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    binding.fragmentContainer.visibility = View.VISIBLE
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    finish()
+                }
+            }
+        )
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Unlock Aaradhya Field")
+            .setSubtitle("Verify your identity to access Field Pack")
+            .setAllowedAuthenticators(authenticators)
+            .build()
+        prompt.authenticate(info)
+    }
+
     private fun setupComposeViews() {
         composeServerMode = repo.prefs.serverMode
         composeServerUrl = repo.prefs.urlForMode(composeServerMode)
+        composeBiometricEnabled = repo.prefs.biometricLockEnabled
 
         binding.composeLoginView.apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
@@ -383,6 +432,11 @@ class MainActivity : AppCompatActivity() {
                             lastSyncMessage = repo.lastSyncMessage,
                             outboxCount = repo.getOutbox().size,
                             isSyncing = repo.isSyncing,
+                            biometricEnabled = composeBiometricEnabled,
+                            onToggleBiometric = { enabled ->
+                                repo.prefs.biometricLockEnabled = enabled
+                                composeBiometricEnabled = enabled
+                            },
                             onDismiss = {
                                 showServerSheet = false
                                 binding.composeOverlayView.visibility = View.GONE
@@ -521,7 +575,6 @@ class MainActivity : AppCompatActivity() {
         wv.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
-            databaseEnabled = true
             setGeolocationEnabled(true)
             cacheMode = if (online) WebSettings.LOAD_DEFAULT else WebSettings.LOAD_CACHE_ELSE_NETWORK
         }

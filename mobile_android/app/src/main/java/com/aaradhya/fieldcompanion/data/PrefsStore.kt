@@ -20,7 +20,7 @@ enum class ServerMode(val key: String, val label: String) {
 class PrefsStore(context: Context) {
     companion object {
         const val DEFAULT_LOCAL_URL = "http://aaradhya-pharmaceuticals.local:8501"
-        const val DEFAULT_LIVE_URL = "https://aaradhya-bi-system.onrender.com"
+        const val DEFAULT_LIVE_URL = "https://129.203.100.134.sslip.io"
     }
 
     private val prefs = context.getSharedPreferences("aaradhya_field_prefs", Context.MODE_PRIVATE)
@@ -179,6 +179,12 @@ class PrefsStore(context: Context) {
             } else {
                 prefs.edit().putString("last_username", value.trim().lowercase()).apply()
             }
+        }
+
+    var biometricLockEnabled: Boolean
+        get() = prefs.getBoolean("biometric_lock_enabled", false)
+        set(value) {
+            prefs.edit().putBoolean("biometric_lock_enabled", value).apply()
         }
 
     fun addPendingRevocation(tok: String) {

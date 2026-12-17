@@ -20,6 +20,10 @@ import com.aaradhya.fieldcompanion.data.MobileDbHelper
 import com.aaradhya.fieldcompanion.databinding.FragmentLedgerBinding
 import com.aaradhya.fieldcompanion.databinding.ItemChemistBinding
 import com.aaradhya.fieldcompanion.model.PartyLedgerItem
+import com.aaradhya.fieldcompanion.ui.compose.ChartSlice
+import com.aaradhya.fieldcompanion.ui.compose.DonutChartCard
+import com.aaradhya.fieldcompanion.ui.theme.AaradhyaPalette
+import com.aaradhya.fieldcompanion.ui.theme.AaradhyaTheme
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
 class LedgerFragment : Fragment() {
@@ -106,6 +110,26 @@ class LedgerFragment : Fragment() {
         b.tvKpiLedCount.text = "${ledgers.size}"
         b.tvKpiLedClosing.text = MobileDbHelper.formatInr(totalClosing)
         b.tvKpiLed90.text = MobileDbHelper.formatInr(total90)
+
+        val b0_30 = ledgers.sumOf { maxOf(0.0, it.bucketNotDue + it.bucketCurrent + it.bucket1To30) }
+        val b31_60 = ledgers.sumOf { maxOf(0.0, it.bucket31To60) }
+        val b61_90 = ledgers.sumOf { maxOf(0.0, it.bucket61To90) }
+        val b90p = ledgers.sumOf { maxOf(0.0, it.bucket90Plus) }
+        b.composeAgingChart.setContent {
+            AaradhyaTheme {
+                DonutChartCard(
+                    title = "Receivables Aging Breakdown",
+                    centerPrimary = MobileDbHelper.formatInr(b0_30 + b31_60 + b61_90 + b90p),
+                    centerSecondary = "Open Bills",
+                    slices = listOf(
+                        ChartSlice("0–30d", b0_30, MobileDbHelper.formatInr(b0_30), AaradhyaPalette.Ok),
+                        ChartSlice("31–60d", b31_60, MobileDbHelper.formatInr(b31_60), AaradhyaPalette.Cobalt),
+                        ChartSlice("61–90d", b61_90, MobileDbHelper.formatInr(b61_90), AaradhyaPalette.Warn),
+                        ChartSlice("90+d", b90p, MobileDbHelper.formatInr(b90p), AaradhyaPalette.Bad)
+                    )
+                )
+            }
+        }
 
         val filtered = ledgers.filter { l ->
             val matchQ = query.isEmpty() ||

@@ -26,6 +26,10 @@ import com.aaradhya.fieldcompanion.model.ExpiryBatchItem
 import com.aaradhya.fieldcompanion.model.ImpersonatableUser
 import com.aaradhya.fieldcompanion.model.OutboxItem
 import com.aaradhya.fieldcompanion.model.SimpleRowItem
+import com.aaradhya.fieldcompanion.ui.compose.ChartSlice
+import com.aaradhya.fieldcompanion.ui.compose.StackedBreakdownBarCard
+import com.aaradhya.fieldcompanion.ui.theme.AaradhyaPalette
+import com.aaradhya.fieldcompanion.ui.theme.AaradhyaTheme
 import com.google.android.material.snackbar.Snackbar
 
 class SyncKpiFragment : Fragment() {
@@ -219,6 +223,22 @@ class SyncKpiFragment : Fragment() {
         b.tvExpiryHeader.text = "Near-Expiry Liquidation Stock (${filtered.size} batches)"
         b.tvNoExpiry.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
         expiryAdapter.submitList(filtered)
+
+        val e30 = batches.count { it.expiryBucket == "0-30 days" }
+        val e60 = batches.count { it.expiryBucket == "31-60 days" }
+        val e90 = batches.count { it.expiryBucket == "61-90 days" }
+        b.composeExpiryBar.setContent {
+            AaradhyaTheme {
+                StackedBreakdownBarCard(
+                    title = "Near-Expiry Urgency Breakdown (${batches.size} batches)",
+                    slices = listOf(
+                        ChartSlice("0–30d", e30.toDouble(), "$e30", AaradhyaPalette.Bad),
+                        ChartSlice("31–60d", e60.toDouble(), "$e60", AaradhyaPalette.Warn),
+                        ChartSlice("61–90d", e90.toDouble(), "$e90", AaradhyaPalette.Cobalt)
+                    )
+                )
+            }
+        }
     }
 
     private fun renderAll() {

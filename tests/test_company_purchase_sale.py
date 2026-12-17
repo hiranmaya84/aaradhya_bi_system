@@ -1,0 +1,63 @@
+"""Unit tests for company-wise purchase & sale analytics."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from core.database import init_db
+from core.inventory_intelligence import load_company_purchase_sale_movements
+
+
+def test_load_company_purchase_sale_movements(tmp_path: Path):
+    con = init_db(tmp_path / "test_cps.sqlite")
+    try:
+        con.execute(
+            """INSERT INTO snapshots(snapshot_key, source_file, sha256, uploaded_at, cutoff_date, status)
+               VALUES ('s1', 'seed.zip', 'abc', '2026-12-15T10:00:00', '2026-12-15', 'Active')"""
+        )
+        con.execute(
+            """INSERT INTO inventory_products(
+                   snapshot_key, product_code, product_name, category, unit,
+                   opening_qty, purchase_qty, sales_qty, sales_return_qty, purchase_return_qty,
+                   closing_qty, expected_closing_qty, stock_difference, quantity_confidence,
+                   sales_days_90d, sales_qty_90d, movement_class, stock_coverage_days,
+                   stock_alert_severity, suggested_reorder_qty, stock_value,
+                   calculation_version, created_at
+               ) VALUES (
+                   's1', 'P001', 'Paracetamol 650', 'Analgesics', 'TAB',
+                   10, 100, 40, 5, 10, 65, 65, 0, 'Exact', 10, 40, 'Fast moving', 30, 'Normal', 0, 650,
+                   '2.0', '2026-12-15T10:00:00'
+               )"""
+        )
+        con.execute(
+            """INSERT INTO product_commercial_catalog(
+                   snapshot_key, product_code, product_name, gcode, prate, rate_ptr, mrp
+               ) VALUES ('s1', 'P001', 'Paracetamol 650', 'CIPLA', 10.0, 15.0, 20.0)"""
+        )
+        con.executemany(
+            """INSERT INTO inventory_movements(
+                   snapshot_key, movement_date, product_code, batch_number, movement_type,
+                   source_voucher, quantity_in, quantity_out, signed_quantity, unit,
+                   customer_code, supplier_code, confidence, source_key
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            [
+                ("s1", "2026-11-10", "P001", "B1", "Purchase", "PV1", 100.0, 0.0, 100.0, "TAB", None, "SUP1", "Exact", "k1"),
+                ("s1", "2026-11-12", "P001", "B1", "Purchase Return", "PR1", 0.0, 10.0, -10.0, "TAB", None, "SUP1", "Exact", "k2"),
+                ("s1", "2026-12-01", "P001", "B1", "Sale", "SV1", 0.0, 40.0, -40.0, "TAB", "C001", None, "Exact", "k3"),
+                ("s1", "2026-12-02", "P001", "B1", "Sales Return", "SR1", 5.0, 0.0, 5.0, "TAB", "C001", None, "Exact", "k4"),
+            ],
+        )
+        con.commit()
+
+        df = load_company_purchase_sale_movements(con, "s1")
+        assert len(df) == 4
+        assert set(df["company"].unique()) == {"CIPLA"}
+        assert df["net_purchase_qty"].sum() == 90.0
+        assert df["est_purchase_value"].sum() == 900.0
+        assert df["net_sale_qty"].sum() == 35.0
+        assert df["est_sale_value"].sum() == 525.0
+        assert set(df["month"].unique()) == {"2026-11", "2026-12"}
+        assert set(df["year"].unique()) == {"2026"}
+        assert "2026-11-10" in set(df["date"].unique())
+    finally:
+        con.close()
