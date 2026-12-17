@@ -1043,3 +1043,27 @@ def load_company_purchase_sale_movements(
     # Keep est_sale_value alias if any caller references it, backed by actual_sale_value
     df["est_sale_value"] = df["actual_sale_value"]
     return df
+
+
+def compute_item_profitability(item_df: pd.DataFrame) -> pd.DataFrame:
+    """Add profit_value, profit_pct, and profitability_status only when actual_sale_value > est_purchase_value."""
+    out = item_df.copy()
+    if out.empty:
+        out["profit_value"] = pd.Series(dtype=float)
+        out["profit_pct"] = pd.Series(dtype=float)
+        out["profitability_status"] = pd.Series(dtype=str)
+        return out
+
+    sale_v = pd.to_numeric(out["actual_sale_value"], errors="coerce").fillna(0.0)
+    purch_v = pd.to_numeric(out["est_purchase_value"], errors="coerce").fillna(0.0)
+    is_prof = sale_v > purch_v
+
+    profit_val = (sale_v - purch_v).where(is_prof, 0.0).round(2)
+    profit_pct = pd.Series(float("nan"), index=out.index, dtype=float)
+    pct_mask = is_prof & (purch_v > 0.0)
+    profit_pct.loc[pct_mask] = (((sale_v.loc[pct_mask] - purch_v.loc[pct_mask]) / purch_v.loc[pct_mask]) * 100.0).round(2)
+
+    out["profit_value"] = profit_val
+    out["profit_pct"] = profit_pct
+    out["profitability_status"] = is_prof.map({True: "Profitable", False: "Recovering (Sale <= Purchase)"})
+    return out

@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from core.database import init_db
-from core.inventory_intelligence import load_company_purchase_sale_movements
+from core.inventory_intelligence import compute_item_profitability, load_company_purchase_sale_movements
 
 
 def test_load_company_purchase_sale_movements(tmp_path: Path):
@@ -70,3 +70,28 @@ def test_load_company_purchase_sale_movements(tmp_path: Path):
         assert "2026-11-10" in set(df["date"].unique())
     finally:
         con.close()
+
+
+def test_compute_item_profitability_only_when_sale_exceeds_purchase():
+    import math
+    import pandas as pd
+
+    df = pd.DataFrame(
+        [
+            {"product_code": "P1", "est_purchase_value": 1000.0, "actual_sale_value": 1250.0},
+            {"product_code": "P2", "est_purchase_value": 1000.0, "actual_sale_value": 800.0},
+            {"product_code": "P3", "est_purchase_value": 500.0, "actual_sale_value": 500.0},
+        ]
+    )
+    res = compute_item_profitability(df)
+    assert res.loc[0, "profitability_status"] == "Profitable"
+    assert res.loc[0, "profit_value"] == 250.0
+    assert res.loc[0, "profit_pct"] == 25.0
+
+    assert res.loc[1, "profitability_status"] == "Recovering (Sale <= Purchase)"
+    assert res.loc[1, "profit_value"] == 0.0
+    assert math.isnan(res.loc[1, "profit_pct"])
+
+    assert res.loc[2, "profitability_status"] == "Recovering (Sale <= Purchase)"
+    assert res.loc[2, "profit_value"] == 0.0
+    assert math.isnan(res.loc[2, "profit_pct"])
