@@ -1413,6 +1413,23 @@ def _migration_24_v30_snapshot_financial_year(con: sqlite3.Connection) -> None:
             con.execute("UPDATE snapshots SET financial_year=? WHERE id=?", (inferred, sid))
 
 
+def _migration_25_v31_mr_company_assignments(con: sqlite3.Connection) -> None:
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS mr_company_assignments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            company_name TEXT NOT NULL,
+            assigned_at TEXT NOT NULL,
+            assigned_by TEXT,
+            UNIQUE(user_id, company_name),
+            FOREIGN KEY(user_id) REFERENCES users(user_id) ON DELETE CASCADE
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_mr_company_user ON mr_company_assignments(user_id)"
+    )
+
+
 MIGRATIONS: list[tuple[int, str, callable]] = [
     (1, "v1.5 baseline tables and query indexes", _migration_1_v15_baseline_indexes),
     (2, "v1.6 phase 2 normalized master/lines and audit tables", _migration_2_v16_phase2_tables),
@@ -1438,6 +1455,7 @@ MIGRATIONS: list[tuple[int, str, callable]] = [
     (22, "v3.0 super admin otp_only flag and otp_challenges", _migration_22_v30_super_admin_otp),
     (23, "v3.0 super admin otp_phone for SMS/WhatsApp OTP delivery", _migration_23_v30_super_admin_otp_phone),
     (24, "v3.0 snapshot financial_year and historical FY flag", _migration_24_v30_snapshot_financial_year),
+    (25, "v3.1 MR role company assignments", _migration_25_v31_mr_company_assignments),
 ]
 
 

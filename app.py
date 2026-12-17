@@ -27,6 +27,7 @@ from app_modules.inventory_view import (
 )
 from app_modules.messaging_view import render_messaging_campaigns_section
 from app_modules.mobile_field_view import render_mobile_field_section
+from app_modules.mr_portal_view import render_mr_portal_tab
 from app_modules.navigation import resolve_user_and_navigation
 from app_modules.product_intelligence import (
     render_basket_cross_sell_tab,
@@ -313,6 +314,11 @@ elif selected_section == "Inventory Intelligence":
 elif selected_section == "Expiry & Batch Control":
     render_expiry_control_tab(
         CON, ARCHIVE_DIR, selected, CFG, current_user=current_user
+    )
+
+elif selected_section == "MR Portal":
+    render_mr_portal_tab(
+        CON, ARCHIVE_DIR, selected, current_user=current_user
     )
 
 elif selected_section == "Sales Team & Territory":

@@ -35,6 +35,7 @@ _SECTION_ICONS: dict[str, str] = {
     "Product Intelligence": ":material/inventory_2:  ",
     "Inventory Intelligence": ":material/warehouse:  ",
     "Expiry & Batch Control": ":material/event_busy:  ",
+    "MR Portal": ":material/medical_services:  ",
     "Sales Team & Territory": ":material/route:  ",
     "Action Centre": ":material/checklist:  ",
     "Messaging & Campaigns": ":material/campaign:  ",

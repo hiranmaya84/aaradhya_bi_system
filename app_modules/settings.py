@@ -15,10 +15,12 @@ from core.auth import (
     change_user_password,
     create_user,
     generate_password_reset_code,
+    get_mr_assigned_companies,
     has_permission,
     impersonate_user,
     list_users,
     load_password_reset_requests,
+    set_mr_assigned_companies,
     update_user_role,
 )
 from core.data_quality import (
@@ -253,6 +255,52 @@ def render_settings_admin_section(
                             st.rerun()
                         except Exception as exc:
                             st.error(str(exc))
+
+                mr_df = users_df[users_df["role"] == "MR"]
+                if not mr_df.empty:
+                    st.markdown("**MR Company Assignments**")
+                    from core.database import get_app_paths, load_snapshots
+                    from core.inventory_intelligence import load_company_purchase_sale_movements
+
+                    snaps_df = load_snapshots(con)
+                    avail_companies: list[str] = []
+                    if not snaps_df.empty:
+                        latest_sk = str(snaps_df.iloc[0]["snapshot_key"])
+                        arch_dir = get_app_paths()["archive_dir"]
+                        cps_df = load_company_purchase_sale_movements(con, latest_sk, archive_dir=arch_dir)
+                        if not cps_df.empty:
+                            avail_companies = sorted(cps_df["company"].dropna().astype(str).unique().tolist())
+
+                    with st.form("mr_company_assign_form"):
+                        sel_mr = st.selectbox("Select MR account", mr_df["username"].tolist(), key="mr_assign_user_sel")
+                        mr_uid = int(mr_df[mr_df["username"] == sel_mr].iloc[0]["user_id"])
+                        cur_assigned = get_mr_assigned_companies(con, mr_uid)
+                        opts = sorted(set(avail_companies) | set(cur_assigned))
+                        chosen_comps = st.multiselect(
+                            "Assigned companies",
+                            opts,
+                            default=cur_assigned,
+                            key="mr_assign_comps_ms",
+                        )
+                        extra_comp = st.text_input(
+                            "Or add company name(s) comma-separated (optional)",
+                            key="mr_assign_extra",
+                        ).strip()
+                        if st.form_submit_button("Save MR company assignments"):
+                            merged = list(chosen_comps)
+                            if extra_comp:
+                                merged.extend([x.strip() for x in extra_comp.split(",") if x.strip()])
+                            saved = set_mr_assigned_companies(
+                                con,
+                                user_id=mr_uid,
+                                companies=merged,
+                                acting_user_id=user_id,
+                                actor=actor,
+                            )
+                            st.session_state["settings_msg"] = (
+                                f"Assigned {len(saved)} companies to MR '{sel_mr}'."
+                            )
+                            st.rerun()
 
                 st.markdown("**Reset / change user password**")
                 with st.form("change_password_form", clear_on_submit=True):

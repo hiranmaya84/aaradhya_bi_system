@@ -19,6 +19,7 @@ ROLES = (
     "Management",
     "Sales Manager",
     "Sales Representative",
+    "MR",
     "Read-only",
 )
 
@@ -29,6 +30,7 @@ NAV_SECTIONS = (
     "Product Intelligence",
     "Inventory Intelligence",
     "Expiry & Batch Control",
+    "MR Portal",
     "Sales Team & Territory",
     "Action Centre",
     "Messaging & Campaigns",
@@ -49,6 +51,7 @@ ROLE_PERMISSIONS: dict[str, tuple[str, ...]] = {
         "Product Intelligence",
         "Inventory Intelligence",
         "Expiry & Batch Control",
+        "MR Portal",
         "Sales Team & Territory",
         "Action Centre",
         "Messaging & Campaigns",
@@ -65,6 +68,10 @@ ROLE_PERMISSIONS: dict[str, tuple[str, ...]] = {
         "Action Centre",
         "Messaging & Campaigns",
         "Mobile Field App",
+        "Help & Report Guide",
+    ),
+    "MR": (
+        "MR Portal",
         "Help & Report Guide",
     ),
     "Read-only": (
@@ -117,6 +124,11 @@ ROLE_OPERATION_PERMISSIONS: dict[str, frozenset[str]] = {
             "manage_field_visits",
         }
     ),
+    "MR": frozenset(
+        {
+            "view_dashboards",
+        }
+    ),
     "Read-only": frozenset(
         {
             "view_dashboards",
@@ -130,7 +142,7 @@ _PBKDF2_ITERS = 200_000
 
 
 def validate_password_policy(password: str) -> None:
-    """Enforce v1.6.1 password length policy (12–128 characters)."""
+    """Enforce v1.6.1 password length policy (12â€“128 characters)."""
     if not isinstance(password, str) or len(password) < MIN_PASSWORD_LENGTH:
         raise ValueError(f"Password must be at least {MIN_PASSWORD_LENGTH} characters long.")
     if len(password) > MAX_PASSWORD_LENGTH:
@@ -433,6 +445,60 @@ def _trigger_cloud_sync_for_con(con: sqlite3.Connection) -> None:
         pass
 
 
+def _ensure_mr_assignments_table(con: sqlite3.Connection) -> None:
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS mr_company_assignments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            company_name TEXT NOT NULL,
+            assigned_at TEXT NOT NULL,
+            assigned_by TEXT,
+            UNIQUE(user_id, company_name),
+            FOREIGN KEY(user_id) REFERENCES users(user_id) ON DELETE CASCADE
+        )"""
+    )
+
+
+def get_mr_assigned_companies(con: sqlite3.Connection, user_id: int) -> list[str]:
+    """Return sorted list of company names assigned to an MR user."""
+    _ensure_mr_assignments_table(con)
+    rows = con.execute(
+        "SELECT company_name FROM mr_company_assignments WHERE user_id=? ORDER BY company_name",
+        (int(user_id),),
+    ).fetchall()
+    return [str(r[0]).strip() for r in rows if str(r[0] or "").strip()]
+
+
+def set_mr_assigned_companies(
+    con: sqlite3.Connection,
+    *,
+    user_id: int,
+    companies: list[str],
+    acting_user_id: int | None = None,
+    actor: str | None = None,
+) -> list[str]:
+    """Replace company assignments for an MR user (requires manage_users)."""
+    acting_user = require_permission(con, acting_user_id, "manage_users")
+    _ensure_mr_assignments_table(con)
+    clean = sorted({str(c).strip() for c in companies if str(c or "").strip()})
+    now = datetime.now().isoformat(timespec="seconds")
+    con.execute("DELETE FROM mr_company_assignments WHERE user_id=?", (int(user_id),))
+    for comp in clean:
+        con.execute(
+            """INSERT INTO mr_company_assignments(user_id, company_name, assigned_at, assigned_by)
+               VALUES (?, ?, ?, ?)""",
+            (int(user_id), comp, now, actor or acting_user["username"]),
+        )
+    con.execute(
+        """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
+           VALUES (?, ?, 'mr_companies_assigned', 'user', ?, ?)""",
+        (now, actor or acting_user["username"], str(user_id), json.dumps({"companies": clean})),
+    )
+    con.commit()
+    _trigger_cloud_sync_for_con(con)
+    return clean
+
+
 def _ensure_otp_schema(con: sqlite3.Connection) -> None:
     """Guarantee otp_only, otp_phone, and otp_challenges exist even on skipped-migration connections."""
     u_cols = {r[1] for r in con.execute("PRAGMA table_info(users)").fetchall()}
@@ -676,6 +742,60 @@ def _trigger_cloud_sync_for_con(con: sqlite3.Connection) -> None:
         pass
 
 
+def _ensure_mr_assignments_table(con: sqlite3.Connection) -> None:
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS mr_company_assignments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            company_name TEXT NOT NULL,
+            assigned_at TEXT NOT NULL,
+            assigned_by TEXT,
+            UNIQUE(user_id, company_name),
+            FOREIGN KEY(user_id) REFERENCES users(user_id) ON DELETE CASCADE
+        )"""
+    )
+
+
+def get_mr_assigned_companies(con: sqlite3.Connection, user_id: int) -> list[str]:
+    """Return sorted list of company names assigned to an MR user."""
+    _ensure_mr_assignments_table(con)
+    rows = con.execute(
+        "SELECT company_name FROM mr_company_assignments WHERE user_id=? ORDER BY company_name",
+        (int(user_id),),
+    ).fetchall()
+    return [str(r[0]).strip() for r in rows if str(r[0] or "").strip()]
+
+
+def set_mr_assigned_companies(
+    con: sqlite3.Connection,
+    *,
+    user_id: int,
+    companies: list[str],
+    acting_user_id: int | None = None,
+    actor: str | None = None,
+) -> list[str]:
+    """Replace company assignments for an MR user (requires manage_users)."""
+    acting_user = require_permission(con, acting_user_id, "manage_users")
+    _ensure_mr_assignments_table(con)
+    clean = sorted({str(c).strip() for c in companies if str(c or "").strip()})
+    now = datetime.now().isoformat(timespec="seconds")
+    con.execute("DELETE FROM mr_company_assignments WHERE user_id=?", (int(user_id),))
+    for comp in clean:
+        con.execute(
+            """INSERT INTO mr_company_assignments(user_id, company_name, assigned_at, assigned_by)
+               VALUES (?, ?, ?, ?)""",
+            (int(user_id), comp, now, actor or acting_user["username"]),
+        )
+    con.execute(
+        """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
+           VALUES (?, ?, 'mr_companies_assigned', 'user', ?, ?)""",
+        (now, actor or acting_user["username"], str(user_id), json.dumps({"companies": clean})),
+    )
+    con.commit()
+    _trigger_cloud_sync_for_con(con)
+    return clean
+
+
 def get_allowed_sections(role: str | None) -> tuple[str, ...]:
     """Return allowed navigation sections for a role (empty tuple if unauthenticated)."""
     if not role:
@@ -891,6 +1011,60 @@ def _trigger_cloud_sync_for_con(con: sqlite3.Connection) -> None:
             trigger_cloud_sync_async(db_file)
     except Exception:
         pass
+
+
+def _ensure_mr_assignments_table(con: sqlite3.Connection) -> None:
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS mr_company_assignments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            company_name TEXT NOT NULL,
+            assigned_at TEXT NOT NULL,
+            assigned_by TEXT,
+            UNIQUE(user_id, company_name),
+            FOREIGN KEY(user_id) REFERENCES users(user_id) ON DELETE CASCADE
+        )"""
+    )
+
+
+def get_mr_assigned_companies(con: sqlite3.Connection, user_id: int) -> list[str]:
+    """Return sorted list of company names assigned to an MR user."""
+    _ensure_mr_assignments_table(con)
+    rows = con.execute(
+        "SELECT company_name FROM mr_company_assignments WHERE user_id=? ORDER BY company_name",
+        (int(user_id),),
+    ).fetchall()
+    return [str(r[0]).strip() for r in rows if str(r[0] or "").strip()]
+
+
+def set_mr_assigned_companies(
+    con: sqlite3.Connection,
+    *,
+    user_id: int,
+    companies: list[str],
+    acting_user_id: int | None = None,
+    actor: str | None = None,
+) -> list[str]:
+    """Replace company assignments for an MR user (requires manage_users)."""
+    acting_user = require_permission(con, acting_user_id, "manage_users")
+    _ensure_mr_assignments_table(con)
+    clean = sorted({str(c).strip() for c in companies if str(c or "").strip()})
+    now = datetime.now().isoformat(timespec="seconds")
+    con.execute("DELETE FROM mr_company_assignments WHERE user_id=?", (int(user_id),))
+    for comp in clean:
+        con.execute(
+            """INSERT INTO mr_company_assignments(user_id, company_name, assigned_at, assigned_by)
+               VALUES (?, ?, ?, ?)""",
+            (int(user_id), comp, now, actor or acting_user["username"]),
+        )
+    con.execute(
+        """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
+           VALUES (?, ?, 'mr_companies_assigned', 'user', ?, ?)""",
+        (now, actor or acting_user["username"], str(user_id), json.dumps({"companies": clean})),
+    )
+    con.commit()
+    _trigger_cloud_sync_for_con(con)
+    return clean
 
 
 def request_login_otp(
