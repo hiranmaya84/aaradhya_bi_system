@@ -5,7 +5,11 @@ from __future__ import annotations
 from pathlib import Path
 
 from core.database import init_db
-from core.inventory_intelligence import compute_item_profitability, load_company_purchase_sale_movements
+from core.inventory_intelligence import (
+    compute_item_profitability,
+    load_company_purchase_sale_movements,
+    load_inventory_movements,
+)
 
 
 def test_load_company_purchase_sale_movements(tmp_path: Path):
@@ -68,6 +72,16 @@ def test_load_company_purchase_sale_movements(tmp_path: Path):
         assert set(df["month"].unique()) == {"2026-11", "2026-12"}
         assert set(df["year"].unique()) == {"2026"}
         assert "2026-11-10" in set(df["date"].unique())
+
+        con.execute(
+            """INSERT INTO customers(snapshot_key, code, customer_name)
+               VALUES ('s1', 'C001', 'Sri Sai Medical')"""
+        )
+        con.commit()
+        mov = load_inventory_movements(con, "s1")
+        assert set(mov["product_name"].unique()) == {"Paracetamol 650"}
+        assert "Cipla Distributors Pvt Ltd" in set(mov["supplier_name"].unique())
+        assert "Sri Sai Medical" in set(mov["customer_name"].unique())
     finally:
         con.close()
 

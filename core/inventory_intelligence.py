@@ -700,24 +700,53 @@ def load_inventory_batches(con: sqlite3.Connection, snapshot_key: str) -> pd.Dat
     )
 
 
-def load_inventory_movements(con: sqlite3.Connection, snapshot_key: str, product_code: str | None = None) -> pd.DataFrame:
-    """Load persisted inventory_movements rows."""
+def load_inventory_movements(
+    con: sqlite3.Connection,
+    snapshot_key: str,
+    product_code: str | None = None,
+    *,
+    archive_dir: Path | None = None,
+) -> pd.DataFrame:
+    """Load persisted inventory_movements rows enriched with product_name, customer_name, and supplier_name."""
+    base_sql = """SELECT m.movement_date,
+                         m.product_code,
+                         COALESCE(NULLIF(TRIM(p.product_name), ''), m.product_code) AS product_name,
+                         m.batch_number,
+                         m.movement_type,
+                         m.source_voucher,
+                         m.quantity_in,
+                         m.quantity_out,
+                         m.signed_quantity,
+                         m.unit,
+                         m.customer_code,
+                         m.supplier_code,
+                         m.confidence
+                  FROM inventory_movements m
+                  LEFT JOIN inventory_products p
+                    ON p.snapshot_key = m.snapshot_key AND p.product_code = m.product_code"""
     if product_code:
-        return pd.read_sql_query(
-            """SELECT movement_date, product_code, batch_number, movement_type, source_voucher,
-                      quantity_in, quantity_out, signed_quantity, unit, customer_code, supplier_code, confidence
-               FROM inventory_movements WHERE snapshot_key=? AND product_code=?
-               ORDER BY movement_date DESC, id DESC""",
+        df = pd.read_sql_query(
+            f"{base_sql} WHERE m.snapshot_key=? AND m.product_code=? ORDER BY m.movement_date DESC, m.id DESC",
             con,
             params=(snapshot_key, product_code),
         )
-    return pd.read_sql_query(
-        """SELECT movement_date, product_code, batch_number, movement_type, source_voucher,
-                  quantity_in, quantity_out, signed_quantity, unit, customer_code, supplier_code, confidence
-           FROM inventory_movements WHERE snapshot_key=? ORDER BY movement_date DESC, id DESC LIMIT 1000""",
-        con,
-        params=(snapshot_key,),
-    )
+    else:
+        df = pd.read_sql_query(
+            f"{base_sql} WHERE m.snapshot_key=? ORDER BY m.movement_date DESC, m.id DESC LIMIT 1000",
+            con,
+            params=(snapshot_key,),
+        )
+    if df.empty:
+        df["customer_name"] = pd.Series(dtype=str)
+        df["supplier_name"] = pd.Series(dtype=str)
+        return df
+
+    party_names = _build_supplier_name_map(con, snapshot_key, archive_dir=archive_dir)
+    c_raw = df["customer_code"].fillna("").astype(str).str.strip()
+    s_raw = df["supplier_code"].fillna("").astype(str).str.strip()
+    df["customer_name"] = c_raw.str.upper().map(party_names).fillna(c_raw)
+    df["supplier_name"] = s_raw.str.upper().map(party_names).fillna(s_raw)
+    return df
 
 
 def build_purchase_order_proposals(

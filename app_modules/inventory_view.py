@@ -263,13 +263,25 @@ def render_inventory_intelligence_tab(
                 csv_download(po_view[show_po_cols], "aaradhya_company_po_proposals.csv", "Download Company PO CSV")
 
     with tabs[4]:
-        prod_q = st.text_input("Filter movements by exact product code (optional)", key="inv_mov_pcode").strip()
-        mov_df = load_inventory_movements(con, str(selected.snapshot_key), product_code=prod_q or None)
+        prod_q = st.text_input("Filter movements by product name or code (optional)", key="inv_mov_pcode").strip()
+        mov_df = load_inventory_movements(con, str(selected.snapshot_key), archive_dir=archive_dir)
+        if prod_q and not mov_df.empty:
+            lq = prod_q.lower()
+            mov_df = mov_df[
+                mov_df["product_name"].astype(str).str.lower().str.contains(lq, na=False)
+                | mov_df["product_code"].astype(str).str.lower().str.contains(lq, na=False)
+            ]
         if mov_df.empty:
             st.info("No product movement rows match the current filter.")
         else:
-            st.dataframe(mov_df, width="stretch", height=380, hide_index=True, alt="Product stock movements")
-            csv_download(mov_df, "aaradhya_inventory_movements.csv", "Download movements CSV")
+            disp_cols = [
+                "movement_date", "product_name", "batch_number", "movement_type", "source_voucher",
+                "quantity_in", "quantity_out", "signed_quantity", "unit",
+                "customer_name", "supplier_name", "confidence",
+            ]
+            disp_mov = mov_df[[c for c in disp_cols if c in mov_df.columns]]
+            st.dataframe(disp_mov, width="stretch", height=380, hide_index=True, alt="Product stock movements")
+            csv_download(disp_mov, "aaradhya_inventory_movements.csv", "Download movements CSV")
 
     with tabs[5]:
         _render_company_purchase_sale_tab(con, selected, archive_dir=archive_dir)
