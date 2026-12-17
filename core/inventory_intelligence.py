@@ -871,11 +871,72 @@ def compute_batch_clearance_discounts(
     ).reset_index(drop=True)
 
 
+def _build_supplier_name_map(
+    con: sqlite3.Connection,
+    snapshot_key: str,
+    archive_dir: Path | None = None,
+) -> dict[str, str]:
+    """Resolve supplier/company codes (ORDNO) to human-readable names from DB and snapshot order.csv."""
+    names: dict[str, str] = {}
+    try:
+        for code, cname in con.execute(
+            "SELECT code, customer_name FROM customers WHERE snapshot_key=? AND TRIM(COALESCE(customer_name, '')) <> ''",
+            (snapshot_key,),
+        ).fetchall():
+            k = str(code or "").strip().upper()
+            v = str(cname or "").strip()
+            if k and v:
+                names[k] = v
+    except sqlite3.Error:
+        pass
+
+    try:
+        for code, cname in con.execute(
+            "SELECT account_code, account_name FROM financial_customer_metrics WHERE TRIM(COALESCE(account_name, '')) <> ''"
+        ).fetchall():
+            k = str(code or "").strip().upper()
+            v = str(cname or "").strip()
+            if k and v and k not in names:
+                names[k] = v
+    except sqlite3.Error:
+        pass
+
+    if archive_dir is not None:
+        try:
+            row = con.execute(
+                "SELECT source_file, sha256 FROM snapshots WHERE snapshot_key=?",
+                (snapshot_key,),
+            ).fetchone()
+            if row:
+                from core.database import load_snapshot_zip_bytes
+
+                raw_zip = load_snapshot_zip_bytes(archive_dir, str(row[0]), str(row[1]))
+                if raw_zip:
+                    with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
+                        ord_entry = next(
+                            (n for n in zf.namelist() if n.lower().endswith("/order.csv") or n.lower() == "order.csv"),
+                            None,
+                        )
+                        if ord_entry:
+                            with zf.open(ord_entry) as fh:
+                                reader = csv.DictReader(io.TextIOWrapper(fh, encoding="utf-8", errors="ignore"))
+                                for r in reader:
+                                    k = str(r.get("ORDNO") or "").strip().upper()
+                                    v = str(r.get("PARNAM") or "").strip()
+                                    if k and v:
+                                        names[k] = v
+        except Exception:
+            pass
+    return names
+
+
 def load_company_purchase_sale_movements(
     con: sqlite3.Connection,
     snapshot_key: str,
+    *,
+    archive_dir: Path | None = None,
 ) -> pd.DataFrame:
-    """Load movement rows enriched with company (gcode/supplier), item name, rates, and date/month/year."""
+    """Load movement rows enriched with resolved company name, item name, rates, and date/month/year."""
     df = pd.read_sql_query(
         """SELECT m.movement_date,
                   m.product_code,
@@ -901,9 +962,27 @@ def load_company_purchase_sale_movements(
     if df.empty:
         return df
 
+    # Map each product_code to its primary supplier_code from Purchase movements
+    purch_rows = df[(df["movement_type"].astype(str).str.strip() == "Purchase") & (df["supplier_code"].astype(str).str.strip() != "")]
+    prod_to_sup: dict[str, str] = {}
+    if not purch_rows.empty:
+        top_sup = (
+            purch_rows.groupby(["product_code", "supplier_code"], as_index=False)["quantity_in"]
+            .sum()
+            .sort_values("quantity_in", ascending=False)
+            .drop_duplicates("product_code")
+        )
+        prod_to_sup = dict(zip(top_sup["product_code"].astype(str), top_sup["supplier_code"].astype(str)))
+
+    sup_names = _build_supplier_name_map(con, snapshot_key, archive_dir=archive_dir)
+    eff_sup = df["supplier_code"].astype(str).str.strip()
+    eff_sup = eff_sup.where(eff_sup != "", df["product_code"].astype(str).map(prod_to_sup).fillna(""))
+    resolved_names = eff_sup.str.upper().map(sup_names).fillna("")
+
     df["company"] = (
-        df["gcode"]
-        .where(df["gcode"].astype(str).str.strip() != "", df["supplier_code"])
+        resolved_names
+        .where(resolved_names != "", eff_sup)
+        .where(lambda s: s != "", df["gcode"].astype(str).str.strip())
         .replace("", "UNASSIGNED")
     )
     mtype = df["movement_type"].astype(str).str.strip()

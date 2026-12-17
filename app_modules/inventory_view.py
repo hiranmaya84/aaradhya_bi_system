@@ -271,14 +271,14 @@ def render_inventory_intelligence_tab(
             csv_download(mov_df, "aaradhya_inventory_movements.csv", "Download movements CSV")
 
     with tabs[5]:
-        _render_company_purchase_sale_tab(con, str(selected.snapshot_key))
+        _render_company_purchase_sale_tab(con, str(selected.snapshot_key), archive_dir=archive_dir)
 
 
-def _render_company_purchase_sale_tab(con, snapshot_key: str) -> None:
+def _render_company_purchase_sale_tab(con, snapshot_key: str, *, archive_dir: Path | None = None) -> None:
     """Render Company-wise Purchase & Sale analytics across Item, Date, Month, and Year."""
     import plotly.express as px
 
-    cps = load_company_purchase_sale_movements(con, snapshot_key)
+    cps = load_company_purchase_sale_movements(con, snapshot_key, archive_dir=archive_dir)
     if cps.empty:
         st.info("No movement records available for company-wise purchase & sale analytics.")
         return

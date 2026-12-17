@@ -34,6 +34,10 @@ def test_load_company_purchase_sale_movements(tmp_path: Path):
                    snapshot_key, product_code, product_name, gcode, prate, rate_ptr, mrp
                ) VALUES ('s1', 'P001', 'Paracetamol 650', 'CIPLA', 10.0, 15.0, 20.0)"""
         )
+        con.execute(
+            """INSERT INTO customers(snapshot_key, code, customer_name)
+               VALUES ('s1', 'SUP1', 'Cipla Distributors Pvt Ltd')"""
+        )
         con.executemany(
             """INSERT INTO inventory_movements(
                    snapshot_key, movement_date, product_code, batch_number, movement_type,
@@ -51,7 +55,7 @@ def test_load_company_purchase_sale_movements(tmp_path: Path):
 
         df = load_company_purchase_sale_movements(con, "s1")
         assert len(df) == 4
-        assert set(df["company"].unique()) == {"CIPLA"}
+        assert set(df["company"].unique()) == {"Cipla Distributors Pvt Ltd"}
         assert df["net_purchase_qty"].sum() == 90.0
         assert df["est_purchase_value"].sum() == 900.0
         assert df["net_sale_qty"].sum() == 35.0
