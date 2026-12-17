@@ -80,8 +80,10 @@ def test_load_company_purchase_sale_movements(tmp_path: Path):
         con.commit()
         mov = load_inventory_movements(con, "s1")
         assert set(mov["product_name"].unique()) == {"Paracetamol 650"}
-        assert "Cipla Distributors Pvt Ltd" in set(mov["supplier_name"].unique())
-        assert "Sri Sai Medical" in set(mov["customer_name"].unique())
+        assert set(mov["supplier_name"].unique()) == {"Cipla Distributors Pvt Ltd"}
+        sale_rows = mov[mov["movement_type"] == "Sale"]
+        assert sale_rows.iloc[0]["customer_name"] == "Sri Sai Medical"
+        assert sale_rows.iloc[0]["supplier_name"] == "Cipla Distributors Pvt Ltd"
     finally:
         con.close()
 

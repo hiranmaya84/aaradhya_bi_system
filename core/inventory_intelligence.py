@@ -742,10 +742,42 @@ def load_inventory_movements(
         return df
 
     party_names = _build_supplier_name_map(con, snapshot_key, archive_dir=archive_dir)
+    prod_to_sup: dict[str, str] = {}
+    try:
+        for pcode, scode in con.execute(
+            """SELECT product_code, supplier_code
+               FROM inventory_movements
+               WHERE snapshot_key=? AND movement_type='Purchase'
+                 AND TRIM(COALESCE(supplier_code, '')) <> ''
+               GROUP BY product_code, supplier_code
+               ORDER BY SUM(quantity_in) DESC""",
+            (snapshot_key,),
+        ).fetchall():
+            pk = str(pcode or "").strip()
+            sk = str(scode or "").strip()
+            if pk and sk and pk not in prod_to_sup:
+                prod_to_sup[pk] = sk
+    except sqlite3.Error:
+        pass
+    try:
+        for pcode, scode in con.execute(
+            """SELECT product_code, supplier_code
+               FROM inventory_batches
+               WHERE snapshot_key=? AND TRIM(COALESCE(supplier_code, '')) <> ''""",
+            (snapshot_key,),
+        ).fetchall():
+            pk = str(pcode or "").strip()
+            sk = str(scode or "").strip()
+            if pk and sk and pk not in prod_to_sup:
+                prod_to_sup[pk] = sk
+    except sqlite3.Error:
+        pass
+
     c_raw = df["customer_code"].fillna("").astype(str).str.strip()
     s_raw = df["supplier_code"].fillna("").astype(str).str.strip()
+    eff_sup = s_raw.where(s_raw != "", df["product_code"].astype(str).str.strip().map(prod_to_sup).fillna(""))
     df["customer_name"] = c_raw.str.upper().map(party_names).fillna(c_raw)
-    df["supplier_name"] = s_raw.str.upper().map(party_names).fillna(s_raw)
+    df["supplier_name"] = eff_sup.str.upper().map(party_names).fillna(eff_sup)
     return df
 
 
