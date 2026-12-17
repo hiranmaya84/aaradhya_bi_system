@@ -1003,10 +1003,43 @@ def load_company_purchase_sale_movements(
     df["sale_qty"] = qout.where(mtype == "Sale", 0.0)
     df["sales_return_qty"] = qin.where(mtype == "Sales Return", 0.0)
     df["net_sale_qty"] = df["sale_qty"] - df["sales_return_qty"]
-    df["est_sale_value"] = (df["net_sale_qty"] * ptr).round(2)
 
     dt = pd.to_datetime(df["movement_date"], errors="coerce")
     df["date"] = dt.dt.strftime("%Y-%m-%d").fillna(df["movement_date"].astype(str).str.slice(0, 10))
     df["month"] = dt.dt.strftime("%Y-%m").fillna(df["movement_date"].astype(str).str.slice(0, 7))
     df["year"] = dt.dt.strftime("%Y").fillna(df["movement_date"].astype(str).str.slice(0, 4))
+
+    # Actual sale value from invoice_lines (dis.AMMMOUNT) allocated proportionally per (date, product_code)
+    inv_lines_df = pd.read_sql_query(
+        """SELECT invoice_date AS date,
+                  product_code,
+                  SUM(line_amount) AS actual_line_amount
+           FROM invoice_lines
+           WHERE snapshot_key = ?
+           GROUP BY invoice_date, product_code""",
+        con,
+        params=(snapshot_key,),
+    )
+    if not inv_lines_df.empty:
+        inv_lines_df["date"] = inv_lines_df["date"].astype(str).str.slice(0, 10)
+        inv_lines_df["product_code"] = inv_lines_df["product_code"].astype(str).str.strip()
+        df["product_code"] = df["product_code"].astype(str).str.strip()
+
+        sale_totals = (
+            df.groupby(["date", "product_code"], as_index=False)["sale_qty"]
+            .sum()
+            .rename(columns={"sale_qty": "_day_sale_qty"})
+        )
+        df = df.merge(sale_totals, on=["date", "product_code"], how="left")
+        df = df.merge(inv_lines_df, on=["date", "product_code"], how="left")
+        day_amt = pd.to_numeric(df["actual_line_amount"], errors="coerce").fillna(0.0)
+        day_qty = pd.to_numeric(df["_day_sale_qty"], errors="coerce").fillna(0.0)
+        share = (df["sale_qty"] / day_qty).where(day_qty > 0, 0.0)
+        df["actual_sale_value"] = (day_amt * share).round(2)
+        df.drop(columns=["_day_sale_qty", "actual_line_amount"], inplace=True)
+    else:
+        df["actual_sale_value"] = 0.0
+
+    # Keep est_sale_value alias if any caller references it, backed by actual_sale_value
+    df["est_sale_value"] = df["actual_sale_value"]
     return df

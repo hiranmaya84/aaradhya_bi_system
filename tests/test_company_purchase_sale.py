@@ -51,6 +51,11 @@ def test_load_company_purchase_sale_movements(tmp_path: Path):
                 ("s1", "2026-12-02", "P001", "B1", "Sales Return", "SR1", 5.0, 0.0, 5.0, "TAB", "C001", None, "Exact", "k4"),
             ],
         )
+        con.execute(
+            """INSERT INTO invoice_lines(
+                   snapshot_key, invoice_key, customer_code, invoice_date, product_code, product_name, line_amount
+               ) VALUES ('s1', 'SV1', 'C001', '2026-12-01', 'P001', 'Paracetamol 650', 540.0)"""
+        )
         con.commit()
 
         df = load_company_purchase_sale_movements(con, "s1")
@@ -59,7 +64,7 @@ def test_load_company_purchase_sale_movements(tmp_path: Path):
         assert df["net_purchase_qty"].sum() == 90.0
         assert df["est_purchase_value"].sum() == 900.0
         assert df["net_sale_qty"].sum() == 35.0
-        assert df["est_sale_value"].sum() == 525.0
+        assert df["actual_sale_value"].sum() == 540.0
         assert set(df["month"].unique()) == {"2026-11", "2026-12"}
         assert set(df["year"].unique()) == {"2026"}
         assert "2026-11-10" in set(df["date"].unique())

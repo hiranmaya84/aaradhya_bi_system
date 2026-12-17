@@ -11,7 +11,7 @@ from app_modules.common import csv_download
 from core.auth import has_permission
 from core.config import load_config
 from core.data_quality import load_unit_conversions
-from core.database import get_app_paths, load_snapshot_zip_bytes, log_audit_event
+from core.database import ensure_invoice_detail, get_app_paths, load_snapshot_zip_bytes, log_audit_event
 from core.field_ops_engine import load_return_claims, update_return_claim_status
 from core.formatting import format_inr
 from core.inventory_intelligence import (
@@ -271,20 +271,22 @@ def render_inventory_intelligence_tab(
             csv_download(mov_df, "aaradhya_inventory_movements.csv", "Download movements CSV")
 
     with tabs[5]:
-        _render_company_purchase_sale_tab(con, str(selected.snapshot_key), archive_dir=archive_dir)
+        _render_company_purchase_sale_tab(con, selected, archive_dir=archive_dir)
 
 
-def _render_company_purchase_sale_tab(con, snapshot_key: str, *, archive_dir: Path | None = None) -> None:
+def _render_company_purchase_sale_tab(con, selected, *, archive_dir: Path | None = None) -> None:
     """Render Company-wise Purchase & Sale analytics across Item, Date, Month, and Year."""
     import plotly.express as px
 
-    cps = load_company_purchase_sale_movements(con, snapshot_key, archive_dir=archive_dir)
+    if archive_dir is not None:
+        ensure_invoice_detail(con, archive_dir, selected)
+    cps = load_company_purchase_sale_movements(con, str(selected.snapshot_key), archive_dir=archive_dir)
     if cps.empty:
         st.info("No movement records available for company-wise purchase & sale analytics.")
         return
 
     st.caption(
-        "Company-wise Purchase & Sale quantities and estimated values (PRATE for Purchase, PTR for Sale) "
+        "Company-wise Purchase (PRATE) & Actual Sale Value (invoice_lines / dis.AMMMOUNT) "
         "sliced by Item, Date, Month, and Year."
     )
 
@@ -325,7 +327,7 @@ def _render_company_purchase_sale_tab(con, snapshot_key: str, *, archive_dir: Pa
     k1.metric("Net Purchase Qty", f"{view['net_purchase_qty'].sum():,.0f}")
     k2.metric("Est. Purchase Value (PRATE)", format_inr(float(view["est_purchase_value"].sum())))
     k3.metric("Net Sale Qty", f"{view['net_sale_qty'].sum():,.0f}")
-    k4.metric("Est. Sale Value (PTR)", format_inr(float(view["est_sale_value"].sum())))
+    k4.metric("Actual Sale Value", format_inr(float(view["actual_sale_value"].sum())))
 
     time_col = {"Date-wise": "date", "Month-wise": "month", "Year-wise": "year"}[granularity]
 
@@ -333,7 +335,7 @@ def _render_company_purchase_sale_tab(con, snapshot_key: str, *, archive_dir: Pa
     time_agg = (
         view.groupby(time_col, as_index=False)[
             ["purchase_qty", "purchase_return_qty", "net_purchase_qty", "est_purchase_value",
-             "sale_qty", "sales_return_qty", "net_sale_qty", "est_sale_value"]
+             "sale_qty", "sales_return_qty", "net_sale_qty", "actual_sale_value"]
         ]
         .sum()
         .sort_values(time_col)
@@ -360,10 +362,10 @@ def _render_company_purchase_sale_tab(con, snapshot_key: str, *, archive_dir: Pa
     comp_agg = (
         view.groupby("company", as_index=False)[
             ["purchase_qty", "purchase_return_qty", "net_purchase_qty", "est_purchase_value",
-             "sale_qty", "sales_return_qty", "net_sale_qty", "est_sale_value"]
+             "sale_qty", "sales_return_qty", "net_sale_qty", "actual_sale_value"]
         ]
         .sum()
-        .sort_values("est_sale_value", ascending=False)
+        .sort_values("actual_sale_value", ascending=False)
     )
     st.markdown("**Company-wise Purchase & Sale Summary**")
     st.dataframe(comp_agg, width="stretch", height=300, hide_index=True)
@@ -373,10 +375,10 @@ def _render_company_purchase_sale_tab(con, snapshot_key: str, *, archive_dir: Pa
     item_agg = (
         view.groupby(["company", "product_code", "product_name", "unit"], as_index=False)[
             ["purchase_qty", "purchase_return_qty", "net_purchase_qty", "est_purchase_value",
-             "sale_qty", "sales_return_qty", "net_sale_qty", "est_sale_value"]
+             "sale_qty", "sales_return_qty", "net_sale_qty", "actual_sale_value"]
         ]
         .sum()
-        .sort_values(["est_sale_value", "est_purchase_value"], ascending=False)
+        .sort_values(["actual_sale_value", "est_purchase_value"], ascending=False)
     )
     st.markdown("**Item-wise Purchase & Sale Summary**")
     st.dataframe(item_agg, width="stretch", height=340, hide_index=True)
@@ -385,10 +387,10 @@ def _render_company_purchase_sale_tab(con, snapshot_key: str, *, archive_dir: Pa
     # Time-wise (Date / Month / Year) + Company & Item detail
     time_detail = (
         view.groupby([time_col, "company", "product_code", "product_name"], as_index=False)[
-            ["net_purchase_qty", "est_purchase_value", "net_sale_qty", "est_sale_value"]
+            ["net_purchase_qty", "est_purchase_value", "net_sale_qty", "actual_sale_value"]
         ]
         .sum()
-        .sort_values([time_col, "est_sale_value"], ascending=[False, False])
+        .sort_values([time_col, "actual_sale_value"], ascending=[False, False])
     )
     st.markdown(f"**{granularity} Company & Item Breakdown**")
     st.dataframe(time_detail, width="stretch", height=340, hide_index=True)
