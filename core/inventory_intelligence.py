@@ -1003,6 +1003,7 @@ def load_company_purchase_sale_movements(
     df["sale_qty"] = qout.where(mtype == "Sale", 0.0)
     df["sales_return_qty"] = qin.where(mtype == "Sales Return", 0.0)
     df["net_sale_qty"] = df["sale_qty"] - df["sales_return_qty"]
+    df["cogs_value"] = (df["net_sale_qty"] * prate).round(2)
 
     dt = pd.to_datetime(df["movement_date"], errors="coerce")
     df["date"] = dt.dt.strftime("%Y-%m-%d").fillna(df["movement_date"].astype(str).str.slice(0, 10))
@@ -1046,9 +1047,10 @@ def load_company_purchase_sale_movements(
 
 
 def compute_item_profitability(item_df: pd.DataFrame) -> pd.DataFrame:
-    """Add profit_value, profit_pct, and profitability_status only when actual_sale_value > est_purchase_value."""
+    """Compute item gross profit using COGS of sold qty (net_sale_qty * PRATE) vs actual_sale_value."""
     out = item_df.copy()
     if out.empty:
+        out["cogs_value"] = pd.Series(dtype=float)
         out["profit_value"] = pd.Series(dtype=float)
         out["profit_pct"] = pd.Series(dtype=float)
         out["profitability_status"] = pd.Series(dtype=str)
@@ -1056,14 +1058,31 @@ def compute_item_profitability(item_df: pd.DataFrame) -> pd.DataFrame:
 
     sale_v = pd.to_numeric(out["actual_sale_value"], errors="coerce").fillna(0.0)
     purch_v = pd.to_numeric(out["est_purchase_value"], errors="coerce").fillna(0.0)
-    is_prof = sale_v > purch_v
+    net_sale_q = pd.to_numeric(out.get("net_sale_qty", 0.0), errors="coerce").fillna(0.0)
+    net_purch_q = pd.to_numeric(out.get("net_purchase_qty", 0.0), errors="coerce").fillna(0.0)
 
-    profit_val = (sale_v - purch_v).where(is_prof, 0.0).round(2)
+    if "cogs_value" in out.columns:
+        cogs_v = pd.to_numeric(out["cogs_value"], errors="coerce").fillna(0.0)
+    else:
+        cogs_v = pd.Series(0.0, index=out.index, dtype=float)
+
+    # Fallback unit cost from est_purchase_value / net_purchase_qty when catalog PRATE was missing
+    fallback_mask = (cogs_v <= 0.0) & (net_sale_q > 0.0) & (net_purch_q > 0.0) & (purch_v > 0.0)
+    cogs_v.loc[fallback_mask] = (net_sale_q.loc[fallback_mask] * (purch_v.loc[fallback_mask] / net_purch_q.loc[fallback_mask])).round(2)
+
+    has_cost = cogs_v > 0.0
+    is_prof = has_cost & (sale_v > cogs_v)
+
+    profit_val = (sale_v - cogs_v).where(is_prof, 0.0).round(2)
     profit_pct = pd.Series(float("nan"), index=out.index, dtype=float)
-    pct_mask = is_prof & (purch_v > 0.0)
-    profit_pct.loc[pct_mask] = (((sale_v.loc[pct_mask] - purch_v.loc[pct_mask]) / purch_v.loc[pct_mask]) * 100.0).round(2)
+    profit_pct.loc[is_prof] = (((sale_v.loc[is_prof] - cogs_v.loc[is_prof]) / cogs_v.loc[is_prof]) * 100.0).round(2)
 
+    status = pd.Series("Below Cost (Sale <= COGS)", index=out.index, dtype=str)
+    status.loc[~has_cost & (sale_v > 0.0)] = "Cost (PRATE) Unavailable"
+    status.loc[is_prof] = "Profitable"
+
+    out["cogs_value"] = cogs_v.round(2)
     out["profit_value"] = profit_val
     out["profit_pct"] = profit_pct
-    out["profitability_status"] = is_prof.map({True: "Profitable", False: "Recovering (Sale <= Purchase)"})
+    out["profitability_status"] = status
     return out

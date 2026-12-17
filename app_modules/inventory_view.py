@@ -372,11 +372,11 @@ def _render_company_purchase_sale_tab(con, selected, *, archive_dir: Path | None
     st.dataframe(comp_agg, width="stretch", height=300, hide_index=True)
     csv_download(comp_agg, "aaradhya_company_purchase_sale.csv", "Download Company-wise CSV")
 
-    # Item-wise summary + profitability
+    # Item-wise summary + profitability (COGS-matched to sold quantity)
     item_agg = (
         view.groupby(["company", "product_code", "product_name", "unit"], as_index=False)[
             ["purchase_qty", "purchase_return_qty", "net_purchase_qty", "est_purchase_value",
-             "sale_qty", "sales_return_qty", "net_sale_qty", "actual_sale_value"]
+             "sale_qty", "sales_return_qty", "net_sale_qty", "cogs_value", "actual_sale_value"]
         ]
         .sum()
         .sort_values(["actual_sale_value", "est_purchase_value"], ascending=False)
@@ -387,8 +387,9 @@ def _render_company_purchase_sale_tab(con, selected, *, archive_dir: Path | None
         item_agg,
         column_config={
             "est_purchase_value": st.column_config.NumberColumn("Purchase Value", format="₹%.2f"),
+            "cogs_value": st.column_config.NumberColumn("Sold Cost (COGS)", format="₹%.2f"),
             "actual_sale_value": st.column_config.NumberColumn("Actual Sale Value", format="₹%.2f"),
-            "profit_value": st.column_config.NumberColumn("Profit (₹)", format="₹%.2f"),
+            "profit_value": st.column_config.NumberColumn("Gross Profit (₹)", format="₹%.2f"),
             "profit_pct": st.column_config.NumberColumn("Profit %", format="%.2f%%"),
         },
         width="stretch",
@@ -397,31 +398,31 @@ def _render_company_purchase_sale_tab(con, selected, *, archive_dir: Path | None
     )
     csv_download(item_agg, "aaradhya_item_purchase_sale.csv", "Download Item-wise CSV")
 
-    # Profitability Section (only items where actual_sale_value > est_purchase_value)
+    # Profitability Section (Gross Profit = Actual Sale Value - COGS of Sold Qty, when Sale > COGS)
     prof_items = item_agg[item_agg["profitability_status"] == "Profitable"].sort_values(
         by=["profit_pct", "profit_value"], ascending=[False, False], na_position="last"
     )
-    st.markdown("**Item-wise Profitability (Calculated when Sale Value > Purchase Value)**")
+    st.markdown("**Item-wise Profitability (Actual Sale Value vs Cost of Sold Qty)**")
     p1, p2, p3 = st.columns(3)
     p1.metric("Profitable Items", f"{len(prof_items):,} / {len(item_agg):,}")
     tot_profit = float(prof_items["profit_value"].sum()) if not prof_items.empty else 0.0
-    tot_prof_cost = float(prof_items["est_purchase_value"].sum()) if not prof_items.empty else 0.0
-    overall_prof_pct = round((tot_profit / tot_prof_cost) * 100.0, 2) if tot_prof_cost > 0 else 0.0
-    p2.metric("Realized Profit (₹)", format_inr(tot_profit))
-    p3.metric("Overall Profit % (Profitable Items)", f"{overall_prof_pct:.2f}%")
+    tot_prof_cogs = float(prof_items["cogs_value"].sum()) if not prof_items.empty else 0.0
+    overall_prof_pct = round((tot_profit / tot_prof_cogs) * 100.0, 2) if tot_prof_cogs > 0 else 0.0
+    p2.metric("Realized Gross Profit (₹)", format_inr(tot_profit))
+    p3.metric("Gross Profit % (Profitable Items)", f"{overall_prof_pct:.2f}%")
     if prof_items.empty:
-        st.info("No items have Actual Sale Value exceeding Purchase Value in the current filter.")
+        st.info("No items have Actual Sale Value exceeding Cost of Sold Qty (COGS) in the current filter.")
     else:
         prof_cols = [
-            "company", "product_code", "product_name",
-            "est_purchase_value", "actual_sale_value", "profit_value", "profit_pct",
+            "company", "product_code", "product_name", "net_sale_qty",
+            "cogs_value", "actual_sale_value", "profit_value", "profit_pct",
         ]
         st.dataframe(
             prof_items[prof_cols],
             column_config={
-                "est_purchase_value": st.column_config.NumberColumn("Purchase Value", format="₹%.2f"),
+                "cogs_value": st.column_config.NumberColumn("Sold Cost (COGS)", format="₹%.2f"),
                 "actual_sale_value": st.column_config.NumberColumn("Actual Sale Value", format="₹%.2f"),
-                "profit_value": st.column_config.NumberColumn("Profit (₹)", format="₹%.2f"),
+                "profit_value": st.column_config.NumberColumn("Gross Profit (₹)", format="₹%.2f"),
                 "profit_pct": st.column_config.NumberColumn("Profit %", format="%.2f%%"),
             },
             width="stretch",

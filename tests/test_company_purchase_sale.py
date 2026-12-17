@@ -72,26 +72,31 @@ def test_load_company_purchase_sale_movements(tmp_path: Path):
         con.close()
 
 
-def test_compute_item_profitability_only_when_sale_exceeds_purchase():
+def test_compute_item_profitability_cogs_matched():
     import math
     import pandas as pd
 
     df = pd.DataFrame(
         [
-            {"product_code": "P1", "est_purchase_value": 1000.0, "actual_sale_value": 1250.0},
-            {"product_code": "P2", "est_purchase_value": 1000.0, "actual_sale_value": 800.0},
-            {"product_code": "P3", "est_purchase_value": 500.0, "actual_sale_value": 500.0},
+            # Purchase qty (20) < Sale qty (80) from opening stock: COGS = 80 * 10 = 800, Sale = 1000 -> 25% profit
+            {"product_code": "P1", "net_purchase_qty": 20.0, "est_purchase_value": 200.0, "net_sale_qty": 80.0, "cogs_value": 800.0, "actual_sale_value": 1000.0},
+            # Sale <= COGS -> Below Cost
+            {"product_code": "P2", "net_purchase_qty": 100.0, "est_purchase_value": 1000.0, "net_sale_qty": 40.0, "cogs_value": 400.0, "actual_sale_value": 350.0},
+            # Missing PRATE (cogs=0) -> fallback from est_purchase_value / net_purchase_qty = 10/unit -> 50 * 10 = 500 -> 20% profit
+            {"product_code": "P3", "net_purchase_qty": 100.0, "est_purchase_value": 1000.0, "net_sale_qty": 50.0, "cogs_value": 0.0, "actual_sale_value": 600.0},
         ]
     )
     res = compute_item_profitability(df)
     assert res.loc[0, "profitability_status"] == "Profitable"
-    assert res.loc[0, "profit_value"] == 250.0
+    assert res.loc[0, "cogs_value"] == 800.0
+    assert res.loc[0, "profit_value"] == 200.0
     assert res.loc[0, "profit_pct"] == 25.0
 
-    assert res.loc[1, "profitability_status"] == "Recovering (Sale <= Purchase)"
+    assert res.loc[1, "profitability_status"] == "Below Cost (Sale <= COGS)"
     assert res.loc[1, "profit_value"] == 0.0
     assert math.isnan(res.loc[1, "profit_pct"])
 
-    assert res.loc[2, "profitability_status"] == "Recovering (Sale <= Purchase)"
-    assert res.loc[2, "profit_value"] == 0.0
-    assert math.isnan(res.loc[2, "profit_pct"])
+    assert res.loc[2, "profitability_status"] == "Profitable"
+    assert res.loc[2, "cogs_value"] == 500.0
+    assert res.loc[2, "profit_value"] == 100.0
+    assert res.loc[2, "profit_pct"] == 20.0
