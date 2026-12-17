@@ -334,6 +334,85 @@ data class FastMovingItem(
     val stockAlertSeverity: String = "Normal"
 )
 
+data class MrSummary(
+    val totalPurchaseValue: Double = 0.0,
+    val totalActualSale: Double = 0.0,
+    val totalCogs: Double = 0.0,
+    val totalGrossProfit: Double = 0.0,
+    val profitPct: Double = 0.0,
+    val skuCount: Int = 0,
+    val customerCount: Int = 0,
+    val movementCount: Int = 0,
+    val urgentRestockCount: Int = 0
+)
+
+data class MrTraceItem(
+    val txDate: String,
+    val movementType: String,
+    val company: String,
+    val productCode: String,
+    val productName: String,
+    val batchNumber: String,
+    val qtyIn: Double,
+    val qtyOut: Double,
+    val value: Double,
+    val supplierName: String,
+    val customerName: String
+)
+
+data class MrCustomerForecastItem(
+    val customerCode: String,
+    val customerName: String,
+    val city: String,
+    val area: String,
+    val daysSinceLastOrder: Int,
+    val activeMonths: Int,
+    val totalActualSales: Double,
+    val avgMonthlyWorth: Double,
+    val projectedYearlyWorth: Double,
+    val recent3mAvg: Double,
+    val trendPct: Double,
+    val customerPersona: String,
+    val investmentPriority: String
+)
+
+data class MrDemandItem(
+    val company: String,
+    val productCode: String,
+    val productName: String,
+    val unit: String,
+    val avgMonthlyPurchaseQty: Double,
+    val avgMonthlySaleQty: Double,
+    val predictedNextMonthDemand: Double,
+    val currentClosingStock: Double,
+    val stockCoverageMonths: Double?,
+    val recommendedStockistOrderQty: Double,
+    val stockistAction: String
+)
+
+data class MrProfitItem(
+    val company: String,
+    val productCode: String,
+    val productName: String,
+    val unit: String,
+    val netPurchaseQty: Double,
+    val netSaleQty: Double,
+    val purchaseValue: Double,
+    val cogsValue: Double,
+    val actualSaleValue: Double,
+    val grossProfit: Double,
+    val profitPct: Double?
+)
+
+data class MrPack(
+    val assignedCompanies: List<String> = emptyList(),
+    val summary: MrSummary = MrSummary(),
+    val traceability: List<MrTraceItem> = emptyList(),
+    val customerForecasts: List<MrCustomerForecastItem> = emptyList(),
+    val demandForecasts: List<MrDemandItem> = emptyList(),
+    val itemProfitability: List<MrProfitItem> = emptyList()
+)
+
 data class BootstrapPack(
     val syncedAt: String,
     val snapshotKey: String,
@@ -354,6 +433,7 @@ data class BootstrapPack(
     val recentActivity: List<SimpleRowItem> = emptyList(),
     val fastMovingItems: List<FastMovingItem> = emptyList(),
     val associateSummary: AssociateSummary? = null,
+    val mrPack: MrPack? = null,
     val partyStatusOptions: List<String> = listOf(
         "Pending",
         "In Progress",

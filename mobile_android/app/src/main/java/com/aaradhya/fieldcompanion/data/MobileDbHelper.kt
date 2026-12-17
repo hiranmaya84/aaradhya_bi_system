@@ -19,6 +19,12 @@ import com.aaradhya.fieldcompanion.model.LastTxnInfo
 import com.aaradhya.fieldcompanion.model.LedgerAdjustmentItem
 import com.aaradhya.fieldcompanion.model.MessageTemplateItem
 import com.aaradhya.fieldcompanion.model.MilestoneSummary
+import com.aaradhya.fieldcompanion.model.MrCustomerForecastItem
+import com.aaradhya.fieldcompanion.model.MrDemandItem
+import com.aaradhya.fieldcompanion.model.MrPack
+import com.aaradhya.fieldcompanion.model.MrProfitItem
+import com.aaradhya.fieldcompanion.model.MrSummary
+import com.aaradhya.fieldcompanion.model.MrTraceItem
 import com.aaradhya.fieldcompanion.model.OpenBillItem
 import com.aaradhya.fieldcompanion.model.OutboxItem
 import com.aaradhya.fieldcompanion.model.PartyLedgerItem
@@ -32,7 +38,7 @@ import java.text.NumberFormat
 import java.util.Locale
 
 class MobileDbHelper(context: Context) :
-    SQLiteOpenHelper(context, "aaradhya_field_cache.sqlite", null, 10) {
+    SQLiteOpenHelper(context, "aaradhya_field_cache.sqlite", null, 11) {
 
     override fun onCreate(db: SQLiteDatabase) {
         createOutboxTable(db)
@@ -120,6 +126,12 @@ class MobileDbHelper(context: Context) :
             } catch (_: Exception) {
             }
         }
+        if (oldVersion < 11) {
+            try {
+                db.execSQL("ALTER TABLE pack_meta ADD COLUMN mr_pack_json TEXT NOT NULL DEFAULT '{}'")
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun createOutboxTable(db: SQLiteDatabase) {
@@ -153,6 +165,7 @@ class MobileDbHelper(context: Context) :
                 recent_activity_json TEXT NOT NULL DEFAULT '[]',
                 associate_summary_json TEXT NOT NULL DEFAULT '{}',
                 fast_moving_json TEXT NOT NULL DEFAULT '[]',
+                mr_pack_json TEXT NOT NULL DEFAULT '{}',
                 updated_at TEXT NOT NULL
             )"""
         )
@@ -370,6 +383,7 @@ class MobileDbHelper(context: Context) :
             put("recent_activity_json", recentActArr.toString())
             put("associate_summary_json", (root.optJSONObject("associate_summary") ?: JSONObject()).toString())
             put("fast_moving_json", (root.optJSONArray("fast_moving_items") ?: JSONArray()).toString())
+            put("mr_pack_json", (root.optJSONObject("mr_pack") ?: JSONObject()).toString())
             put("updated_at", updatedAt)
         }
         db.insertWithOnConflict("pack_meta", null, metaCv, SQLiteDatabase.CONFLICT_REPLACE)
@@ -602,12 +616,14 @@ class MobileDbHelper(context: Context) :
         var actRaw = "[]"
         var assocRaw = "{}"
         var fmRaw = "[]"
+        var mrRaw = "{}"
 
         val hasMeta = db.rawQuery(
             """SELECT synced_at, snapshot_key, cutoff_date, scorecard_json, party_status_opts_json,
                       comm_status_opts_json, imp_users_json, recent_visits_json,
                       scheduled_visits_json, visit_tickets_json, message_templates_json,
-                      catalog_json, recent_activity_json, associate_summary_json, fast_moving_json
+                      catalog_json, recent_activity_json, associate_summary_json, fast_moving_json,
+                      mr_pack_json
                FROM pack_meta WHERE id = 1""",
             null
         ).use { cur ->
@@ -627,6 +643,7 @@ class MobileDbHelper(context: Context) :
             actRaw = cur.getString(12) ?: "[]"
             assocRaw = cur.getString(13) ?: "{}"
             fmRaw = cur.getString(14) ?: "[]"
+            mrRaw = cur.getString(15) ?: "{}"
             true
         }
         if (!hasMeta) return null
@@ -1107,6 +1124,117 @@ class MobileDbHelper(context: Context) :
             )
         }
 
+        val mrObj = try { JSONObject(mrRaw) } catch (_: Exception) { JSONObject() }
+        val mrPack = if (mrObj.length() > 0 && mrObj.has("summary")) {
+            val sObj = mrObj.optJSONObject("summary") ?: JSONObject()
+            val compArr = mrObj.optJSONArray("assigned_companies") ?: JSONArray()
+            val comps = ArrayList<String>(compArr.length())
+            for (i in 0 until compArr.length()) {
+                val c = compArr.optString(i).trim()
+                if (c.isNotEmpty()) comps.add(c)
+            }
+            val tArr = mrObj.optJSONArray("traceability") ?: JSONArray()
+            val traces = ArrayList<MrTraceItem>(tArr.length())
+            for (i in 0 until tArr.length()) {
+                val o = tArr.getJSONObject(i)
+                traces.add(
+                    MrTraceItem(
+                        txDate = o.optString("tx_date"),
+                        movementType = o.optString("movement_type"),
+                        company = o.optString("company"),
+                        productCode = o.optString("product_code"),
+                        productName = o.optString("product_name"),
+                        batchNumber = o.optString("batch_number"),
+                        qtyIn = o.optDouble("qty_in", 0.0),
+                        qtyOut = o.optDouble("qty_out", 0.0),
+                        value = o.optDouble("value", 0.0),
+                        supplierName = o.optString("supplier_name"),
+                        customerName = o.optString("customer_name")
+                    )
+                )
+            }
+            val cArr = mrObj.optJSONArray("customer_forecasts") ?: JSONArray()
+            val custFcs = ArrayList<MrCustomerForecastItem>(cArr.length())
+            for (i in 0 until cArr.length()) {
+                val o = cArr.getJSONObject(i)
+                custFcs.add(
+                    MrCustomerForecastItem(
+                        customerCode = o.optString("customer_code"),
+                        customerName = o.optString("customer_name"),
+                        city = o.optString("city"),
+                        area = o.optString("area"),
+                        daysSinceLastOrder = o.optInt("days_since_last_order", 0),
+                        activeMonths = o.optInt("active_months", 0),
+                        totalActualSales = o.optDouble("total_actual_sales", 0.0),
+                        avgMonthlyWorth = o.optDouble("avg_monthly_worth", 0.0),
+                        projectedYearlyWorth = o.optDouble("projected_yearly_worth", 0.0),
+                        recent3mAvg = o.optDouble("recent_3m_avg", 0.0),
+                        trendPct = o.optDouble("trend_pct", 0.0),
+                        customerPersona = o.optString("customer_persona"),
+                        investmentPriority = o.optString("investment_priority")
+                    )
+                )
+            }
+            val dArr = mrObj.optJSONArray("demand_forecasts") ?: JSONArray()
+            val demands = ArrayList<MrDemandItem>(dArr.length())
+            for (i in 0 until dArr.length()) {
+                val o = dArr.getJSONObject(i)
+                demands.add(
+                    MrDemandItem(
+                        company = o.optString("company"),
+                        productCode = o.optString("product_code"),
+                        productName = o.optString("product_name"),
+                        unit = o.optString("unit"),
+                        avgMonthlyPurchaseQty = o.optDouble("avg_monthly_purchase_qty", 0.0),
+                        avgMonthlySaleQty = o.optDouble("avg_monthly_sale_qty", 0.0),
+                        predictedNextMonthDemand = o.optDouble("predicted_next_month_demand", 0.0),
+                        currentClosingStock = o.optDouble("current_closing_stock", 0.0),
+                        stockCoverageMonths = if (o.isNull("stock_coverage_months")) null else o.optDouble("stock_coverage_months"),
+                        recommendedStockistOrderQty = o.optDouble("recommended_stockist_order_qty", 0.0),
+                        stockistAction = o.optString("stockist_action")
+                    )
+                )
+            }
+            val pArr = mrObj.optJSONArray("item_profitability") ?: JSONArray()
+            val profs = ArrayList<MrProfitItem>(pArr.length())
+            for (i in 0 until pArr.length()) {
+                val o = pArr.getJSONObject(i)
+                profs.add(
+                    MrProfitItem(
+                        company = o.optString("company"),
+                        productCode = o.optString("product_code"),
+                        productName = o.optString("product_name"),
+                        unit = o.optString("unit"),
+                        netPurchaseQty = o.optDouble("net_purchase_qty", 0.0),
+                        netSaleQty = o.optDouble("net_sale_qty", 0.0),
+                        purchaseValue = o.optDouble("purchase_value", 0.0),
+                        cogsValue = o.optDouble("cogs_value", 0.0),
+                        actualSaleValue = o.optDouble("actual_sale_value", 0.0),
+                        grossProfit = o.optDouble("gross_profit", 0.0),
+                        profitPct = if (o.isNull("profit_pct")) null else o.optDouble("profit_pct")
+                    )
+                )
+            }
+            MrPack(
+                assignedCompanies = comps,
+                summary = MrSummary(
+                    totalPurchaseValue = sObj.optDouble("total_purchase_value", 0.0),
+                    totalActualSale = sObj.optDouble("total_actual_sale", 0.0),
+                    totalCogs = sObj.optDouble("total_cogs", 0.0),
+                    totalGrossProfit = sObj.optDouble("total_gross_profit", 0.0),
+                    profitPct = sObj.optDouble("profit_pct", 0.0),
+                    skuCount = sObj.optInt("sku_count", 0),
+                    customerCount = sObj.optInt("customer_count", 0),
+                    movementCount = sObj.optInt("movement_count", 0),
+                    urgentRestockCount = sObj.optInt("urgent_restock_count", 0)
+                ),
+                traceability = traces,
+                customerForecasts = custFcs,
+                demandForecasts = demands,
+                itemProfitability = profs
+            )
+        } else null
+
         return BootstrapPack(
             syncedAt = syncedAt,
             snapshotKey = snapKey,
@@ -1127,6 +1255,7 @@ class MobileDbHelper(context: Context) :
             recentActivity = recentAct,
             fastMovingItems = fmItems,
             associateSummary = assocSummary,
+            mrPack = mrPack,
             partyStatusOptions = stOpts,
             commitmentStatusOptions = csOpts
         )

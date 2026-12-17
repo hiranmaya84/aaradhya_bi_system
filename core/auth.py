@@ -72,6 +72,7 @@ ROLE_PERMISSIONS: dict[str, tuple[str, ...]] = {
     ),
     "MR": (
         "MR Portal",
+        "Mobile Field App",
         "Help & Report Guide",
     ),
     "Read-only": (

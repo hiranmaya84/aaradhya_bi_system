@@ -110,7 +110,8 @@ def _seed_mr_db(tmp_path: Path):
 def test_mr_role_assignments_traceability_and_forecasts(tmp_path: Path):
     con, admin_id, mr_id = _seed_mr_db(tmp_path)
     try:
-        assert get_allowed_sections("MR") == ("MR Portal", "Help & Report Guide")
+        assert "MR Portal" in get_allowed_sections("MR")
+        assert "Mobile Field App" in get_allowed_sections("MR")
 
         assigned = set_mr_assigned_companies(
             con,
@@ -149,5 +150,41 @@ def test_mr_role_assignments_traceability_and_forecasts(tmp_path: Path):
         assert dem.iloc[0]["current_closing_stock"] == 10.0
         assert dem.iloc[0]["recommended_stockist_order_qty"] == 52.0
         assert dem.iloc[0]["stockist_action"].startswith("Urgent")
+    finally:
+        con.close()
+
+
+def test_mr_mobile_login_and_bootstrap_pack(tmp_path: Path):
+    from core.mobile_sync import build_mobile_bootstrap_payload, issue_mobile_session_token
+
+    con, admin_id, mr_id = _seed_mr_db(tmp_path)
+    try:
+        set_mr_assigned_companies(
+            con,
+            user_id=mr_id,
+            companies=["Cipla Distributors"],
+            acting_user_id=admin_id,
+        )
+        sess = issue_mobile_session_token(
+            con,
+            username="mr_cipla",
+            password="MrPassword123!",
+            device_label="Test Phone",
+        )
+        assert sess is not None
+        assert sess["token"]
+        assert sess["user"]["role"] == "MR"
+
+        pack = build_mobile_bootstrap_payload(con, user=sess["user"], snapshot_key="s1")
+        mr_pack = pack.get("mr_pack")
+        assert mr_pack is not None
+        assert mr_pack["assigned_companies"] == ["Cipla Distributors"]
+        assert mr_pack["summary"]["sku_count"] == 1
+        assert mr_pack["summary"]["customer_count"] == 1
+        assert len(mr_pack["traceability"]) > 0
+        assert all(t["company"] == "Cipla Distributors" for t in mr_pack["traceability"])
+        assert mr_pack["customer_forecasts"][0]["customer_code"] == "C1"
+        assert mr_pack["demand_forecasts"][0]["product_code"] == "P1"
+        assert mr_pack["item_profitability"][0]["product_code"] == "P1"
     finally:
         con.close()

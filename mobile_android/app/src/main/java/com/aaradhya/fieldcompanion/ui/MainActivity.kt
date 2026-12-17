@@ -623,13 +623,22 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        if (supportFragmentManager.findFragmentById(R.id.fragment_container) == null) {
+        val u = repo.getCurrentUser()
+        val isMr = u?.role == "MR"
+        binding.bottomNav.visibility = if (signedIn && !isMr) View.VISIBLE else View.GONE
+
+        val curFrag = supportFragmentManager.findFragmentById(R.id.fragment_container)
+        if (isMr) {
+            if (curFrag !is MrPortalFragment) {
+                supportFragmentManager.beginTransaction()
+                    .replace(R.id.fragment_container, MrPortalFragment())
+                    .commit()
+            }
+        } else if (curFrag == null || curFrag is MrPortalFragment) {
             supportFragmentManager.beginTransaction()
                 .replace(R.id.fragment_container, TodayDashboardFragment())
                 .commit()
         }
-
-        val u = repo.getCurrentUser()
         val impBy = u?.impersonatedByUsername
         if (!impBy.isNullOrBlank()) {
             binding.impersonationBanner.visibility = View.VISIBLE
