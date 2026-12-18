@@ -1042,14 +1042,24 @@ def load_company_purchase_sale_movements(
     sup_names = _build_supplier_name_map(con, snapshot_key, archive_dir=archive_dir)
     eff_sup = df["supplier_code"].astype(str).str.strip()
     eff_sup = eff_sup.where(eff_sup != "", df["product_code"].astype(str).map(prod_to_sup).fillna(""))
-    resolved_names = eff_sup.str.upper().map(sup_names).fillna("")
+    resolved_sup_names = eff_sup.str.upper().map(sup_names).fillna("")
 
-    df["company"] = (
-        resolved_names
-        .where(resolved_names != "", eff_sup)
-        .where(lambda s: s != "", df["gcode"].astype(str).str.strip())
-        .replace("", "UNASSIGNED")
-    )
+    df["supplier_code"] = eff_sup
+    df["supplier_name"] = resolved_sup_names.where(resolved_sup_names != "", eff_sup).replace("", "UNASSIGNED")
+
+    from core.sales_calculations import load_product_company_map
+
+    prod_comp_map = load_product_company_map(con, archive_dir=archive_dir)
+    pcodes_upper = df["product_code"].astype(str).str.strip().str.upper()
+    gcodes_clean = df["gcode"].astype(str).str.strip()
+    df["company_code"] = [
+        prod_comp_map[pc][0] if pc in prod_comp_map else (gc.upper() if gc else "UNASSIGNED")
+        for pc, gc in zip(pcodes_upper, gcodes_clean)
+    ]
+    df["company"] = [
+        prod_comp_map[pc][1] if pc in prod_comp_map else (gc if gc else "UNASSIGNED")
+        for pc, gc in zip(pcodes_upper, gcodes_clean)
+    ]
     mtype = df["movement_type"].astype(str).str.strip()
     qin = pd.to_numeric(df["quantity_in"], errors="coerce").fillna(0.0)
     qout = pd.to_numeric(df["quantity_out"], errors="coerce").fillna(0.0)

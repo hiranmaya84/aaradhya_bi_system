@@ -1473,7 +1473,8 @@ def build_mobile_bootstrap_payload(
     mr_pack = None
     if str(user.get("role", "")) == "MR":
         try:
-            from core.auth import get_mr_assigned_companies
+            from core.auth import get_mr_assignments
+            from core.database import ensure_invoice_detail
             from core.inventory_intelligence import compute_item_profitability
             from core.mr_intelligence import (
                 forecast_mr_customer_worth,
@@ -1482,18 +1483,25 @@ def build_mobile_bootstrap_payload(
                 predict_mr_monthly_product_demand,
             )
 
-            assigned_companies = get_mr_assigned_companies(con, int(user["user_id"]))
+            if archive_dir is not None:
+                try:
+                    ensure_invoice_detail(con, archive_dir, sel)
+                except Exception:
+                    pass
+
+            assigned_traits = get_mr_assignments(con, int(user["user_id"]))
+            assigned_companies = sorted({t["company_name"] for t in assigned_traits})
             scoped_df = load_mr_scoped_purchase_sale(
-                con, key, assigned_companies, archive_dir=archive_dir
+                con, key, assigned_traits, archive_dir=archive_dir
             )
             trace_df = load_mr_stock_traceability(
-                con, key, assigned_companies, archive_dir=archive_dir
+                con, key, assigned_traits, archive_dir=archive_dir
             )
             cust_fc_df = forecast_mr_customer_worth(
-                con, key, assigned_companies, archive_dir=archive_dir
+                con, key, assigned_traits, archive_dir=archive_dir
             )
             demand_df = predict_mr_monthly_product_demand(
-                con, key, assigned_companies, archive_dir=archive_dir
+                con, key, assigned_traits, archive_dir=archive_dir
             )
             if not scoped_df.empty:
                 grouped_prof = (
@@ -1535,11 +1543,26 @@ def build_mobile_bootstrap_payload(
                         }
                     )
 
-            cust_fc_records = (
-                cust_fc_df.head(100).fillna(0).to_dict("records")
-                if not cust_fc_df.empty
-                else []
-            )
+            cust_fc_records = []
+            if not cust_fc_df.empty:
+                for _, r in cust_fc_df.head(100).iterrows():
+                    cust_fc_records.append(
+                        {
+                            "customer_code": str(r.get("customer_code") or ""),
+                            "customer_name": str(r.get("customer_name") or ""),
+                            "city": str(r.get("city") or ""),
+                            "area": str(r.get("area") or ""),
+                            "days_since_last_order": int(r.get("days_since_last_order") or 0),
+                            "active_months": int(r.get("active_months") or 0),
+                            "total_actual_sales": round(float(r.get("total_actual_sales") or 0.0), 2),
+                            "avg_monthly_worth": round(float(r.get("avg_monthly_worth") or 0.0), 2),
+                            "projected_yearly_worth": round(float(r.get("projected_yearly_worth") or 0.0), 2),
+                            "recent_3m_avg": round(float(r.get("recent_3m_avg") or 0.0), 2),
+                            "trend_pct": round(float(r.get("trend_pct") or 0.0), 1),
+                            "customer_persona": str(r.get("customer_persona") or ""),
+                            "investment_priority": str(r.get("investment_priority") or ""),
+                        }
+                    )
             demand_records = []
             if not demand_df.empty:
                 for _, r in demand_df.head(100).iterrows():
@@ -1581,6 +1604,10 @@ def build_mobile_bootstrap_payload(
 
             mr_pack = {
                 "assigned_companies": assigned_companies,
+                "assigned_traits": [
+                    f"{t['company_name']} ({t['supplier_name'] or 'All Suppliers'})"
+                    for t in assigned_traits
+                ],
                 "summary": {
                     "total_purchase_value": round(tot_purch, 2),
                     "total_actual_sale": round(tot_sale, 2),

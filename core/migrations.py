@@ -1419,12 +1419,44 @@ def _migration_25_v31_mr_company_assignments(con: sqlite3.Connection) -> None:
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER NOT NULL,
             company_name TEXT NOT NULL,
+            supplier_name TEXT NOT NULL DEFAULT '',
             assigned_at TEXT NOT NULL,
             assigned_by TEXT,
-            UNIQUE(user_id, company_name),
+            UNIQUE(user_id, company_name, supplier_name),
             FOREIGN KEY(user_id) REFERENCES users(user_id) ON DELETE CASCADE
         )"""
     )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_mr_company_user ON mr_company_assignments(user_id)"
+    )
+
+
+def _migration_26_v31_mr_supplier_scope(con: sqlite3.Connection) -> None:
+    cols = {r[1] for r in con.execute("PRAGMA table_info(mr_company_assignments)").fetchall()}
+    if not cols:
+        _migration_25_v31_mr_company_assignments(con)
+        return
+    if "supplier_name" in cols:
+        return
+    con.execute(
+        """CREATE TABLE mr_company_assignments_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            company_name TEXT NOT NULL,
+            supplier_name TEXT NOT NULL DEFAULT '',
+            assigned_at TEXT NOT NULL,
+            assigned_by TEXT,
+            UNIQUE(user_id, company_name, supplier_name),
+            FOREIGN KEY(user_id) REFERENCES users(user_id) ON DELETE CASCADE
+        )"""
+    )
+    con.execute(
+        """INSERT INTO mr_company_assignments_new(id, user_id, company_name, supplier_name, assigned_at, assigned_by)
+           SELECT id, user_id, company_name, '', assigned_at, assigned_by
+           FROM mr_company_assignments"""
+    )
+    con.execute("DROP TABLE mr_company_assignments")
+    con.execute("ALTER TABLE mr_company_assignments_new RENAME TO mr_company_assignments")
     con.execute(
         "CREATE INDEX IF NOT EXISTS idx_mr_company_user ON mr_company_assignments(user_id)"
     )
@@ -1456,6 +1488,7 @@ MIGRATIONS: list[tuple[int, str, callable]] = [
     (23, "v3.0 super admin otp_phone for SMS/WhatsApp OTP delivery", _migration_23_v30_super_admin_otp_phone),
     (24, "v3.0 snapshot financial_year and historical FY flag", _migration_24_v30_snapshot_financial_year),
     (25, "v3.1 MR role company assignments", _migration_25_v31_mr_company_assignments),
+    (26, "v3.1 MR role optional supplier scope", _migration_26_v31_mr_supplier_scope),
 ]
 
 

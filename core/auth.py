@@ -452,22 +452,106 @@ def _ensure_mr_assignments_table(con: sqlite3.Connection) -> None:
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER NOT NULL,
             company_name TEXT NOT NULL,
+            supplier_name TEXT NOT NULL DEFAULT '',
             assigned_at TEXT NOT NULL,
             assigned_by TEXT,
-            UNIQUE(user_id, company_name),
+            UNIQUE(user_id, company_name, supplier_name),
             FOREIGN KEY(user_id) REFERENCES users(user_id) ON DELETE CASCADE
         )"""
     )
+    cols = {r[1] for r in con.execute("PRAGMA table_info(mr_company_assignments)").fetchall()}
+    if "supplier_name" not in cols:
+        con.execute(
+            """CREATE TABLE mr_company_assignments_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                company_name TEXT NOT NULL,
+                supplier_name TEXT NOT NULL DEFAULT '',
+                assigned_at TEXT NOT NULL,
+                assigned_by TEXT,
+                UNIQUE(user_id, company_name, supplier_name),
+                FOREIGN KEY(user_id) REFERENCES users(user_id) ON DELETE CASCADE
+            )"""
+        )
+        con.execute(
+            """INSERT INTO mr_company_assignments_new(id, user_id, company_name, supplier_name, assigned_at, assigned_by)
+               SELECT id, user_id, company_name, '', assigned_at, assigned_by
+               FROM mr_company_assignments"""
+        )
+        con.execute("DROP TABLE mr_company_assignments")
+        con.execute("ALTER TABLE mr_company_assignments_new RENAME TO mr_company_assignments")
+        con.execute(
+            "CREATE INDEX IF NOT EXISTS idx_mr_company_user ON mr_company_assignments(user_id)"
+        )
+
+
+def get_mr_assignments(con: sqlite3.Connection, user_id: int) -> list[dict[str, str]]:
+    """Return sorted list of {'company_name', 'supplier_name'} traits assigned to an MR user.
+    Empty supplier_name ('') means all suppliers for that company."""
+    _ensure_mr_assignments_table(con)
+    rows = con.execute(
+        """SELECT company_name, COALESCE(supplier_name, '')
+           FROM mr_company_assignments
+           WHERE user_id=?
+           ORDER BY company_name, supplier_name""",
+        (int(user_id),),
+    ).fetchall()
+    out: list[dict[str, str]] = []
+    for comp, sup in rows:
+        c = str(comp or "").strip()
+        s = str(sup or "").strip()
+        if c:
+            out.append({"company_name": c, "supplier_name": s})
+    return out
 
 
 def get_mr_assigned_companies(con: sqlite3.Connection, user_id: int) -> list[str]:
-    """Return sorted list of company names assigned to an MR user."""
+    """Return sorted unique list of company names assigned to an MR user."""
+    return sorted({t["company_name"] for t in get_mr_assignments(con, user_id)})
+
+
+def set_mr_assignments(
+    con: sqlite3.Connection,
+    *,
+    user_id: int,
+    assignments: list[dict[str, str]] | list[tuple[str, str]],
+    acting_user_id: int | None = None,
+    actor: str | None = None,
+) -> list[dict[str, str]]:
+    """Replace company (+ optional supplier) trait assignments for an MR user (requires manage_users)."""
+    acting_user = require_permission(con, acting_user_id, "manage_users")
     _ensure_mr_assignments_table(con)
-    rows = con.execute(
-        "SELECT company_name FROM mr_company_assignments WHERE user_id=? ORDER BY company_name",
-        (int(user_id),),
-    ).fetchall()
-    return [str(r[0]).strip() for r in rows if str(r[0] or "").strip()]
+    pairs: set[tuple[str, str]] = set()
+    for item in assignments:
+        if isinstance(item, dict):
+            c = str(item.get("company_name") or item.get("company") or "").strip()
+            s = str(item.get("supplier_name") or item.get("supplier") or "").strip()
+        else:
+            c = str(item[0] or "").strip()
+            s = str(item[1] or "").strip() if len(item) > 1 else ""
+        if s.upper() in {"ALL", "ALL SUPPLIERS", "ALL SUPPLIERS (MULTIPLE)", "*"}:
+            s = ""
+        if c:
+            pairs.add((c, s))
+
+    clean = sorted(pairs, key=lambda x: (x[0].lower(), x[1].lower()))
+    now = datetime.now().isoformat(timespec="seconds")
+    con.execute("DELETE FROM mr_company_assignments WHERE user_id=?", (int(user_id),))
+    for comp, sup in clean:
+        con.execute(
+            """INSERT INTO mr_company_assignments(user_id, company_name, supplier_name, assigned_at, assigned_by)
+               VALUES (?, ?, ?, ?, ?)""",
+            (int(user_id), comp, sup, now, actor or acting_user["username"]),
+        )
+    saved = [{"company_name": c, "supplier_name": s} for c, s in clean]
+    con.execute(
+        """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
+           VALUES (?, ?, 'mr_companies_assigned', 'user', ?, ?)""",
+        (now, actor or acting_user["username"], str(user_id), json.dumps({"assignments": saved})),
+    )
+    con.commit()
+    _trigger_cloud_sync_for_con(con)
+    return saved
 
 
 def set_mr_assigned_companies(
@@ -478,26 +562,15 @@ def set_mr_assigned_companies(
     acting_user_id: int | None = None,
     actor: str | None = None,
 ) -> list[str]:
-    """Replace company assignments for an MR user (requires manage_users)."""
-    acting_user = require_permission(con, acting_user_id, "manage_users")
-    _ensure_mr_assignments_table(con)
-    clean = sorted({str(c).strip() for c in companies if str(c or "").strip()})
-    now = datetime.now().isoformat(timespec="seconds")
-    con.execute("DELETE FROM mr_company_assignments WHERE user_id=?", (int(user_id),))
-    for comp in clean:
-        con.execute(
-            """INSERT INTO mr_company_assignments(user_id, company_name, assigned_at, assigned_by)
-               VALUES (?, ?, ?, ?)""",
-            (int(user_id), comp, now, actor or acting_user["username"]),
-        )
-    con.execute(
-        """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
-           VALUES (?, ?, 'mr_companies_assigned', 'user', ?, ?)""",
-        (now, actor or acting_user["username"], str(user_id), json.dumps({"companies": clean})),
+    """Replace company assignments (all suppliers) for an MR user (requires manage_users)."""
+    saved = set_mr_assignments(
+        con,
+        user_id=user_id,
+        assignments=[(str(c), "") for c in companies if str(c or "").strip()],
+        acting_user_id=acting_user_id,
+        actor=actor,
     )
-    con.commit()
-    _trigger_cloud_sync_for_con(con)
-    return clean
+    return sorted({x["company_name"] for x in saved})
 
 
 def _ensure_otp_schema(con: sqlite3.Connection) -> None:
@@ -749,22 +822,106 @@ def _ensure_mr_assignments_table(con: sqlite3.Connection) -> None:
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER NOT NULL,
             company_name TEXT NOT NULL,
+            supplier_name TEXT NOT NULL DEFAULT '',
             assigned_at TEXT NOT NULL,
             assigned_by TEXT,
-            UNIQUE(user_id, company_name),
+            UNIQUE(user_id, company_name, supplier_name),
             FOREIGN KEY(user_id) REFERENCES users(user_id) ON DELETE CASCADE
         )"""
     )
+    cols = {r[1] for r in con.execute("PRAGMA table_info(mr_company_assignments)").fetchall()}
+    if "supplier_name" not in cols:
+        con.execute(
+            """CREATE TABLE mr_company_assignments_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                company_name TEXT NOT NULL,
+                supplier_name TEXT NOT NULL DEFAULT '',
+                assigned_at TEXT NOT NULL,
+                assigned_by TEXT,
+                UNIQUE(user_id, company_name, supplier_name),
+                FOREIGN KEY(user_id) REFERENCES users(user_id) ON DELETE CASCADE
+            )"""
+        )
+        con.execute(
+            """INSERT INTO mr_company_assignments_new(id, user_id, company_name, supplier_name, assigned_at, assigned_by)
+               SELECT id, user_id, company_name, '', assigned_at, assigned_by
+               FROM mr_company_assignments"""
+        )
+        con.execute("DROP TABLE mr_company_assignments")
+        con.execute("ALTER TABLE mr_company_assignments_new RENAME TO mr_company_assignments")
+        con.execute(
+            "CREATE INDEX IF NOT EXISTS idx_mr_company_user ON mr_company_assignments(user_id)"
+        )
+
+
+def get_mr_assignments(con: sqlite3.Connection, user_id: int) -> list[dict[str, str]]:
+    """Return sorted list of {'company_name', 'supplier_name'} traits assigned to an MR user.
+    Empty supplier_name ('') means all suppliers for that company."""
+    _ensure_mr_assignments_table(con)
+    rows = con.execute(
+        """SELECT company_name, COALESCE(supplier_name, '')
+           FROM mr_company_assignments
+           WHERE user_id=?
+           ORDER BY company_name, supplier_name""",
+        (int(user_id),),
+    ).fetchall()
+    out: list[dict[str, str]] = []
+    for comp, sup in rows:
+        c = str(comp or "").strip()
+        s = str(sup or "").strip()
+        if c:
+            out.append({"company_name": c, "supplier_name": s})
+    return out
 
 
 def get_mr_assigned_companies(con: sqlite3.Connection, user_id: int) -> list[str]:
-    """Return sorted list of company names assigned to an MR user."""
+    """Return sorted unique list of company names assigned to an MR user."""
+    return sorted({t["company_name"] for t in get_mr_assignments(con, user_id)})
+
+
+def set_mr_assignments(
+    con: sqlite3.Connection,
+    *,
+    user_id: int,
+    assignments: list[dict[str, str]] | list[tuple[str, str]],
+    acting_user_id: int | None = None,
+    actor: str | None = None,
+) -> list[dict[str, str]]:
+    """Replace company (+ optional supplier) trait assignments for an MR user (requires manage_users)."""
+    acting_user = require_permission(con, acting_user_id, "manage_users")
     _ensure_mr_assignments_table(con)
-    rows = con.execute(
-        "SELECT company_name FROM mr_company_assignments WHERE user_id=? ORDER BY company_name",
-        (int(user_id),),
-    ).fetchall()
-    return [str(r[0]).strip() for r in rows if str(r[0] or "").strip()]
+    pairs: set[tuple[str, str]] = set()
+    for item in assignments:
+        if isinstance(item, dict):
+            c = str(item.get("company_name") or item.get("company") or "").strip()
+            s = str(item.get("supplier_name") or item.get("supplier") or "").strip()
+        else:
+            c = str(item[0] or "").strip()
+            s = str(item[1] or "").strip() if len(item) > 1 else ""
+        if s.upper() in {"ALL", "ALL SUPPLIERS", "ALL SUPPLIERS (MULTIPLE)", "*"}:
+            s = ""
+        if c:
+            pairs.add((c, s))
+
+    clean = sorted(pairs, key=lambda x: (x[0].lower(), x[1].lower()))
+    now = datetime.now().isoformat(timespec="seconds")
+    con.execute("DELETE FROM mr_company_assignments WHERE user_id=?", (int(user_id),))
+    for comp, sup in clean:
+        con.execute(
+            """INSERT INTO mr_company_assignments(user_id, company_name, supplier_name, assigned_at, assigned_by)
+               VALUES (?, ?, ?, ?, ?)""",
+            (int(user_id), comp, sup, now, actor or acting_user["username"]),
+        )
+    saved = [{"company_name": c, "supplier_name": s} for c, s in clean]
+    con.execute(
+        """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
+           VALUES (?, ?, 'mr_companies_assigned', 'user', ?, ?)""",
+        (now, actor or acting_user["username"], str(user_id), json.dumps({"assignments": saved})),
+    )
+    con.commit()
+    _trigger_cloud_sync_for_con(con)
+    return saved
 
 
 def set_mr_assigned_companies(
@@ -775,26 +932,15 @@ def set_mr_assigned_companies(
     acting_user_id: int | None = None,
     actor: str | None = None,
 ) -> list[str]:
-    """Replace company assignments for an MR user (requires manage_users)."""
-    acting_user = require_permission(con, acting_user_id, "manage_users")
-    _ensure_mr_assignments_table(con)
-    clean = sorted({str(c).strip() for c in companies if str(c or "").strip()})
-    now = datetime.now().isoformat(timespec="seconds")
-    con.execute("DELETE FROM mr_company_assignments WHERE user_id=?", (int(user_id),))
-    for comp in clean:
-        con.execute(
-            """INSERT INTO mr_company_assignments(user_id, company_name, assigned_at, assigned_by)
-               VALUES (?, ?, ?, ?)""",
-            (int(user_id), comp, now, actor or acting_user["username"]),
-        )
-    con.execute(
-        """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
-           VALUES (?, ?, 'mr_companies_assigned', 'user', ?, ?)""",
-        (now, actor or acting_user["username"], str(user_id), json.dumps({"companies": clean})),
+    """Replace company assignments (all suppliers) for an MR user (requires manage_users)."""
+    saved = set_mr_assignments(
+        con,
+        user_id=user_id,
+        assignments=[(str(c), "") for c in companies if str(c or "").strip()],
+        acting_user_id=acting_user_id,
+        actor=actor,
     )
-    con.commit()
-    _trigger_cloud_sync_for_con(con)
-    return clean
+    return sorted({x["company_name"] for x in saved})
 
 
 def get_allowed_sections(role: str | None) -> tuple[str, ...]:
@@ -1020,22 +1166,106 @@ def _ensure_mr_assignments_table(con: sqlite3.Connection) -> None:
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER NOT NULL,
             company_name TEXT NOT NULL,
+            supplier_name TEXT NOT NULL DEFAULT '',
             assigned_at TEXT NOT NULL,
             assigned_by TEXT,
-            UNIQUE(user_id, company_name),
+            UNIQUE(user_id, company_name, supplier_name),
             FOREIGN KEY(user_id) REFERENCES users(user_id) ON DELETE CASCADE
         )"""
     )
+    cols = {r[1] for r in con.execute("PRAGMA table_info(mr_company_assignments)").fetchall()}
+    if "supplier_name" not in cols:
+        con.execute(
+            """CREATE TABLE mr_company_assignments_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                company_name TEXT NOT NULL,
+                supplier_name TEXT NOT NULL DEFAULT '',
+                assigned_at TEXT NOT NULL,
+                assigned_by TEXT,
+                UNIQUE(user_id, company_name, supplier_name),
+                FOREIGN KEY(user_id) REFERENCES users(user_id) ON DELETE CASCADE
+            )"""
+        )
+        con.execute(
+            """INSERT INTO mr_company_assignments_new(id, user_id, company_name, supplier_name, assigned_at, assigned_by)
+               SELECT id, user_id, company_name, '', assigned_at, assigned_by
+               FROM mr_company_assignments"""
+        )
+        con.execute("DROP TABLE mr_company_assignments")
+        con.execute("ALTER TABLE mr_company_assignments_new RENAME TO mr_company_assignments")
+        con.execute(
+            "CREATE INDEX IF NOT EXISTS idx_mr_company_user ON mr_company_assignments(user_id)"
+        )
+
+
+def get_mr_assignments(con: sqlite3.Connection, user_id: int) -> list[dict[str, str]]:
+    """Return sorted list of {'company_name', 'supplier_name'} traits assigned to an MR user.
+    Empty supplier_name ('') means all suppliers for that company."""
+    _ensure_mr_assignments_table(con)
+    rows = con.execute(
+        """SELECT company_name, COALESCE(supplier_name, '')
+           FROM mr_company_assignments
+           WHERE user_id=?
+           ORDER BY company_name, supplier_name""",
+        (int(user_id),),
+    ).fetchall()
+    out: list[dict[str, str]] = []
+    for comp, sup in rows:
+        c = str(comp or "").strip()
+        s = str(sup or "").strip()
+        if c:
+            out.append({"company_name": c, "supplier_name": s})
+    return out
 
 
 def get_mr_assigned_companies(con: sqlite3.Connection, user_id: int) -> list[str]:
-    """Return sorted list of company names assigned to an MR user."""
+    """Return sorted unique list of company names assigned to an MR user."""
+    return sorted({t["company_name"] for t in get_mr_assignments(con, user_id)})
+
+
+def set_mr_assignments(
+    con: sqlite3.Connection,
+    *,
+    user_id: int,
+    assignments: list[dict[str, str]] | list[tuple[str, str]],
+    acting_user_id: int | None = None,
+    actor: str | None = None,
+) -> list[dict[str, str]]:
+    """Replace company (+ optional supplier) trait assignments for an MR user (requires manage_users)."""
+    acting_user = require_permission(con, acting_user_id, "manage_users")
     _ensure_mr_assignments_table(con)
-    rows = con.execute(
-        "SELECT company_name FROM mr_company_assignments WHERE user_id=? ORDER BY company_name",
-        (int(user_id),),
-    ).fetchall()
-    return [str(r[0]).strip() for r in rows if str(r[0] or "").strip()]
+    pairs: set[tuple[str, str]] = set()
+    for item in assignments:
+        if isinstance(item, dict):
+            c = str(item.get("company_name") or item.get("company") or "").strip()
+            s = str(item.get("supplier_name") or item.get("supplier") or "").strip()
+        else:
+            c = str(item[0] or "").strip()
+            s = str(item[1] or "").strip() if len(item) > 1 else ""
+        if s.upper() in {"ALL", "ALL SUPPLIERS", "ALL SUPPLIERS (MULTIPLE)", "*"}:
+            s = ""
+        if c:
+            pairs.add((c, s))
+
+    clean = sorted(pairs, key=lambda x: (x[0].lower(), x[1].lower()))
+    now = datetime.now().isoformat(timespec="seconds")
+    con.execute("DELETE FROM mr_company_assignments WHERE user_id=?", (int(user_id),))
+    for comp, sup in clean:
+        con.execute(
+            """INSERT INTO mr_company_assignments(user_id, company_name, supplier_name, assigned_at, assigned_by)
+               VALUES (?, ?, ?, ?, ?)""",
+            (int(user_id), comp, sup, now, actor or acting_user["username"]),
+        )
+    saved = [{"company_name": c, "supplier_name": s} for c, s in clean]
+    con.execute(
+        """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
+           VALUES (?, ?, 'mr_companies_assigned', 'user', ?, ?)""",
+        (now, actor or acting_user["username"], str(user_id), json.dumps({"assignments": saved})),
+    )
+    con.commit()
+    _trigger_cloud_sync_for_con(con)
+    return saved
 
 
 def set_mr_assigned_companies(
@@ -1046,26 +1276,15 @@ def set_mr_assigned_companies(
     acting_user_id: int | None = None,
     actor: str | None = None,
 ) -> list[str]:
-    """Replace company assignments for an MR user (requires manage_users)."""
-    acting_user = require_permission(con, acting_user_id, "manage_users")
-    _ensure_mr_assignments_table(con)
-    clean = sorted({str(c).strip() for c in companies if str(c or "").strip()})
-    now = datetime.now().isoformat(timespec="seconds")
-    con.execute("DELETE FROM mr_company_assignments WHERE user_id=?", (int(user_id),))
-    for comp in clean:
-        con.execute(
-            """INSERT INTO mr_company_assignments(user_id, company_name, assigned_at, assigned_by)
-               VALUES (?, ?, ?, ?)""",
-            (int(user_id), comp, now, actor or acting_user["username"]),
-        )
-    con.execute(
-        """INSERT INTO audit_log(event_at, actor, action, entity_type, entity_id, details_json)
-           VALUES (?, ?, 'mr_companies_assigned', 'user', ?, ?)""",
-        (now, actor or acting_user["username"], str(user_id), json.dumps({"companies": clean})),
+    """Replace company assignments (all suppliers) for an MR user (requires manage_users)."""
+    saved = set_mr_assignments(
+        con,
+        user_id=user_id,
+        assignments=[(str(c), "") for c in companies if str(c or "").strip()],
+        acting_user_id=acting_user_id,
+        actor=actor,
     )
-    con.commit()
-    _trigger_cloud_sync_for_con(con)
-    return clean
+    return sorted({x["company_name"] for x in saved})
 
 
 def request_login_otp(

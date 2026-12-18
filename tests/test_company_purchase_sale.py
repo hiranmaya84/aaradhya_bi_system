@@ -64,7 +64,8 @@ def test_load_company_purchase_sale_movements(tmp_path: Path):
 
         df = load_company_purchase_sale_movements(con, "s1")
         assert len(df) == 4
-        assert set(df["company"].unique()) == {"Cipla Distributors Pvt Ltd"}
+        assert set(df["company"].unique()) == {"CIPLA"}
+        assert set(df["supplier_name"].unique()) == {"Cipla Distributors Pvt Ltd"}
         assert df["net_purchase_qty"].sum() == 90.0
         assert df["est_purchase_value"].sum() == 900.0
         assert df["net_sale_qty"].sum() == 35.0

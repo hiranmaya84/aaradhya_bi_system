@@ -9,7 +9,7 @@ import plotly.express as px
 import streamlit as st
 
 from app_modules.common import csv_download
-from core.auth import get_mr_assigned_companies, list_users
+from core.auth import get_mr_assignments, list_users
 from core.database import ensure_invoice_detail
 from core.formatting import format_inr
 from core.inventory_intelligence import (
@@ -40,14 +40,18 @@ def render_mr_portal_tab(
     ensure_invoice_detail(con, archive_dir, selected)
 
     if role == "MR":
-        assigned = get_mr_assigned_companies(con, user_id)
+        assigned = get_mr_assignments(con, user_id)
         if not assigned:
             st.warning(
-                "No companies are assigned to your MR account yet. "
-                "Ask your Administrator to assign companies under Settings & Administration."
+                "No companies or suppliers are assigned to your MR account yet. "
+                "Ask your Administrator to configure MR Traits under Settings & Administration."
             )
             return
-        st.info(f"**Assigned Companies ({len(assigned)}):** {', '.join(assigned)}")
+        trait_labels = [
+            f"{t['company_name']} ({t['supplier_name'] or 'All Suppliers'})"
+            for t in assigned
+        ]
+        st.info(f"**Assigned MR Traits ({len(assigned)}):** {', '.join(trait_labels)}")
     else:
         all_cps = load_company_purchase_sale_movements(con, snapshot_key, archive_dir=archive_dir)
         all_companies = sorted(all_cps["company"].dropna().astype(str).unique().tolist()) if not all_cps.empty else []
@@ -64,10 +68,14 @@ def render_mr_portal_tab(
         if sel_preview != "Manual company selection" and not mr_users.empty:
             uname = sel_preview.rsplit("(", 1)[-1].rstrip(")")
             uid = int(mr_users[mr_users["username"] == uname].iloc[0]["user_id"])
-            assigned = get_mr_assigned_companies(con, uid)
-            c2.caption(f"Assigned to **{uname}**: {', '.join(assigned) if assigned else 'None'}")
+            assigned = get_mr_assignments(con, uid)
+            trait_labels = [
+                f"{t['company_name']} ({t['supplier_name'] or 'All Suppliers'})"
+                for t in assigned
+            ]
+            c2.caption(f"Assigned to **{uname}**: {', '.join(trait_labels) if trait_labels else 'None'}")
             if not assigned:
-                st.warning(f"MR '{uname}' has no assigned companies yet.")
+                st.warning(f"MR '{uname}' has no assigned companies/suppliers yet.")
                 return
         else:
             assigned = c2.multiselect(

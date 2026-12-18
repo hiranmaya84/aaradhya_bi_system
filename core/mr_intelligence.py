@@ -15,38 +15,82 @@ from core.inventory_intelligence import (
 )
 
 
-def _norm_company_set(companies: list[str] | tuple[str, ...]) -> set[str]:
-    return {str(c or "").strip().upper() for c in companies if str(c or "").strip()}
+def _normalize_mr_traits(
+    assigned_scope: list[str] | tuple[str, ...] | list[dict[str, str]] | list[tuple[str, str]],
+) -> list[tuple[str, str]]:
+    """Normalize MR traits into sorted unique (COMPANY_UPPER, SUPPLIER_UPPER_OR_EMPTY) tuples."""
+    traits: set[tuple[str, str]] = set()
+    for item in assigned_scope or []:
+        if isinstance(item, dict):
+            c = str(item.get("company_name") or item.get("company") or "").strip().upper()
+            s = str(item.get("supplier_name") or item.get("supplier") or "").strip().upper()
+        elif isinstance(item, (tuple, list)):
+            c = str(item[0] or "").strip().upper() if len(item) > 0 else ""
+            s = str(item[1] or "").strip().upper() if len(item) > 1 else ""
+        else:
+            c = str(item or "").strip().upper()
+            s = ""
+        if s in {"ALL", "ALL SUPPLIERS", "ALL SUPPLIERS (MULTIPLE)", "*"}:
+            s = ""
+        if c:
+            traits.add((c, s))
+    return sorted(traits)
 
 
 def load_mr_scoped_purchase_sale(
     con: sqlite3.Connection,
     snapshot_key: str,
-    assigned_companies: list[str] | tuple[str, ...],
+    assigned_companies: list[str] | tuple[str, ...] | list[dict[str, str]] | list[tuple[str, str]],
     *,
     archive_dir: Path | None = None,
 ) -> pd.DataFrame:
-    """Return company purchase/sale movement rows strictly filtered to assigned_companies."""
-    allowed = _norm_company_set(assigned_companies)
-    if not allowed:
+    """Return company purchase/sale movement rows filtered to MR's Company (+ optional Supplier) traits."""
+    traits = _normalize_mr_traits(assigned_companies)
+    if not traits:
         return pd.DataFrame()
     df = load_company_purchase_sale_movements(con, snapshot_key, archive_dir=archive_dir)
     if df.empty:
         return df
-    mask = df["company"].astype(str).str.strip().str.upper().isin(allowed)
+
+    comp_col = df["company"].astype(str).str.strip().str.upper()
+    ccode_col = (
+        df["company_code"].astype(str).str.strip().str.upper()
+        if "company_code" in df.columns
+        else comp_col
+    )
+    sup_name_col = (
+        df["supplier_name"].astype(str).str.strip().str.upper()
+        if "supplier_name" in df.columns
+        else pd.Series("", index=df.index)
+    )
+    sup_code_col = (
+        df["supplier_code"].astype(str).str.strip().str.upper()
+        if "supplier_code" in df.columns
+        else pd.Series("", index=df.index)
+    )
+
+    mask = pd.Series(False, index=df.index)
+    for comp, sup in traits:
+        c_match = (comp_col == comp) | (ccode_col == comp)
+        if not sup:
+            mask = mask | c_match
+        else:
+            s_match = (sup_name_col == sup) | (sup_code_col == sup)
+            mask = mask | (c_match & s_match)
     return df[mask].reset_index(drop=True)
 
 
 def load_mr_stock_traceability(
     con: sqlite3.Connection,
     snapshot_key: str,
-    assigned_companies: list[str] | tuple[str, ...],
+    assigned_companies: list[str] | tuple[str, ...] | list[dict[str, str]] | list[tuple[str, str]],
     *,
     archive_dir: Path | None = None,
 ) -> pd.DataFrame:
-    """Return movement ledger rows (Distributor/Supplier -> Product -> Customer) for assigned companies."""
+    """Return movement ledger rows (Distributor/Supplier -> Product -> Customer) for MR's traits."""
+    traits = _normalize_mr_traits(assigned_companies)
     scoped = load_mr_scoped_purchase_sale(
-        con, snapshot_key, assigned_companies, archive_dir=archive_dir
+        con, snapshot_key, traits, archive_dir=archive_dir
     )
     if scoped.empty:
         return pd.DataFrame()
@@ -62,6 +106,29 @@ def load_mr_stock_traceability(
         .to_dict()
     )
     mov["company"] = mov["product_code"].astype(str).str.strip().map(p_comp).fillna("")
+
+    # Apply specific-supplier restriction if any trait specifies a supplier for that company
+    comp_sup_rules: dict[str, set[str]] = {}
+    all_sup_comps: set[str] = set()
+    for comp, sup in traits:
+        if not sup:
+            all_sup_comps.add(comp)
+        else:
+            comp_sup_rules.setdefault(comp, set()).add(sup)
+
+    if comp_sup_rules:
+        keep_mask = pd.Series(True, index=mov.index)
+        m_comp = mov["company"].astype(str).str.strip().str.upper()
+        m_sname = mov["supplier_name"].astype(str).str.strip().str.upper()
+        m_scode = mov["supplier_code"].astype(str).str.strip().str.upper()
+        for comp, sups in comp_sup_rules.items():
+            if comp in all_sup_comps:
+                continue
+            c_rows = m_comp == comp
+            s_ok = m_sname.isin(sups) | m_scode.isin(sups)
+            keep_mask = keep_mask & (~c_rows | s_ok)
+        mov = mov[keep_mask].copy()
+
     return mov.reset_index(drop=True)
 
 

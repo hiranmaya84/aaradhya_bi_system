@@ -59,7 +59,7 @@ class MainActivity : AppCompatActivity() {
     private var composeBiometricEnabled by mutableStateOf(false)
     private var pendingLedgerSubTab: Int? = null
 
-    private val repoListener: () -> Unit = { updateChrome() }
+    private val repoListener: () -> Unit = { runOnUiThread { updateChrome() } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

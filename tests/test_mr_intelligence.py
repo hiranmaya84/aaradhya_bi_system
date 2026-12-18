@@ -9,7 +9,9 @@ from core.auth import (
     create_user,
     get_allowed_sections,
     get_mr_assigned_companies,
+    get_mr_assignments,
     set_mr_assigned_companies,
+    set_mr_assignments,
 )
 from core.database import init_db
 from core.mr_intelligence import (
@@ -62,16 +64,16 @@ def _seed_mr_db(tmp_path: Path):
                snapshot_key, product_code, product_name, gcode, prate, rate_ptr, mrp
            ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
         [
-            ("s1", "P1", "Cipla Tab 10", "G1", 10.0, 15.0, 20.0),
-            ("s1", "P2", "Sun Cap 20", "G2", 20.0, 30.0, 40.0),
+            ("s1", "P1", "Cipla Tab 10", "CIPLA", 10.0, 15.0, 20.0),
+            ("s1", "P2", "Sun Cap 20", "SUN", 20.0, 30.0, 40.0),
         ],
     )
     con.executemany(
         """INSERT INTO customers(snapshot_key, code, customer_name, city, area)
            VALUES (?, ?, ?, ?, ?)""",
         [
-            ("s1", "SUP_CIPLA", "Cipla Distributors", "Cuttack", "Link Rd"),
-            ("s1", "SUP_SUN", "Sun Stockist", "Cuttack", "Badambadi"),
+            ("s1", "SUP_CIPLA", "Multi-Brand Stockist", "Cuttack", "Link Rd"),
+            ("s1", "SUP_CIPLA2", "Cipla Direct Depot", "Cuttack", "Choudhury Bazar"),
             ("s1", "C1", "Sri Sai Medical", "Padampur", "College Rd"),
             ("s1", "C2", "Maa Tara Pharma", "Bargarh", "Main Rd"),
         ],
@@ -84,11 +86,11 @@ def _seed_mr_db(tmp_path: Path):
            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         [
             ("s1", "2026-10-05", "P1", "B1", "Purchase", "PV1", 40.0, 0.0, 40.0, "TAB", None, "SUP_CIPLA", "Exact", "m1"),
-            ("s1", "2026-11-05", "P1", "B1", "Purchase", "PV2", 60.0, 0.0, 60.0, "TAB", None, "SUP_CIPLA", "Exact", "m2"),
+            ("s1", "2026-11-05", "P1", "B1", "Purchase", "PV2", 60.0, 0.0, 60.0, "TAB", None, "SUP_CIPLA2", "Exact", "m2"),
             ("s1", "2026-10-12", "P1", "B1", "Sale", "SV1", 0.0, 20.0, -20.0, "TAB", "C1", None, "Exact", "m3"),
             ("s1", "2026-11-15", "P1", "B1", "Sale", "SV2", 0.0, 40.0, -40.0, "TAB", "C1", None, "Exact", "m4"),
             ("s1", "2026-12-10", "P1", "B1", "Sale", "SV3", 0.0, 50.0, -50.0, "TAB", "C1", None, "Exact", "m5"),
-            ("s1", "2026-10-08", "P2", "B2", "Purchase", "PV3", 50.0, 0.0, 50.0, "CAP", None, "SUP_SUN", "Exact", "m6"),
+            ("s1", "2026-10-08", "P2", "B2", "Purchase", "PV3", 50.0, 0.0, 50.0, "CAP", None, "SUP_CIPLA", "Exact", "m6"),
             ("s1", "2026-10-20", "P2", "B2", "Sale", "SV4", 0.0, 20.0, -20.0, "CAP", "C2", None, "Exact", "m7"),
         ],
     )
@@ -116,23 +118,36 @@ def test_mr_role_assignments_traceability_and_forecasts(tmp_path: Path):
         assigned = set_mr_assigned_companies(
             con,
             user_id=mr_id,
-            companies=["Cipla Distributors"],
+            companies=["CIPLA"],
             acting_user_id=admin_id,
         )
-        assert assigned == ["Cipla Distributors"]
-        assert get_mr_assigned_companies(con, mr_id) == ["Cipla Distributors"]
+        assert assigned == ["CIPLA"]
+        assert get_mr_assigned_companies(con, mr_id) == ["CIPLA"]
 
-        # Scoped purchase/sale excludes Sun Stockist (P2)
+        # Scoped purchase/sale includes CIPLA (multiple suppliers) and excludes SUN (P2) even though SUP_CIPLA supplies both
         scoped = load_mr_scoped_purchase_sale(con, "s1", assigned)
         assert set(scoped["product_code"].unique()) == {"P1"}
-        assert set(scoped["company"].unique()) == {"Cipla Distributors"}
+        assert set(scoped["company"].unique()) == {"CIPLA"}
+        assert set(scoped["supplier_name"].unique()) == {"Multi-Brand Stockist", "Cipla Direct Depot"}
 
         # End-to-end traceability shows both supplier_name and customer_name on Sale rows
         trace = load_mr_stock_traceability(con, "s1", assigned)
         assert set(trace["product_code"].unique()) == {"P1"}
         sale_rows = trace[trace["movement_type"] == "Sale"]
-        assert (sale_rows["supplier_name"] == "Cipla Distributors").all()
+        assert (sale_rows["supplier_name"] == "Cipla Direct Depot").all()
         assert (sale_rows["customer_name"] == "Sri Sai Medical").all()
+
+        # Specific supplier trait: CIPLA + Multi-Brand Stockist excludes Cipla Direct Depot
+        spec_traits = set_mr_assignments(
+            con,
+            user_id=mr_id,
+            assignments=[("CIPLA", "Multi-Brand Stockist")],
+            acting_user_id=admin_id,
+        )
+        assert get_mr_assignments(con, mr_id) == [{"company_name": "CIPLA", "supplier_name": "Multi-Brand Stockist"}]
+        scoped_spec = load_mr_scoped_purchase_sale(con, "s1", spec_traits)
+        assert set(scoped_spec["supplier_name"].unique()) == {"Multi-Brand Stockist"}
+        assert set(scoped_spec["company"].unique()) == {"CIPLA"}
 
         # Customer persona & monthly/yearly worth forecast (C1 only, excludes C2)
         cust_fc = forecast_mr_customer_worth(con, "s1", assigned)
@@ -162,7 +177,7 @@ def test_mr_mobile_login_and_bootstrap_pack(tmp_path: Path):
         set_mr_assigned_companies(
             con,
             user_id=mr_id,
-            companies=["Cipla Distributors"],
+            companies=["CIPLA"],
             acting_user_id=admin_id,
         )
         sess = issue_mobile_session_token(
@@ -178,11 +193,12 @@ def test_mr_mobile_login_and_bootstrap_pack(tmp_path: Path):
         pack = build_mobile_bootstrap_payload(con, user=sess["user"], snapshot_key="s1")
         mr_pack = pack.get("mr_pack")
         assert mr_pack is not None
-        assert mr_pack["assigned_companies"] == ["Cipla Distributors"]
+        assert mr_pack["assigned_companies"] == ["CIPLA"]
+        assert mr_pack["assigned_traits"] == ["CIPLA (All Suppliers)"]
         assert mr_pack["summary"]["sku_count"] == 1
         assert mr_pack["summary"]["customer_count"] == 1
         assert len(mr_pack["traceability"]) > 0
-        assert all(t["company"] == "Cipla Distributors" for t in mr_pack["traceability"])
+        assert all(t["company"] == "CIPLA" for t in mr_pack["traceability"])
         assert mr_pack["customer_forecasts"][0]["customer_code"] == "C1"
         assert mr_pack["demand_forecasts"][0]["product_code"] == "P1"
         assert mr_pack["item_profitability"][0]["product_code"] == "P1"

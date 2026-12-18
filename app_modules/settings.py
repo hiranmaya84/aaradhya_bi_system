@@ -15,11 +15,13 @@ from core.auth import (
     change_user_password,
     create_user,
     generate_password_reset_code,
+    get_mr_assignments,
     get_mr_assigned_companies,
     has_permission,
     impersonate_user,
     list_users,
     load_password_reset_requests,
+    set_mr_assignments,
     set_mr_assigned_companies,
     update_user_role,
 )
@@ -258,47 +260,86 @@ def render_settings_admin_section(
 
                 mr_df = users_df[users_df["role"] == "MR"]
                 if not mr_df.empty:
-                    st.markdown("**MR Company Assignments**")
+                    st.markdown("**MR Traits (Company & Supplier Scope)**")
                     from core.database import get_app_paths, load_snapshots
                     from core.inventory_intelligence import load_company_purchase_sale_movements
 
                     snaps_df = load_snapshots(con)
                     avail_companies: list[str] = []
+                    comp_to_suppliers: dict[str, list[str]] = {}
                     if not snaps_df.empty:
                         latest_sk = str(snaps_df.iloc[0]["snapshot_key"])
                         arch_dir = get_app_paths()["archive_dir"]
                         cps_df = load_company_purchase_sale_movements(con, latest_sk, archive_dir=arch_dir)
                         if not cps_df.empty:
                             avail_companies = sorted(cps_df["company"].dropna().astype(str).unique().tolist())
+                            if "supplier_name" in cps_df.columns:
+                                for c_val, grp in cps_df.groupby("company"):
+                                    sups = sorted(
+                                        {
+                                            str(s).strip()
+                                            for s in grp["supplier_name"].dropna().astype(str)
+                                            if str(s).strip() and str(s).strip().upper() != "UNASSIGNED"
+                                        }
+                                    )
+                                    comp_to_suppliers[str(c_val)] = sups
+
+                    sel_mr = st.selectbox("Select MR account", mr_df["username"].tolist(), key="mr_assign_user_sel")
+                    mr_uid = int(mr_df[mr_df["username"] == sel_mr].iloc[0]["user_id"])
+                    cur_traits = get_mr_assignments(con, mr_uid)
+                    if cur_traits:
+                        st.caption(
+                            "Current MR Traits: "
+                            + ", ".join(
+                                f"{t['company_name']} ({t['supplier_name'] or 'All Suppliers'})"
+                                for t in cur_traits
+                            )
+                        )
+                    else:
+                        st.caption("Current MR Traits: None assigned yet.")
+
+                    trait_opts_map: dict[str, tuple[str, str]] = {}
+                    all_comps_union = sorted(set(avail_companies) | {t["company_name"] for t in cur_traits})
+                    for comp in all_comps_union:
+                        lbl_all = f"{comp} — All Suppliers (Multiple)"
+                        trait_opts_map[lbl_all] = (comp, "")
+                        for sup in comp_to_suppliers.get(comp, []):
+                            lbl_sup = f"{comp} — Supplier: {sup}"
+                            trait_opts_map[lbl_sup] = (comp, sup)
+                    for t in cur_traits:
+                        c_name, s_name = t["company_name"], t["supplier_name"]
+                        lbl = f"{c_name} — Supplier: {s_name}" if s_name else f"{c_name} — All Suppliers (Multiple)"
+                        trait_opts_map[lbl] = (c_name, s_name)
+
+                    default_trait_labels = [
+                        (f"{t['company_name']} — Supplier: {t['supplier_name']}" if t["supplier_name"] else f"{t['company_name']} — All Suppliers (Multiple)")
+                        for t in cur_traits
+                    ]
 
                     with st.form("mr_company_assign_form"):
-                        sel_mr = st.selectbox("Select MR account", mr_df["username"].tolist(), key="mr_assign_user_sel")
-                        mr_uid = int(mr_df[mr_df["username"] == sel_mr].iloc[0]["user_id"])
-                        cur_assigned = get_mr_assigned_companies(con, mr_uid)
-                        opts = sorted(set(avail_companies) | set(cur_assigned))
-                        chosen_comps = st.multiselect(
-                            "Assigned companies",
-                            opts,
-                            default=cur_assigned,
-                            key="mr_assign_comps_ms",
+                        chosen_trait_labels = st.multiselect(
+                            "Assigned Company & Supplier Traits",
+                            list(trait_opts_map.keys()),
+                            default=[x for x in default_trait_labels if x in trait_opts_map],
+                            key="mr_assign_traits_ms",
                         )
                         extra_comp = st.text_input(
-                            "Or add company name(s) comma-separated (optional)",
+                            "Or add Company (All Suppliers) comma-separated (optional)",
                             key="mr_assign_extra",
                         ).strip()
-                        if st.form_submit_button("Save MR company assignments"):
-                            merged = list(chosen_comps)
+                        if st.form_submit_button("Save MR traits"):
+                            new_traits = [trait_opts_map[lbl] for lbl in chosen_trait_labels if lbl in trait_opts_map]
                             if extra_comp:
-                                merged.extend([x.strip() for x in extra_comp.split(",") if x.strip()])
-                            saved = set_mr_assigned_companies(
+                                new_traits.extend([(x.strip(), "") for x in extra_comp.split(",") if x.strip()])
+                            saved = set_mr_assignments(
                                 con,
                                 user_id=mr_uid,
-                                companies=merged,
+                                assignments=new_traits,
                                 acting_user_id=user_id,
                                 actor=actor,
                             )
                             st.session_state["settings_msg"] = (
-                                f"Assigned {len(saved)} companies to MR '{sel_mr}'."
+                                f"Saved {len(saved)} trait(s) for MR '{sel_mr}'."
                             )
                             st.rerun()
 
