@@ -428,7 +428,7 @@ def _build_mr_pack(
         sales_ledger = []
         if not trace_df.empty:
             t_sorted = trace_df.sort_values("movement_date", ascending=False)
-            for _, r in t_sorted.head(150).iterrows():
+            for _, r in t_sorted.head(300).iterrows():
                 trace_records.append(
                     {
                         "tx_date": str(r.get("movement_date") or ""),
@@ -444,22 +444,32 @@ def _build_mr_pack(
                         "customer_name": str(r.get("customer_name") or ""),
                     }
                 )
-            sale_only = t_sorted[t_sorted["movement_type"].astype(str).str.strip() == "Sale"]
-            for _, r in sale_only.head(800).iterrows():
-                tx_d = str(r.get("movement_date") or "")
-                sales_ledger.append(
-                    {
-                        "tx_date": tx_d,
-                        "month": tx_d[:7],
-                        "company": str(r.get("company") or ""),
-                        "product_code": str(r.get("product_code") or ""),
-                        "product_name": str(r.get("product_name") or ""),
-                        "customer_code": str(r.get("customer_code") or ""),
-                        "customer_name": str(r.get("customer_name") or ""),
-                        "qty": round(float(r.get("quantity_out") or 0.0), 2),
-                        "value": round(float(r.get("value") or 0.0), 2),
-                    }
+            sale_only = t_sorted[t_sorted["movement_type"].astype(str).str.strip() == "Sale"].copy()
+            if not sale_only.empty:
+                sale_agg = (
+                    sale_only.groupby(
+                        ["movement_date", "company", "product_code", "product_name", "customer_code", "customer_name"],
+                        as_index=False,
+                    )[["quantity_out", "value"]]
+                    .sum()
+                    .sort_values("movement_date", ascending=False)
+                    .head(2500)
                 )
+                for _, r in sale_agg.iterrows():
+                    tx_d = str(r.get("movement_date") or "")
+                    sales_ledger.append(
+                        {
+                            "tx_date": tx_d,
+                            "month": tx_d[:7],
+                            "company": str(r.get("company") or ""),
+                            "product_code": str(r.get("product_code") or ""),
+                            "product_name": str(r.get("product_name") or ""),
+                            "customer_code": str(r.get("customer_code") or ""),
+                            "customer_name": str(r.get("customer_name") or ""),
+                            "qty": round(float(r.get("quantity_out") or 0.0), 2),
+                            "value": round(float(r.get("value") or 0.0), 2),
+                        }
+                    )
 
         cust_fc_records = []
         if not cust_fc_df.empty:

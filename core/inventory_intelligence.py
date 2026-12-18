@@ -705,6 +705,7 @@ def load_inventory_movements(
     snapshot_key: str,
     product_code: str | None = None,
     *,
+    product_codes: list[str] | tuple[str, ...] | set[str] | None = None,
     archive_dir: Path | None = None,
 ) -> pd.DataFrame:
     """Load persisted inventory_movements rows enriched with product_name, customer_name, and supplier_name."""
@@ -730,6 +731,17 @@ def load_inventory_movements(
             con,
             params=(snapshot_key, product_code),
         )
+    elif product_codes:
+        clean_codes = sorted({str(c).strip() for c in product_codes if str(c or "").strip()})
+        if not clean_codes:
+            df = pd.DataFrame()
+        else:
+            placeholders = ",".join("?" for _ in clean_codes)
+            df = pd.read_sql_query(
+                f"{base_sql} WHERE m.snapshot_key=? AND TRIM(m.product_code) IN ({placeholders}) ORDER BY m.movement_date DESC, m.id DESC",
+                con,
+                params=[snapshot_key, *clean_codes],
+            )
     else:
         df = pd.read_sql_query(
             f"{base_sql} WHERE m.snapshot_key=? ORDER BY m.movement_date DESC, m.id DESC LIMIT 1000",

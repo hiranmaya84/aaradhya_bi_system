@@ -27,7 +27,7 @@ import java.util.concurrent.Executors
 class MrPortalFragment : Fragment() {
     private var tick by mutableIntStateOf(0)
     private var isDownloadingExcel by mutableStateOf(false)
-    private val repoListener: () -> Unit = { tick++ }
+    private val repoListener: () -> Unit = { activity?.runOnUiThread { tick++ } }
     private val ioExec = Executors.newSingleThreadExecutor()
 
     override fun onCreateView(
@@ -81,6 +81,7 @@ class MrPortalFragment : Fragment() {
                 val fileName = "mr_stock_report_$suffix.xlsx"
                 val mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
+                var savedToDownloads = false
                 try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         val values = ContentValues().apply {
@@ -92,6 +93,7 @@ class MrPortalFragment : Fragment() {
                         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                         if (uri != null) {
                             resolver.openOutputStream(uri)?.use { it.write(bytes) }
+                            savedToDownloads = true
                         }
                     }
                 } catch (_: Exception) {
@@ -106,24 +108,31 @@ class MrPortalFragment : Fragment() {
                         "${act.packageName}.fileprovider",
                         outFile
                     )
+                    if (savedToDownloads) {
+                        Snackbar.make(
+                            act.findViewById(android.R.id.content),
+                            "Saved $fileName to Downloads (${bytes.size / 1024} KB)",
+                            Snackbar.LENGTH_LONG
+                        ).show()
+                    }
                     val viewIntent = Intent(Intent.ACTION_VIEW).apply {
                         setDataAndType(contentUri, mime)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
-                    try {
+                    if (viewIntent.resolveActivity(act.packageManager) != null) {
                         startActivity(Intent.createChooser(viewIntent, "Open MR Stock Report"))
-                    } catch (_: Exception) {
+                    } else {
                         val shareIntent = Intent(Intent.ACTION_SEND).apply {
                             type = mime
                             putExtra(Intent.EXTRA_STREAM, contentUri)
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
-                        startActivity(Intent.createChooser(shareIntent, "Share MR Stock Report"))
+                        startActivity(Intent.createChooser(shareIntent, "Share / Open MR Stock Report"))
                     }
                 } catch (e: Exception) {
                     Snackbar.make(
                         act.findViewById(android.R.id.content),
-                        "Saved $fileName (${bytes.size / 1024} KB). Open from Downloads.",
+                        "Saved $fileName (${bytes.size / 1024} KB) to Downloads.",
                         Snackbar.LENGTH_LONG
                     ).show()
                 }

@@ -235,16 +235,19 @@ fun MrPortalScreen(
                                 ) {
                                     Text(if (isSyncing) "Syncing" else "Sync", fontWeight = FontWeight.SemiBold)
                                 }
-                                OutlinedButton(
+                                Button(
                                     onClick = { onDownloadExcel(monthFilter) },
                                     enabled = !isDownloadingExcel,
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = AaradhyaPalette.Teal,
+                                        contentColor = Color.White
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                                 ) {
                                     Text(
                                         text = if (isDownloadingExcel) "Exporting..." else "Excel",
                                         style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
+                                        fontWeight = FontWeight.Bold,
                                         color = Color.White
                                     )
                                 }

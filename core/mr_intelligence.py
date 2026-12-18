@@ -94,11 +94,12 @@ def load_mr_stock_traceability(
     )
     if scoped.empty:
         return pd.DataFrame()
-    pcodes = set(scoped["product_code"].astype(str).str.strip().unique().tolist())
-    mov = load_inventory_movements(con, snapshot_key, archive_dir=archive_dir)
+    pcodes = sorted(set(scoped["product_code"].astype(str).str.strip().unique().tolist()))
+    mov = load_inventory_movements(
+        con, snapshot_key, product_codes=pcodes, archive_dir=archive_dir
+    )
     if mov.empty:
         return mov
-    mov = mov[mov["product_code"].astype(str).str.strip().isin(pcodes)].copy()
     p_comp = (
         scoped[["product_code", "company"]]
         .drop_duplicates("product_code")
