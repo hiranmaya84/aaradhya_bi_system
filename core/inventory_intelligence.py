@@ -1383,3 +1383,182 @@ def load_company_product_catalog(
         )
         df = df[mask].reset_index(drop=True)
     return df
+
+
+def _resize_image_bytes_for_export(blob: bytes, max_px: int = 120) -> io.BytesIO | None:
+    """Convert any stored image blob into a compact PNG BytesIO for PDF/Excel embedding."""
+    if not blob:
+        return None
+    try:
+        from PIL import Image as PilImage
+
+        with PilImage.open(io.BytesIO(blob)) as img:
+            rgb = img.convert("RGB")
+            rgb.thumbnail((max_px, max_px))
+            out = io.BytesIO()
+            rgb.save(out, format="PNG")
+            out.seek(0)
+            return out
+    except Exception:
+        return None
+
+
+def export_product_catalog_excel_bytes(
+    df: pd.DataFrame,
+    photo_map: dict[str, dict[str, Any]],
+) -> bytes:
+    """Export product catalog DataFrame with embedded product images as an .xlsx byte stream."""
+    from openpyxl import Workbook
+    from openpyxl.drawing.image import Image as XlImage
+    from openpyxl.styles import Alignment, Font, PatternFill
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Product Catalog"
+
+    headers = [
+        "Image",
+        "Company",
+        "Product Code",
+        "Product Name",
+        "Pack Size",
+        "MRP",
+        "Rate (PTR)",
+        "Purchase Rate",
+        "Stock",
+    ]
+    ws.append(headers)
+    hdr_fill = PatternFill(start_color="1D4ED8", end_color="1D4ED8", fill_type="solid")
+    hdr_font = Font(bold=True, color="FFFFFF")
+    for col_idx in range(1, len(headers) + 1):
+        c = ws.cell(row=1, column=col_idx)
+        c.fill = hdr_fill
+        c.font = hdr_font
+        c.alignment = Alignment(vertical="center")
+
+    ws.column_dimensions["A"].width = 13
+    ws.column_dimensions["B"].width = 24
+    ws.column_dimensions["C"].width = 14
+    ws.column_dimensions["D"].width = 34
+    ws.column_dimensions["E"].width = 14
+    ws.column_dimensions["F"].width = 12
+    ws.column_dimensions["G"].width = 12
+    ws.column_dimensions["H"].width = 14
+    ws.column_dimensions["I"].width = 10
+
+    _img_refs: list[io.BytesIO] = []
+    for row_idx, r in enumerate(df.to_dict("records"), start=2):
+        pcode = str(r.get("product_code") or "").strip().upper()
+        pname = str(r.get("product_name") or pcode)
+        pack = str(r.get("packing") or "").strip() or str(r.get("unit") or "")
+        ws.append(
+            [
+                "",
+                str(r.get("company") or ""),
+                pcode,
+                pname,
+                pack,
+                round(float(r.get("mrp") or 0.0), 2),
+                round(float(r.get("rate_ptr") or 0.0), 2),
+                round(float(r.get("prate") or 0.0), 2),
+                round(float(r.get("balance_qty") or 0.0), 2),
+            ]
+        )
+        for col_idx in range(1, len(headers) + 1):
+            ws.cell(row=row_idx, column=col_idx).alignment = Alignment(vertical="center", wrap_text=True)
+
+        ph = photo_map.get(pcode)
+        if ph is not None:
+            bio = _resize_image_bytes_for_export(ph.get("image_blob", b""), max_px=72)
+            if bio is not None:
+                _img_refs.append(bio)
+                xl_img = XlImage(bio)
+                xl_img.width = 56
+                xl_img.height = 56
+                ws.row_dimensions[row_idx].height = 46
+                ws.add_image(xl_img, f"A{row_idx}")
+                continue
+        ws.row_dimensions[row_idx].height = 24
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def export_product_catalog_pdf_bytes(
+    df: pd.DataFrame,
+    photo_map: dict[str, dict[str, Any]],
+    *,
+    title: str = "Aaradhya Product Catalog",
+) -> bytes:
+    """Export product catalog DataFrame with embedded product images as a PDF byte stream."""
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.platypus import Image as RlImage
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=24, rightMargin=24, topMargin=28, bottomMargin=28)
+    styles = getSampleStyleSheet()
+    elements: list[Any] = [
+        Paragraph(f"<b>{title}</b>", styles["Title"]),
+        Paragraph(f"Total Products: {len(df):,} | Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')}", styles["Normal"]),
+        Spacer(1, 12),
+    ]
+
+    table_data: list[list[Any]] = [
+        ["Image", "Product & Company", "Pack", "MRP", "Rate (PTR)", "Stock"]
+    ]
+    _img_refs: list[io.BytesIO] = []
+    for r in df.to_dict("records"):
+        pcode = str(r.get("product_code") or "").strip().upper()
+        pname = str(r.get("product_name") or pcode)
+        comp = str(r.get("company") or "")
+        pack = str(r.get("packing") or "").strip() or str(r.get("unit") or "—")
+        mrp = float(r.get("mrp") or 0.0)
+        ptr = float(r.get("rate_ptr") or 0.0)
+        bal = float(r.get("balance_qty") or 0.0)
+
+        img_cell: Any = Paragraph("<font size=8 color='#64748B'>No Photo</font>", styles["Normal"])
+        ph = photo_map.get(pcode)
+        if ph is not None:
+            bio = _resize_image_bytes_for_export(ph.get("image_blob", b""), max_px=96)
+            if bio is not None:
+                _img_refs.append(bio)
+                img_cell = RlImage(bio, width=42, height=42)
+
+        desc_cell = Paragraph(
+            f"<b>{pname}</b><br/><font size=8 color='#475569'>{comp} · {pcode}</font>",
+            styles["Normal"],
+        )
+        table_data.append(
+            [
+                img_cell,
+                desc_cell,
+                Paragraph(pack, styles["Normal"]),
+                Paragraph(f"Rs.{mrp:,.2f}", styles["Normal"]),
+                Paragraph(f"Rs.{ptr:,.2f}", styles["Normal"]),
+                Paragraph(f"{bal:,.0f}", styles["Normal"]),
+            ]
+        )
+
+    tbl = Table(table_data, colWidths=[56, 220, 62, 68, 72, 50], repeatRows=1)
+    tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1D4ED8")),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("FONTSIZE", (0, 0), (-1, 0), 9),
+                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ]
+        )
+    )
+    elements.append(tbl)
+    doc.build(elements)
+    return buf.getvalue()

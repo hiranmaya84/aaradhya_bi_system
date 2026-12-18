@@ -184,5 +184,31 @@ def test_load_company_product_catalog(tmp_path: Path):
         assert cipla_df.iloc[0]["packing"] == "10x10"
         assert cipla_df.iloc[0]["mrp"] == 120.0
         assert cipla_df.iloc[0]["rate_ptr"] == 85.0
+
+        from core.inventory_intelligence import (
+            export_product_catalog_excel_bytes,
+            export_product_catalog_pdf_bytes,
+            list_product_photos,
+            save_product_photo,
+        )
+
+        png_1x1 = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc`\x00\x00"
+            b"\x00\x02\x00\x01\xe2!\xbc3\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        save_product_photo(
+            con,
+            product_code="P1",
+            product_name="Cipla Tab 10",
+            filename="p1.png",
+            mime_type="image/png",
+            image_bytes=png_1x1,
+        )
+        pmap = {p["product_code"]: p for p in list_product_photos(con)}
+        pdf_bytes = export_product_catalog_pdf_bytes(cipla_df, pmap, title="CIPLA Catalog")
+        assert pdf_bytes.startswith(b"%PDF")
+        xl_bytes = export_product_catalog_excel_bytes(cipla_df, pmap)
+        assert len(xl_bytes) > 1000
     finally:
         con.close()

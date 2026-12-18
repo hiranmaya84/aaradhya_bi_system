@@ -22,6 +22,8 @@ from core.inventory_intelligence import (
     compute_expiry_exposure_summary,
     compute_item_profitability,
     delete_product_photo,
+    export_product_catalog_excel_bytes,
+    export_product_catalog_pdf_bytes,
     get_product_photo,
     list_product_photos,
     load_company_product_catalog,
@@ -363,6 +365,24 @@ def render_company_product_catalog_dashboard(
     if view.empty:
         st.info("No products match the selected filters.")
         return
+
+    dl1, dl2, _ = st.columns([1.1, 1.1, 1.8])
+    cat_title = f"Aaradhya Product Catalog - {sel_comp}"
+    slug = "".join(ch.lower() if ch.isalnum() else "_" for ch in sel_comp).strip("_") or "all"
+    dl1.download_button(
+        "Download PDF Catalog (with Images)",
+        data=export_product_catalog_pdf_bytes(view, photo_map, title=cat_title),
+        file_name=f"aaradhya_catalog_{slug}.pdf",
+        mime="application/pdf",
+        key=f"{key_prefix}_dl_pdf",
+    )
+    dl2.download_button(
+        "Download Excel Catalog (with Images)",
+        data=export_product_catalog_excel_bytes(view, photo_map),
+        file_name=f"aaradhya_catalog_{slug}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        key=f"{key_prefix}_dl_xlsx",
+    )
 
     max_cards = 60
     if len(view) > max_cards:
