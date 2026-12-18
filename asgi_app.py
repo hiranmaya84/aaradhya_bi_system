@@ -597,6 +597,44 @@ async def api_mobile_attachment(request: Request):
         con.close()
 
 
+async def api_mobile_mr_report_xlsx(request: Request):
+    token = _extract_bearer(request)
+    con = _open_db()
+    try:
+        user = validate_mobile_token(con, token)
+        if not user:
+            return JSONResponse({"error": "Unauthorized or expired session token."}, status_code=401)
+        if str(user.get("role", "")) != "MR":
+            return JSONResponse({"error": "MR role required."}, status_code=403)
+        month = (request.query_params.get("month") or "").strip() or None
+        from core.auth import get_mr_assignments
+        from core.database import load_snapshots
+        from core.mr_intelligence import export_mr_stock_excel_bytes
+
+        snaps = load_snapshots(con)
+        if snaps.empty:
+            return JSONResponse({"error": "No snapshot available."}, status_code=404)
+        key = str(snaps.iloc[0]["snapshot_key"])
+        paths = get_app_paths(ROOT_DIR)
+        traits = get_mr_assignments(con, int(user["user_id"]))
+        xlsx_bytes = export_mr_stock_excel_bytes(
+            con,
+            key,
+            traits,
+            month=month,
+            archive_dir=paths["archive_dir"],
+        )
+        fname = f"mr_stock_report_{month or 'all'}.xlsx"
+        return Response(
+            content=xlsx_bytes,
+            status_code=200,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        )
+    finally:
+        con.close()
+
+
 def build_mobile_routes() -> list[Route]:
     return [
         Route("/mobile", mobile_redirect, methods=["GET"]),
@@ -616,6 +654,7 @@ def build_mobile_routes() -> list[Route]:
         Route("/api/mobile/otp/request", api_mobile_otp_request, methods=["POST"]),
         Route("/api/mobile/otp/verify", api_mobile_otp_verify, methods=["POST"]),
         Route("/api/mobile/bootstrap", api_mobile_bootstrap, methods=["GET"]),
+        Route("/api/mobile/mr-report.xlsx", api_mobile_mr_report_xlsx, methods=["GET"]),
         Route("/api/mobile/catalog", api_mobile_catalog, methods=["GET"]),
         Route("/api/mobile/attachment/{kind}/{rec_id}", api_mobile_attachment, methods=["GET"]),
         Route("/api/mobile/ledger/{account_code}", api_mobile_ledger_detail, methods=["GET"]),

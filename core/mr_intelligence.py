@@ -129,6 +129,71 @@ def load_mr_stock_traceability(
             keep_mask = keep_mask & (~c_rows | s_ok)
         mov = mov[keep_mask].copy()
 
+    # Attach actual value: invoice_lines for Sale/Sales Return, prate for Purchase/Purchase Return
+    if not mov.empty:
+        mov["_dt"] = mov["movement_date"].astype(str).str.slice(0, 10)
+        mov["_pc"] = mov["product_code"].astype(str).str.strip()
+        mov["_cc"] = mov["customer_code"].fillna("").astype(str).str.strip().str.upper()
+        mov["_mt"] = mov["movement_type"].astype(str).str.strip()
+        qin = pd.to_numeric(mov["quantity_in"], errors="coerce").fillna(0.0)
+        qout = pd.to_numeric(mov["quantity_out"], errors="coerce").fillna(0.0)
+
+        # Rate lookup from scoped_df / product_commercial_catalog
+        rate_rows = con.execute(
+            """SELECT product_code, COALESCE(prate, 0.0), COALESCE(rate_ptr, 0.0)
+               FROM product_commercial_catalog WHERE snapshot_key=?""",
+            (snapshot_key,),
+        ).fetchall()
+        prate_map = {str(r[0]).strip(): float(r[1] or 0.0) for r in rate_rows}
+        ptr_map = {str(r[0]).strip(): float(r[2] or 0.0) for r in rate_rows}
+
+        inv_map: dict[tuple[str, str, str], float] = {}
+        try:
+            for idate, pcode, ccode, amt in con.execute(
+                """SELECT SUBSTR(invoice_date, 1, 10), TRIM(product_code), UPPER(TRIM(customer_code)),
+                          SUM(line_amount)
+                   FROM invoice_lines
+                   WHERE snapshot_key=?
+                   GROUP BY SUBSTR(invoice_date, 1, 10), TRIM(product_code), UPPER(TRIM(customer_code))""",
+                (snapshot_key,),
+            ).fetchall():
+                inv_map[(str(idate), str(pcode), str(ccode))] = float(amt or 0.0)
+        except sqlite3.Error:
+            pass
+
+        # Precompute total sale qty per (date, product, customer) to split multi-batch lines proportionally
+        sale_qty_sums: dict[tuple[str, str, str], float] = {}
+        for dt_s, pc_s, cc_s, mt_s, qo_s in zip(mov["_dt"], mov["_pc"], mov["_cc"], mov["_mt"], qout):
+            if mt_s == "Sale":
+                k_t = (dt_s, pc_s, cc_s)
+                sale_qty_sums[k_t] = sale_qty_sums.get(k_t, 0.0) + float(qo_s)
+
+        vals: list[float] = []
+        for dt_s, pc_s, cc_s, mt_s, qi_s, qo_s in zip(
+            mov["_dt"], mov["_pc"], mov["_cc"], mov["_mt"], qin, qout
+        ):
+            if mt_s == "Sale":
+                k_t = (dt_s, pc_s, cc_s)
+                inv_amt = inv_map.get(k_t)
+                tot_q = sale_qty_sums.get(k_t, 0.0)
+                if inv_amt is not None and tot_q > 0:
+                    v = inv_amt * (float(qo_s) / tot_q)
+                else:
+                    v = float(qo_s) * ptr_map.get(pc_s, 0.0)
+            elif mt_s == "Sales Return":
+                v = float(qi_s) * ptr_map.get(pc_s, 0.0)
+            elif mt_s == "Purchase":
+                v = float(qi_s) * prate_map.get(pc_s, 0.0)
+            elif mt_s == "Purchase Return":
+                v = float(qo_s) * prate_map.get(pc_s, 0.0)
+            else:
+                v = 0.0
+            vals.append(round(v, 2))
+        mov["value"] = vals
+        mov.drop(columns=["_dt", "_pc", "_cc", "_mt"], inplace=True)
+    else:
+        mov["value"] = pd.Series(dtype=float)
+
     return mov.reset_index(drop=True)
 
 
@@ -327,3 +392,199 @@ def predict_mr_monthly_product_demand(
         ["recommended_stockist_order_qty", "predicted_next_month_demand"],
         ascending=[False, False],
     ).reset_index(drop=True)
+
+
+def compute_mr_monthly_status(
+    con: sqlite3.Connection,
+    snapshot_key: str,
+    assigned_companies: list[str] | tuple[str, ...] | list[dict[str, str]] | list[tuple[str, str]],
+    *,
+    archive_dir: Path | None = None,
+) -> pd.DataFrame:
+    """Return month-wise purchase, actual sale, COGS, gross profit, and active customers/SKUs for MR."""
+    scoped = load_mr_scoped_purchase_sale(
+        con, snapshot_key, assigned_companies, archive_dir=archive_dir
+    )
+    if scoped.empty:
+        return pd.DataFrame()
+
+    m_agg = (
+        scoped.groupby("month", as_index=False)[
+            ["net_purchase_qty", "est_purchase_value", "net_sale_qty", "cogs_value", "actual_sale_value"]
+        ]
+        .sum()
+    )
+    sku_cnt = (
+        scoped[scoped["net_sale_qty"] > 0]
+        .groupby("month")["product_code"]
+        .nunique()
+        .to_dict()
+    )
+
+    pcodes = sorted(set(scoped["product_code"].astype(str).str.strip().unique().tolist()))
+    cust_cnt: dict[str, int] = {}
+    if pcodes:
+        placeholders = ",".join("?" for _ in pcodes)
+        try:
+            for m_str, cnt in con.execute(
+                f"""SELECT SUBSTR(invoice_date, 1, 7) AS m, COUNT(DISTINCT customer_code)
+                    FROM invoice_lines
+                    WHERE snapshot_key=? AND TRIM(product_code) IN ({placeholders})
+                    GROUP BY SUBSTR(invoice_date, 1, 7)""",
+                [snapshot_key, *pcodes],
+            ).fetchall():
+                cust_cnt[str(m_str)] = int(cnt or 0)
+        except sqlite3.Error:
+            pass
+
+    rows: list[dict] = []
+    for _, r in m_agg.sort_values("month", ascending=False).iterrows():
+        m = str(r["month"] or "")
+        if not m or m == "NaT":
+            continue
+        sale_v = round(float(r["actual_sale_value"] or 0.0), 2)
+        cogs_v = round(float(r["cogs_value"] or 0.0), 2)
+        gp = round(sale_v - cogs_v, 2)
+        gp_pct = round((gp / cogs_v * 100.0), 1) if cogs_v > 0 else 0.0
+        rows.append(
+            {
+                "month": m,
+                "purchase_qty": round(float(r["net_purchase_qty"] or 0.0), 2),
+                "purchase_value": round(float(r["est_purchase_value"] or 0.0), 2),
+                "sale_qty": round(float(r["net_sale_qty"] or 0.0), 2),
+                "actual_sale_value": sale_v,
+                "cogs_value": cogs_v,
+                "gross_profit": gp,
+                "profit_pct": gp_pct,
+                "active_skus": int(sku_cnt.get(m, 0)),
+                "active_customers": int(cust_cnt.get(m, 0)),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def build_mr_stock_excel_df(
+    con: sqlite3.Connection,
+    snapshot_key: str,
+    assigned_companies: list[str] | tuple[str, ...] | list[dict[str, str]] | list[tuple[str, str]],
+    *,
+    month: str | None = None,
+    archive_dir: Path | None = None,
+) -> pd.DataFrame:
+    """Build MR stock statement DataFrame with columns:
+    item, opening qty, opening value, receipt qty, receipt value, Closing qty, Closing value.
+    """
+    cols = [
+        "item",
+        "opening qty",
+        "opening value",
+        "receipt qty",
+        "receipt value",
+        "Closing qty",
+        "Closing value",
+    ]
+    scoped = load_mr_scoped_purchase_sale(
+        con, snapshot_key, assigned_companies, archive_dir=archive_dir
+    )
+    if scoped.empty:
+        return pd.DataFrame(columns=cols)
+
+    inv_prods = load_inventory_products(con, snapshot_key)
+    open_map: dict[str, float] = {}
+    close_map: dict[str, float] = {}
+    if not inv_prods.empty and "product_code" in inv_prods.columns:
+        for _, r in inv_prods.iterrows():
+            pc = str(r.get("product_code") or "").strip()
+            open_map[pc] = float(r.get("opening_qty") or 0.0)
+            close_map[pc] = float(r.get("closing_qty") or 0.0)
+
+    prate_map = (
+        scoped.drop_duplicates("product_code")
+        .set_index("product_code")["prate"]
+        .to_dict()
+    )
+    pname_map = (
+        scoped.drop_duplicates("product_code")
+        .set_index("product_code")["product_name"]
+        .to_dict()
+    )
+
+    eff_month = str(month or "").strip()
+    if eff_month.upper() in {"", "ALL", "ALL MONTHS"}:
+        eff_month = ""
+
+    rows: list[dict] = []
+    for pcode, grp in scoped.groupby("product_code"):
+        pc = str(pcode).strip()
+        item_name = str(pname_map.get(pc) or pc)
+        prate = float(prate_map.get(pc) or 0.0)
+        snap_open = float(open_map.get(pc, 0.0))
+        snap_close = float(close_map.get(pc, 0.0))
+
+        if not eff_month:
+            op_q = snap_open
+            rec_q = float(grp["net_purchase_qty"].sum())
+            cl_q = snap_close
+        else:
+            before = grp[grp["month"].astype(str) < eff_month]
+            in_m = grp[grp["month"].astype(str) == eff_month]
+            op_q = snap_open + float(before["net_purchase_qty"].sum()) - float(before["net_sale_qty"].sum())
+            rec_q = float(in_m["net_purchase_qty"].sum())
+            sale_q = float(in_m["net_sale_qty"].sum())
+            cl_q = op_q + rec_q - sale_q
+
+        rows.append(
+            {
+                "item": item_name,
+                "opening qty": round(op_q, 2),
+                "opening value": round(op_q * prate, 2),
+                "receipt qty": round(rec_q, 2),
+                "receipt value": round(rec_q * prate, 2),
+                "Closing qty": round(cl_q, 2),
+                "Closing value": round(cl_q * prate, 2),
+            }
+        )
+
+    out = pd.DataFrame(rows, columns=cols)
+    return out.sort_values("item").reset_index(drop=True)
+
+
+def export_mr_stock_excel_bytes(
+    con: sqlite3.Connection,
+    snapshot_key: str,
+    assigned_companies: list[str] | tuple[str, ...] | list[dict[str, str]] | list[tuple[str, str]],
+    *,
+    month: str | None = None,
+    archive_dir: Path | None = None,
+) -> bytes:
+    """Render the MR stock statement as an .xlsx byte stream using openpyxl."""
+    import io
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+
+    df = build_mr_stock_excel_df(
+        con, snapshot_key, assigned_companies, month=month, archive_dir=archive_dir
+    )
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "MR Stock Report"
+
+    headers = list(df.columns)
+    ws.append(headers)
+    hdr_fill = PatternFill(start_color="1D4ED8", end_color="1D4ED8", fill_type="solid")
+    hdr_font = Font(bold=True, color="FFFFFF")
+    for col_idx in range(1, len(headers) + 1):
+        cell = ws.cell(row=1, column=col_idx)
+        cell.fill = hdr_fill
+        cell.font = hdr_font
+
+    for _, r in df.iterrows():
+        ws.append([r[c] for c in headers])
+
+    for col in ws.columns:
+        max_len = max((len(str(c.value or "")) for c in col), default=10)
+        ws.column_dimensions[col[0].column_letter].width = min(max(max_len + 3, 14), 42)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()

@@ -398,6 +398,34 @@ class ApiClient {
         return request("GET", "$serverUrl/api/mobile/ledger/$enc", null, token, null)
     }
 
+    fun downloadMrExcelReport(serverUrl: String, token: String, month: String? = null): Pair<ByteArray?, String?> {
+        val q = if (!month.isNullOrBlank() && month != "ALL") "?month=${URLEncoder.encode(month, "UTF-8")}" else ""
+        val fullUrl = "$serverUrl/api/mobile/mr-report.xlsx$q"
+        if (!isAllowedEndpointUrl(fullUrl)) {
+            return null to "HTTPS is required for public endpoints."
+        }
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 12000
+                readTimeout = 60000
+                setRequestProperty("Authorization", "Bearer $token")
+            }
+            val code = conn.responseCode
+            if (code in 200..299) {
+                conn.inputStream.use { it.readBytes() } to null
+            } else {
+                val err = try { conn.errorStream?.bufferedReader()?.readText() } catch (_: Exception) { null }
+                null to (err ?: "HTTP $code")
+            }
+        } catch (e: Exception) {
+            null to (e.message ?: "Download failed")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     fun syncBatch(
         serverUrl: String,
         token: String,

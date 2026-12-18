@@ -404,10 +404,38 @@ data class MrProfitItem(
     val profitPct: Double?
 )
 
+data class MrSaleLedgerItem(
+    val txDate: String,
+    val month: String,
+    val company: String,
+    val productCode: String,
+    val productName: String,
+    val customerCode: String,
+    val customerName: String,
+    val qty: Double,
+    val value: Double
+)
+
+data class MrMonthlyStatusItem(
+    val month: String,
+    val purchaseQty: Double,
+    val purchaseValue: Double,
+    val saleQty: Double,
+    val actualSaleValue: Double,
+    val cogsValue: Double,
+    val grossProfit: Double,
+    val profitPct: Double,
+    val activeSkus: Int,
+    val activeCustomers: Int
+)
+
 data class MrPack(
     val assignedCompanies: List<String> = emptyList(),
+    val assignedTraits: List<String> = emptyList(),
     val summary: MrSummary = MrSummary(),
     val traceability: List<MrTraceItem> = emptyList(),
+    val salesLedger: List<MrSaleLedgerItem> = emptyList(),
+    val monthlyStatus: List<MrMonthlyStatusItem> = emptyList(),
     val customerForecasts: List<MrCustomerForecastItem> = emptyList(),
     val demandForecasts: List<MrDemandItem> = emptyList(),
     val itemProfitability: List<MrProfitItem> = emptyList()

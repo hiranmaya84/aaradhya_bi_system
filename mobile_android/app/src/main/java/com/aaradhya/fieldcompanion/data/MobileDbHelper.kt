@@ -21,8 +21,10 @@ import com.aaradhya.fieldcompanion.model.MessageTemplateItem
 import com.aaradhya.fieldcompanion.model.MilestoneSummary
 import com.aaradhya.fieldcompanion.model.MrCustomerForecastItem
 import com.aaradhya.fieldcompanion.model.MrDemandItem
+import com.aaradhya.fieldcompanion.model.MrMonthlyStatusItem
 import com.aaradhya.fieldcompanion.model.MrPack
 import com.aaradhya.fieldcompanion.model.MrProfitItem
+import com.aaradhya.fieldcompanion.model.MrSaleLedgerItem
 import com.aaradhya.fieldcompanion.model.MrSummary
 import com.aaradhya.fieldcompanion.model.MrTraceItem
 import com.aaradhya.fieldcompanion.model.OpenBillItem
@@ -1133,6 +1135,12 @@ class MobileDbHelper(context: Context) :
                 val c = compArr.optString(i).trim()
                 if (c.isNotEmpty()) comps.add(c)
             }
+            val trArr = mrObj.optJSONArray("assigned_traits") ?: JSONArray()
+            val traitsList = ArrayList<String>(trArr.length())
+            for (i in 0 until trArr.length()) {
+                val t = trArr.optString(i).trim()
+                if (t.isNotEmpty()) traitsList.add(t)
+            }
             val tArr = mrObj.optJSONArray("traceability") ?: JSONArray()
             val traces = ArrayList<MrTraceItem>(tArr.length())
             for (i in 0 until tArr.length()) {
@@ -1215,8 +1223,46 @@ class MobileDbHelper(context: Context) :
                     )
                 )
             }
+            val slArr = mrObj.optJSONArray("sales_ledger") ?: JSONArray()
+            val salesLedgerList = ArrayList<MrSaleLedgerItem>(slArr.length())
+            for (i in 0 until slArr.length()) {
+                val o = slArr.getJSONObject(i)
+                salesLedgerList.add(
+                    MrSaleLedgerItem(
+                        txDate = o.optString("tx_date"),
+                        month = o.optString("month"),
+                        company = o.optString("company"),
+                        productCode = o.optString("product_code"),
+                        productName = o.optString("product_name"),
+                        customerCode = o.optString("customer_code"),
+                        customerName = o.optString("customer_name"),
+                        qty = o.optDouble("qty", 0.0),
+                        value = o.optDouble("value", 0.0)
+                    )
+                )
+            }
+            val msArr = mrObj.optJSONArray("monthly_status") ?: JSONArray()
+            val monthlyList = ArrayList<MrMonthlyStatusItem>(msArr.length())
+            for (i in 0 until msArr.length()) {
+                val o = msArr.getJSONObject(i)
+                monthlyList.add(
+                    MrMonthlyStatusItem(
+                        month = o.optString("month"),
+                        purchaseQty = o.optDouble("purchase_qty", 0.0),
+                        purchaseValue = o.optDouble("purchase_value", 0.0),
+                        saleQty = o.optDouble("sale_qty", 0.0),
+                        actualSaleValue = o.optDouble("actual_sale_value", 0.0),
+                        cogsValue = o.optDouble("cogs_value", 0.0),
+                        grossProfit = o.optDouble("gross_profit", 0.0),
+                        profitPct = o.optDouble("profit_pct", 0.0),
+                        activeSkus = o.optInt("active_skus", 0),
+                        activeCustomers = o.optInt("active_customers", 0)
+                    )
+                )
+            }
             MrPack(
                 assignedCompanies = comps,
+                assignedTraits = traitsList,
                 summary = MrSummary(
                     totalPurchaseValue = sObj.optDouble("total_purchase_value", 0.0),
                     totalActualSale = sObj.optDouble("total_actual_sale", 0.0),
@@ -1229,6 +1275,8 @@ class MobileDbHelper(context: Context) :
                     urgentRestockCount = sObj.optInt("urgent_restock_count", 0)
                 ),
                 traceability = traces,
+                salesLedger = salesLedgerList,
+                monthlyStatus = monthlyList,
                 customerForecasts = custFcs,
                 demandForecasts = demands,
                 itemProfitability = profs

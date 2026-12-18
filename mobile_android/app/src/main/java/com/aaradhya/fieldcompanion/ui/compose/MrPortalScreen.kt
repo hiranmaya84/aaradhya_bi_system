@@ -1,6 +1,7 @@
 package com.aaradhya.fieldcompanion.ui.compose
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,12 +12,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -25,9 +28,11 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -44,7 +49,9 @@ import androidx.compose.ui.unit.dp
 import com.aaradhya.fieldcompanion.model.BootstrapPack
 import com.aaradhya.fieldcompanion.model.MrCustomerForecastItem
 import com.aaradhya.fieldcompanion.model.MrDemandItem
+import com.aaradhya.fieldcompanion.model.MrMonthlyStatusItem
 import com.aaradhya.fieldcompanion.model.MrProfitItem
+import com.aaradhya.fieldcompanion.model.MrSaleLedgerItem
 import com.aaradhya.fieldcompanion.model.MrTraceItem
 import com.aaradhya.fieldcompanion.ui.theme.AaradhyaPalette
 import java.text.NumberFormat
@@ -65,14 +72,19 @@ private fun fmtQty(v: Double): String {
 fun MrPortalScreen(
     pack: BootstrapPack?,
     isSyncing: Boolean,
-    onSyncNow: () -> Unit
+    isDownloadingExcel: Boolean = false,
+    onSyncNow: () -> Unit,
+    onDownloadExcel: (String) -> Unit = {}
 ) {
     val mr = pack?.mrPack
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedCompany by rememberSaveable { mutableStateOf("ALL") }
+    var selectedMonth by rememberSaveable { mutableStateOf("ALL") }
+    var drillProduct by remember { mutableStateOf<MrDemandItem?>(null) }
+    var drillCustomer by remember { mutableStateOf<MrCustomerForecastItem?>(null) }
 
-    val tabs = listOf("Traceability", "Customers", "Demand", "Profit")
+    val tabs = listOf("Traceability", "Customers", "Demand", "Profit", "Monthly")
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -125,10 +137,15 @@ fun MrPortalScreen(
 
         val q = searchQuery.trim().lowercase()
         val compFilter = selectedCompany
+        val monthFilter = selectedMonth
+        val availableMonths = remember(mr.monthlyStatus) {
+            mr.monthlyStatus.map { it.month }.filter { it.isNotBlank() }.distinct()
+        }
 
-        val filteredTrace = remember(mr.traceability, q, compFilter) {
+        val filteredTrace = remember(mr.traceability, q, compFilter, monthFilter) {
             mr.traceability.filter { item ->
                 (compFilter == "ALL" || item.company.equals(compFilter, ignoreCase = true)) &&
+                    (monthFilter == "ALL" || item.txDate.startsWith(monthFilter)) &&
                     (q.isEmpty() ||
                         item.productName.lowercase().contains(q) ||
                         item.productCode.lowercase().contains(q) ||
@@ -163,6 +180,11 @@ fun MrPortalScreen(
                         item.productCode.lowercase().contains(q))
             }
         }
+        val filteredMonthly = remember(mr.monthlyStatus, monthFilter) {
+            mr.monthlyStatus.filter { item ->
+                monthFilter == "ALL" || item.month == monthFilter
+            }
+        }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -187,12 +209,13 @@ fun MrPortalScreen(
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White
                                 )
+                                val subtitleText = when {
+                                    mr.assignedTraits.isNotEmpty() -> mr.assignedTraits.joinToString(", ")
+                                    mr.assignedCompanies.isNotEmpty() -> "Companies: ${mr.assignedCompanies.joinToString(", ")}"
+                                    else -> "No assigned companies"
+                                }
                                 Text(
-                                    text = if (mr.assignedCompanies.isEmpty()) {
-                                        "No assigned companies"
-                                    } else {
-                                        "Companies: ${mr.assignedCompanies.joinToString(", ")}"
-                                    },
+                                    text = subtitleText,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color.White.copy(alpha = 0.85f),
                                     maxLines = 2,
@@ -200,16 +223,31 @@ fun MrPortalScreen(
                                 )
                             }
                             Spacer(Modifier.width(8.dp))
-                            Button(
-                                onClick = onSyncNow,
-                                enabled = !isSyncing,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color.White,
-                                    contentColor = AaradhyaPalette.Cobalt
-                                ),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text(if (isSyncing) "Syncing" else "Sync", fontWeight = FontWeight.SemiBold)
+                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Button(
+                                    onClick = onSyncNow,
+                                    enabled = !isSyncing,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color.White,
+                                        contentColor = AaradhyaPalette.Cobalt
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                ) {
+                                    Text(if (isSyncing) "Syncing" else "Sync", fontWeight = FontWeight.SemiBold)
+                                }
+                                OutlinedButton(
+                                    onClick = { onDownloadExcel(monthFilter) },
+                                    enabled = !isDownloadingExcel,
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = if (isDownloadingExcel) "Exporting..." else "Excel",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White
+                                    )
+                                }
                             }
                         }
 
@@ -275,7 +313,31 @@ fun MrPortalScreen(
                 }
             }
 
-            if (mr.assignedCompanies.size > 1 && selectedTab != 1) {
+            if (availableMonths.isNotEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = monthFilter == "ALL",
+                            onClick = { selectedMonth = "ALL" },
+                            label = { Text("All Months") }
+                        )
+                        availableMonths.forEach { m ->
+                            FilterChip(
+                                selected = monthFilter == m,
+                                onClick = { selectedMonth = m },
+                                label = { Text(m) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (mr.assignedCompanies.size > 1 && selectedTab !in listOf(1, 4)) {
                 item {
                     Row(
                         modifier = Modifier
@@ -299,24 +361,26 @@ fun MrPortalScreen(
                 }
             }
 
-            item {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    placeholder = {
-                        Text(
-                            when (selectedTab) {
-                                0 -> "Search product, supplier, customer, batch..."
-                                1 -> "Search customer, city, persona..."
-                                2 -> "Search product or stockist action..."
-                                else -> "Search product profitability..."
-                            }
-                        )
-                    },
-                    shape = RoundedCornerShape(12.dp)
-                )
+            if (selectedTab != 4) {
+                item {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        placeholder = {
+                            Text(
+                                when (selectedTab) {
+                                    0 -> "Search product, supplier, customer, batch..."
+                                    1 -> "Search customer, city, persona..."
+                                    2 -> "Search product or stockist action..."
+                                    else -> "Search product profitability..."
+                                }
+                            )
+                        },
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                }
             }
 
             when (selectedTab) {
@@ -331,26 +395,139 @@ fun MrPortalScreen(
                     if (filteredCustomers.isEmpty()) {
                         item { EmptyStateCard("No customer forecasts found.") }
                     } else {
-                        items(filteredCustomers) { item -> MrCustomerForecastCard(item) }
+                        items(filteredCustomers) { item ->
+                            MrCustomerForecastCard(
+                                item = item,
+                                onClick = { drillCustomer = item }
+                            )
+                        }
                     }
                 }
                 2 -> {
                     if (filteredDemand.isEmpty()) {
                         item { EmptyStateCard("No monthly demand predictions found.") }
                     } else {
-                        items(filteredDemand) { item -> MrDemandCard(item) }
+                        items(filteredDemand) { item ->
+                            MrDemandCard(
+                                item = item,
+                                onClick = { drillProduct = item }
+                            )
+                        }
                     }
                 }
-                else -> {
+                3 -> {
                     if (filteredProfit.isEmpty()) {
                         item { EmptyStateCard("No profitability records found.") }
                     } else {
                         items(filteredProfit) { item -> MrProfitCard(item) }
                     }
                 }
+                else -> {
+                    if (filteredMonthly.isEmpty()) {
+                        item { EmptyStateCard("No month-wise summary data available.") }
+                    } else {
+                        items(filteredMonthly) { item -> MrMonthlyCard(item) }
+                    }
+                }
             }
         }
+
+        // Drilldown Dialog: Demand Product -> Mapped Customers
+        drillProduct?.let { prod ->
+            val rows = remember(mr.salesLedger, prod, monthFilter) {
+                mr.salesLedger.filter {
+                    it.productCode.equals(prod.productCode, ignoreCase = true) &&
+                        (monthFilter == "ALL" || it.month == monthFilter)
+                }
+            }
+            MrDrilldownDialog(
+                title = prod.productName.ifBlank { prod.productCode },
+                subtitle = "Mapped Customers (${rows.size} sales · Total ${fmtInr(rows.sumOf { it.value })})",
+                rows = rows,
+                isProductDrill = true,
+                onDismiss = { drillProduct = null }
+            )
+        }
+
+        // Drilldown Dialog: Customer -> Mapped Products Purchased
+        drillCustomer?.let { cust ->
+            val rows = remember(mr.salesLedger, cust, monthFilter) {
+                mr.salesLedger.filter {
+                    (it.customerCode.equals(cust.customerCode, ignoreCase = true) ||
+                        it.customerName.equals(cust.customerName, ignoreCase = true)) &&
+                        (monthFilter == "ALL" || it.month == monthFilter)
+                }
+            }
+            MrDrilldownDialog(
+                title = cust.customerName,
+                subtitle = "Purchased Products (${rows.size} sales · Total ${fmtInr(rows.sumOf { it.value })})",
+                rows = rows,
+                isProductDrill = false,
+                onDismiss = { drillCustomer = null }
+            )
+        }
     }
+}
+
+@Composable
+private fun MrDrilldownDialog(
+    title: String,
+    subtitle: String,
+    rows: List<MrSaleLedgerItem>,
+    isProductDrill: Boolean,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        text = {
+            if (rows.isEmpty()) {
+                Text("No sales records found for the selected filter.", style = MaterialTheme.typography.bodyMedium)
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(rows) { r ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                .padding(10.dp)
+                        ) {
+                            Text(
+                                text = if (isProductDrill) r.customerName.ifBlank { r.customerCode } else r.productName.ifBlank { r.productCode },
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(r.txDate, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("Qty ${fmtQty(r.qty)}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                                Text(fmtInr(r.value), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = AaradhyaPalette.Cobalt)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        }
+    )
 }
 
 @Composable
@@ -449,23 +626,26 @@ private fun MrTraceCard(item: MrTraceItem) {
                 )
             }
             Text(
-                text = "Value: ${fmtInr(item.value)}",
+                text = "Actual Value: ${fmtInr(item.value)}",
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
             )
         }
     }
 }
 
 @Composable
-private fun MrCustomerForecastCard(item: MrCustomerForecastItem) {
+private fun MrCustomerForecastCard(item: MrCustomerForecastItem, onClick: () -> Unit) {
     val personaColor = when {
         item.customerPersona.contains("At-Risk", ignoreCase = true) -> AaradhyaPalette.Bad
         item.customerPersona.contains("High-Value", ignoreCase = true) -> AaradhyaPalette.Ok
         else -> AaradhyaPalette.Cobalt
     }
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
@@ -529,16 +709,16 @@ private fun MrCustomerForecastCard(item: MrCustomerForecastItem) {
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Investment: ${item.investmentPriority} · Last order ${item.daysSinceLastOrder}d ago",
+                text = "Tap to view purchased products · ${item.daysSinceLastOrder}d ago",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = AaradhyaPalette.Cobalt
             )
         }
     }
 }
 
 @Composable
-private fun MrDemandCard(item: MrDemandItem) {
+private fun MrDemandCard(item: MrDemandItem, onClick: () -> Unit) {
     val urgent = item.stockistAction.contains("Urgent", ignoreCase = true)
     val plan = item.stockistAction.contains("Plan Restock", ignoreCase = true)
     val actionColor = when {
@@ -547,7 +727,9 @@ private fun MrDemandCard(item: MrDemandItem) {
         else -> AaradhyaPalette.Ok
     }
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
@@ -613,6 +795,12 @@ private fun MrDemandCard(item: MrDemandItem) {
                     )
                 }
             }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Tap to view mapped customers",
+                style = MaterialTheme.typography.bodySmall,
+                color = AaradhyaPalette.Cobalt
+            )
         }
     }
 }
@@ -669,6 +857,59 @@ private fun MrProfitCard(item: MrProfitItem) {
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text("Gross Profit", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = fmtInr(item.grossProfit),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (pos) AaradhyaPalette.Ok else AaradhyaPalette.Bad
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MrMonthlyCard(item: MrMonthlyStatusItem) {
+    val pos = item.grossProfit >= 0
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = item.month,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = AaradhyaPalette.Cobalt
+                )
+                Text(
+                    text = "${item.activeSkus} SKUs · ${item.activeCustomers} Customers",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text("Purchase (${fmtQty(item.purchaseQty)})", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(fmtInr(item.purchaseValue), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                }
+                Column {
+                    Text("Actual Sale (${fmtQty(item.saleQty)})", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(fmtInr(item.actualSaleValue), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text("Profit (${item.profitPct}%)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
                         text = fmtInr(item.grossProfit),
                         style = MaterialTheme.typography.bodyMedium,

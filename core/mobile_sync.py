@@ -374,6 +374,7 @@ def _build_mr_pack(
         from core.database import ensure_invoice_detail
         from core.inventory_intelligence import compute_item_profitability
         from core.mr_intelligence import (
+            compute_mr_monthly_status,
             forecast_mr_customer_worth,
             load_mr_scoped_purchase_sale,
             load_mr_stock_traceability,
@@ -400,6 +401,9 @@ def _build_mr_pack(
         demand_df = predict_mr_monthly_product_demand(
             con, key, assigned_traits, archive_dir=archive_dir
         )
+        monthly_df = compute_mr_monthly_status(
+            con, key, assigned_traits, archive_dir=archive_dir
+        )
         if not scoped_df.empty:
             grouped_prof = (
                 scoped_df.groupby(["company", "product_code", "product_name", "unit"], as_index=False)[
@@ -421,9 +425,10 @@ def _build_mr_pack(
         ) if not demand_df.empty and "stockist_action" in demand_df.columns else 0
 
         trace_records = []
+        sales_ledger = []
         if not trace_df.empty:
-            t_sorted = trace_df.sort_values("movement_date", ascending=False).head(150)
-            for _, r in t_sorted.iterrows():
+            t_sorted = trace_df.sort_values("movement_date", ascending=False)
+            for _, r in t_sorted.head(150).iterrows():
                 trace_records.append(
                     {
                         "tx_date": str(r.get("movement_date") or ""),
@@ -434,9 +439,25 @@ def _build_mr_pack(
                         "batch_number": str(r.get("batch_number") or ""),
                         "qty_in": round(float(r.get("quantity_in") or 0.0), 2),
                         "qty_out": round(float(r.get("quantity_out") or 0.0), 2),
-                        "value": 0.0,
+                        "value": round(float(r.get("value") or 0.0), 2),
                         "supplier_name": str(r.get("supplier_name") or ""),
                         "customer_name": str(r.get("customer_name") or ""),
+                    }
+                )
+            sale_only = t_sorted[t_sorted["movement_type"].astype(str).str.strip() == "Sale"]
+            for _, r in sale_only.head(800).iterrows():
+                tx_d = str(r.get("movement_date") or "")
+                sales_ledger.append(
+                    {
+                        "tx_date": tx_d,
+                        "month": tx_d[:7],
+                        "company": str(r.get("company") or ""),
+                        "product_code": str(r.get("product_code") or ""),
+                        "product_name": str(r.get("product_name") or ""),
+                        "customer_code": str(r.get("customer_code") or ""),
+                        "customer_name": str(r.get("customer_name") or ""),
+                        "qty": round(float(r.get("quantity_out") or 0.0), 2),
+                        "value": round(float(r.get("value") or 0.0), 2),
                     }
                 )
 
@@ -501,6 +522,24 @@ def _build_mr_pack(
                     }
                 )
 
+        monthly_records = []
+        if not monthly_df.empty:
+            for _, r in monthly_df.iterrows():
+                monthly_records.append(
+                    {
+                        "month": str(r.get("month") or ""),
+                        "purchase_qty": float(r.get("purchase_qty") or 0.0),
+                        "purchase_value": float(r.get("purchase_value") or 0.0),
+                        "sale_qty": float(r.get("sale_qty") or 0.0),
+                        "actual_sale_value": float(r.get("actual_sale_value") or 0.0),
+                        "cogs_value": float(r.get("cogs_value") or 0.0),
+                        "gross_profit": float(r.get("gross_profit") or 0.0),
+                        "profit_pct": float(r.get("profit_pct") or 0.0),
+                        "active_skus": int(r.get("active_skus") or 0),
+                        "active_customers": int(r.get("active_customers") or 0),
+                    }
+                )
+
         return {
             "assigned_companies": assigned_companies,
             "assigned_traits": [
@@ -519,6 +558,8 @@ def _build_mr_pack(
                 "urgent_restock_count": urgent_cnt,
             },
             "traceability": trace_records,
+            "sales_ledger": sales_ledger,
+            "monthly_status": monthly_records,
             "customer_forecasts": cust_fc_records,
             "demand_forecasts": demand_records,
             "item_profitability": prof_records,

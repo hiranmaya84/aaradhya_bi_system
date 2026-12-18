@@ -199,8 +199,32 @@ def test_mr_mobile_login_and_bootstrap_pack(tmp_path: Path):
         assert mr_pack["summary"]["customer_count"] == 1
         assert len(mr_pack["traceability"]) > 0
         assert all(t["company"] == "CIPLA" for t in mr_pack["traceability"])
+        sale_traces = [t for t in mr_pack["traceability"] if t["movement_type"] == "Sale"]
+        assert all(t["value"] > 0 for t in sale_traces)
+        assert len(mr_pack["sales_ledger"]) == 3
+        assert len(mr_pack["monthly_status"]) >= 3
         assert mr_pack["customer_forecasts"][0]["customer_code"] == "C1"
         assert mr_pack["demand_forecasts"][0]["product_code"] == "P1"
         assert mr_pack["item_profitability"][0]["product_code"] == "P1"
+
+        from core.mr_intelligence import build_mr_stock_excel_df, export_mr_stock_excel_bytes
+
+        xl_df = build_mr_stock_excel_df(con, "s1", ["CIPLA"])
+        assert list(xl_df.columns) == [
+            "item",
+            "opening qty",
+            "opening value",
+            "receipt qty",
+            "receipt value",
+            "Closing qty",
+            "Closing value",
+        ]
+        assert len(xl_df) == 1
+        assert xl_df.iloc[0]["item"] == "Cipla Tab 10"
+        assert xl_df.iloc[0]["opening qty"] == 20.0
+        assert xl_df.iloc[0]["receipt qty"] == 100.0
+        assert xl_df.iloc[0]["Closing qty"] == 10.0
+        xl_bytes = export_mr_stock_excel_bytes(con, "s1", ["CIPLA"])
+        assert len(xl_bytes) > 500
     finally:
         con.close()
