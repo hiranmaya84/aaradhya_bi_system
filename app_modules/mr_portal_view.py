@@ -99,6 +99,7 @@ def render_mr_portal_tab(
             "Customer Persona & Worth Forecast",
             "Monthly Product Demand Prediction",
             "Item Profitability",
+            "Company Product Catalog",
         ]
     )
 
@@ -244,3 +245,19 @@ def render_mr_portal_tab(
             hide_index=True,
         )
         csv_download(item_agg, "mr_item_profitability.csv", "Download MR Profitability CSV")
+
+    with tabs[4]:
+        from app_modules.inventory_view import render_company_product_catalog_dashboard
+
+        mr_companies = (
+            sorted({t["company_name"] for t in assigned})
+            if assigned and isinstance(assigned[0], dict)
+            else list(assigned)
+        )
+        render_company_product_catalog_dashboard(
+            con,
+            selected,
+            archive_dir=archive_dir,
+            allowed_companies=mr_companies,
+            key_prefix="mr_cat",
+        )

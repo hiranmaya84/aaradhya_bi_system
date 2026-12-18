@@ -24,6 +24,7 @@ from core.inventory_intelligence import (
     delete_product_photo,
     get_product_photo,
     list_product_photos,
+    load_company_product_catalog,
     load_company_purchase_sale_movements,
     load_inventory_batches,
     load_inventory_movements,
@@ -152,6 +153,7 @@ def render_inventory_intelligence_tab(
             "Company PO proposals",
             "Movement ledger",
             "Company purchase & sale",
+            "Company product catalog",
             "Product photos",
         ]
     )
@@ -292,7 +294,119 @@ def render_inventory_intelligence_tab(
         _render_company_purchase_sale_tab(con, selected, archive_dir=archive_dir)
 
     with tabs[6]:
+        render_company_product_catalog_dashboard(
+            con,
+            selected,
+            archive_dir=archive_dir,
+            key_prefix="inv_cat",
+        )
+
+    with tabs[7]:
         _render_product_photos_tab(con, prods, actor=actor)
+
+
+def render_company_product_catalog_dashboard(
+    con,
+    selected,
+    *,
+    archive_dir: Path | None = None,
+    allowed_companies: list[str] | None = None,
+    key_prefix: str = "cat",
+) -> None:
+    """Display all products for selected company with MRP, Pack Size, Rate (PTR/PRATE), and Photo."""
+    from core.database import ensure_commercial_catalog
+
+    if archive_dir is not None:
+        ensure_commercial_catalog(con, archive_dir, selected)
+
+    df = load_company_product_catalog(
+        con,
+        str(selected.snapshot_key),
+        companies=allowed_companies,
+        archive_dir=archive_dir,
+    )
+    if df.empty:
+        st.info("No product catalog records available for this snapshot.")
+        return
+
+    companies = sorted(df["company"].dropna().astype(str).unique().tolist())
+    c1, c2, c3 = st.columns([1.4, 1.4, 0.8])
+    sel_comp = c1.selectbox(
+        "Select Company",
+        ["All Companies"] + companies,
+        key=f"{key_prefix}_company_sel",
+    )
+    q = c2.text_input("Search product name, code, or pack", key=f"{key_prefix}_search").strip().lower()
+    only_photos = c3.checkbox("Only with photo", key=f"{key_prefix}_only_photos")
+
+    view = df.copy()
+    if sel_comp != "All Companies":
+        view = view[view["company"] == sel_comp]
+    if q:
+        view = view[
+            view["product_name"].astype(str).str.lower().str.contains(q, na=False)
+            | view["product_code"].astype(str).str.lower().str.contains(q, na=False)
+            | view["packing"].astype(str).str.lower().str.contains(q, na=False)
+        ]
+
+    photo_map = {p["product_code"]: p for p in list_product_photos(con)}
+    view["has_photo"] = view["product_code"].astype(str).str.strip().str.upper().isin(photo_map)
+    if only_photos:
+        view = view[view["has_photo"]]
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Products", f"{len(view):,}")
+    k2.metric("With Photo", f"{int(view['has_photo'].sum()):,}")
+    k3.metric("Avg MRP", format_inr(float(view["mrp"].mean())) if not view.empty else "₹0")
+    k4.metric("Avg Rate (PTR)", format_inr(float(view["rate_ptr"].mean())) if not view.empty else "₹0")
+
+    if view.empty:
+        st.info("No products match the selected filters.")
+        return
+
+    max_cards = 60
+    if len(view) > max_cards:
+        st.caption(f"Showing first {max_cards} of {len(view)} products. Use the Company selector or search box to narrow down.")
+
+    card_rows = view.head(max_cards).to_dict("records")
+    cols = st.columns(3)
+    for idx, r in enumerate(card_rows):
+        pcode = str(r.get("product_code") or "").strip().upper()
+        pname = str(r.get("product_name") or pcode)
+        pack = str(r.get("packing") or "").strip() or str(r.get("unit") or "—")
+        mrp = float(r.get("mrp") or 0.0)
+        ptr = float(r.get("rate_ptr") or 0.0)
+        prate = float(r.get("prate") or 0.0)
+        bal = float(r.get("balance_qty") or 0.0)
+        comp = str(r.get("company") or "")
+        ph = photo_map.get(pcode)
+
+        with cols[idx % 3]:
+            with st.container(border=True):
+                if ph is not None:
+                    st.image(ph["image_blob"], use_container_width=True)
+                else:
+                    st.markdown(
+                        "<div style='height:120px;border-radius:8px;background:#EFF6FF;"
+                        "display:flex;align-items:center;justify-content:center;"
+                        "color:#1E40AF;font-weight:600;font-size:13px;'>No Photo</div>",
+                        unsafe_allow_html=True,
+                    )
+                st.markdown(f"**{pname}**")
+                st.caption(f"{comp} · Code: `{pcode}`")
+                m1, m2 = st.columns(2)
+                m1.markdown(f"**MRP:** ₹{mrp:,.2f}")
+                m2.markdown(f"**Pack:** {pack}")
+                m3, m4 = st.columns(2)
+                m3.markdown(f"**Rate (PTR):** ₹{ptr:,.2f}")
+                m4.markdown(f"**Stock:** {bal:,.0f}")
+                if prate > 0:
+                    st.caption(f"Purchase Rate (PRATE): ₹{prate:,.2f}")
+
+    with st.expander("Tabular View & CSV Export"):
+        disp = view[["company", "product_code", "product_name", "packing", "unit", "mrp", "rate_ptr", "prate", "balance_qty", "has_photo"]]
+        st.dataframe(disp, width="stretch", height=320, hide_index=True)
+        csv_download(disp, "aaradhya_company_product_catalog.csv", "Download Catalog CSV")
 
 
 def _render_product_photos_tab(con, prods: pd.DataFrame, *, actor: str) -> None:

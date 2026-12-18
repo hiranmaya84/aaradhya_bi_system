@@ -154,3 +154,35 @@ def test_product_photo_crud(tmp_path: Path):
         assert get_product_photo(con, "P001") is None
     finally:
         con.close()
+
+
+def test_load_company_product_catalog(tmp_path: Path):
+    from core.inventory_intelligence import load_company_product_catalog
+
+    con = init_db(tmp_path / "test_cat.sqlite")
+    try:
+        con.execute(
+            """INSERT INTO snapshots(snapshot_key, source_file, sha256, uploaded_at, cutoff_date, status)
+               VALUES ('s1', 'seed.zip', 'abc', '2026-12-15T10:00:00', '2026-12-15', 'Active')"""
+        )
+        con.executemany(
+            """INSERT INTO product_commercial_catalog(
+                   snapshot_key, product_code, product_name, packing, unit, mrp, rate_ptr, prate, gcode, balance_qty
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            [
+                ("s1", "P1", "Cipla Tab 10", "10x10", "TAB", 120.0, 85.0, 60.0, "CIPLA", 50.0),
+                ("s1", "P2", "Sun Cap 20", "1x15", "CAP", 200.0, 140.0, 100.0, "SUN", 25.0),
+            ],
+        )
+        con.commit()
+
+        all_df = load_company_product_catalog(con, "s1")
+        assert len(all_df) == 2
+        cipla_df = load_company_product_catalog(con, "s1", companies=["CIPLA"])
+        assert len(cipla_df) == 1
+        assert cipla_df.iloc[0]["product_name"] == "Cipla Tab 10"
+        assert cipla_df.iloc[0]["packing"] == "10x10"
+        assert cipla_df.iloc[0]["mrp"] == 120.0
+        assert cipla_df.iloc[0]["rate_ptr"] == 85.0
+    finally:
+        con.close()

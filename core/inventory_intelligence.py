@@ -1314,3 +1314,72 @@ def list_product_photos(con: sqlite3.Connection) -> list[dict[str, Any]]:
         }
         for r in rows
     ]
+
+
+def load_company_product_catalog(
+    con: sqlite3.Connection,
+    snapshot_key: str,
+    *,
+    companies: list[str] | tuple[str, ...] | None = None,
+    archive_dir: Path | None = None,
+) -> pd.DataFrame:
+    """Return products with company, mrp, packing (pack size), rate_ptr, prate, and balance_qty."""
+    df = pd.read_sql_query(
+        """SELECT c.product_code,
+                  COALESCE(NULLIF(TRIM(c.product_name), ''), COALESCE(p.product_name, c.product_code)) AS product_name,
+                  COALESCE(NULLIF(TRIM(c.packing), ''), '') AS packing,
+                  COALESCE(NULLIF(TRIM(c.unit), ''), COALESCE(p.unit, '')) AS unit,
+                  COALESCE(c.mrp, 0.0) AS mrp,
+                  COALESCE(c.rate_ptr, 0.0) AS rate_ptr,
+                  COALESCE(c.prate, 0.0) AS prate,
+                  COALESCE(NULLIF(TRIM(c.gcode), ''), '') AS gcode,
+                  COALESCE(c.balance_qty, COALESCE(p.closing_qty, 0.0)) AS balance_qty
+           FROM product_commercial_catalog c
+           LEFT JOIN inventory_products p
+             ON p.snapshot_key = c.snapshot_key AND p.product_code = c.product_code
+           WHERE c.snapshot_key = ?
+           ORDER BY product_name""",
+        con,
+        params=(snapshot_key,),
+    )
+    if df.empty:
+        df = pd.read_sql_query(
+            """SELECT product_code,
+                      COALESCE(NULLIF(TRIM(product_name), ''), product_code) AS product_name,
+                      '' AS packing,
+                      COALESCE(unit, '') AS unit,
+                      0.0 AS mrp,
+                      0.0 AS rate_ptr,
+                      0.0 AS prate,
+                      COALESCE(category, '') AS gcode,
+                      COALESCE(closing_qty, 0.0) AS balance_qty
+               FROM inventory_products
+               WHERE snapshot_key = ?
+               ORDER BY product_name""",
+            con,
+            params=(snapshot_key,),
+        )
+    if df.empty:
+        return df
+
+    from core.sales_calculations import load_product_company_map
+
+    prod_comp_map = load_product_company_map(con, archive_dir=archive_dir)
+    pcodes_upper = df["product_code"].astype(str).str.strip().str.upper()
+    gcodes_clean = df["gcode"].astype(str).str.strip()
+    df["company_code"] = [
+        prod_comp_map[pc][0] if pc in prod_comp_map else (gc.upper() if gc else "UNASSIGNED")
+        for pc, gc in zip(pcodes_upper, gcodes_clean)
+    ]
+    df["company"] = [
+        prod_comp_map[pc][1] if pc in prod_comp_map else (gc if gc else "UNASSIGNED")
+        for pc, gc in zip(pcodes_upper, gcodes_clean)
+    ]
+    if companies:
+        allowed = {str(c or "").strip().upper() for c in companies if str(c or "").strip()}
+        mask = (
+            df["company"].astype(str).str.strip().str.upper().isin(allowed)
+            | df["company_code"].astype(str).str.strip().str.upper().isin(allowed)
+        )
+        df = df[mask].reset_index(drop=True)
+    return df
