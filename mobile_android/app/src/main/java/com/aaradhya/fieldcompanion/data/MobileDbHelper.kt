@@ -40,7 +40,7 @@ import java.text.NumberFormat
 import java.util.Locale
 
 class MobileDbHelper(context: Context) :
-    SQLiteOpenHelper(context, "aaradhya_field_cache.sqlite", null, 11) {
+    SQLiteOpenHelper(context, "aaradhya_field_cache.sqlite", null, 12) {
 
     override fun onCreate(db: SQLiteDatabase) {
         createOutboxTable(db)
@@ -134,6 +134,12 @@ class MobileDbHelper(context: Context) :
             } catch (_: Exception) {
             }
         }
+        if (oldVersion < 12) {
+            try {
+                db.execSQL("ALTER TABLE pack_meta ADD COLUMN product_photos_json TEXT NOT NULL DEFAULT '{}'")
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun createOutboxTable(db: SQLiteDatabase) {
@@ -168,6 +174,7 @@ class MobileDbHelper(context: Context) :
                 associate_summary_json TEXT NOT NULL DEFAULT '{}',
                 fast_moving_json TEXT NOT NULL DEFAULT '[]',
                 mr_pack_json TEXT NOT NULL DEFAULT '{}',
+                product_photos_json TEXT NOT NULL DEFAULT '{}',
                 updated_at TEXT NOT NULL
             )"""
         )
@@ -386,6 +393,7 @@ class MobileDbHelper(context: Context) :
             put("associate_summary_json", (root.optJSONObject("associate_summary") ?: JSONObject()).toString())
             put("fast_moving_json", (root.optJSONArray("fast_moving_items") ?: JSONArray()).toString())
             put("mr_pack_json", (root.optJSONObject("mr_pack") ?: JSONObject()).toString())
+            put("product_photos_json", (root.optJSONObject("product_photos") ?: JSONObject()).toString())
             put("updated_at", updatedAt)
         }
         db.insertWithOnConflict("pack_meta", null, metaCv, SQLiteDatabase.CONFLICT_REPLACE)
@@ -619,13 +627,14 @@ class MobileDbHelper(context: Context) :
         var assocRaw = "{}"
         var fmRaw = "[]"
         var mrRaw = "{}"
+        var photosRaw = "{}"
 
         val hasMeta = db.rawQuery(
             """SELECT synced_at, snapshot_key, cutoff_date, scorecard_json, party_status_opts_json,
                       comm_status_opts_json, imp_users_json, recent_visits_json,
                       scheduled_visits_json, visit_tickets_json, message_templates_json,
                       catalog_json, recent_activity_json, associate_summary_json, fast_moving_json,
-                      mr_pack_json
+                      mr_pack_json, product_photos_json
                FROM pack_meta WHERE id = 1""",
             null
         ).use { cur ->
@@ -646,6 +655,7 @@ class MobileDbHelper(context: Context) :
             assocRaw = cur.getString(13) ?: "{}"
             fmRaw = cur.getString(14) ?: "[]"
             mrRaw = cur.getString(15) ?: "{}"
+            photosRaw = cur.getString(16) ?: "{}"
             true
         }
         if (!hasMeta) return null
@@ -1283,6 +1293,16 @@ class MobileDbHelper(context: Context) :
             )
         } else null
 
+        val photosObj = try { JSONObject(photosRaw) } catch (_: Exception) { JSONObject() }
+        val photoMap = LinkedHashMap<String, String>(photosObj.length())
+        val pKeys = photosObj.keys()
+        while (pKeys.hasNext()) {
+            val k = pKeys.next().trim().uppercase()
+            if (k.isNotEmpty()) {
+                photoMap[k] = photosObj.optString(k, "")
+            }
+        }
+
         return BootstrapPack(
             syncedAt = syncedAt,
             snapshotKey = snapKey,
@@ -1304,6 +1324,7 @@ class MobileDbHelper(context: Context) :
             fastMovingItems = fmItems,
             associateSummary = assocSummary,
             mrPack = mrPack,
+            productPhotos = photoMap,
             partyStatusOptions = stOpts,
             commitmentStatusOptions = csOpts
         )

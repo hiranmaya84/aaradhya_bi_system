@@ -45,6 +45,8 @@ class MrPortalFragment : Fragment() {
                 AaradhyaTheme {
                     MrPortalScreen(
                         pack = repo?.cachedPack,
+                        serverUrl = repo?.prefs?.serverUrl,
+                        token = repo?.prefs?.token,
                         isSyncing = repo?.isSyncing == true,
                         isDownloadingExcel = isDownloadingExcel,
                         onSyncNow = { repo?.syncNow() },

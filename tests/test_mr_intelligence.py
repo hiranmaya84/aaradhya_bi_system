@@ -190,7 +190,24 @@ def test_mr_mobile_login_and_bootstrap_pack(tmp_path: Path):
         assert sess["token"]
         assert sess["user"]["role"] == "MR"
 
+        from core.inventory_intelligence import save_product_photo
+
+        png_1x1 = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc`\x00\x00"
+            b"\x00\x02\x00\x01\xe2!\xbc3\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        save_product_photo(
+            con,
+            product_code="P1",
+            product_name="Cipla Tab 10",
+            filename="p1.png",
+            mime_type="image/png",
+            image_bytes=png_1x1,
+            updated_by="admin1",
+        )
         pack = build_mobile_bootstrap_payload(con, user=sess["user"], snapshot_key="s1")
+        assert "P1" in pack.get("product_photos", {})
         mr_pack = pack.get("mr_pack")
         assert mr_pack is not None
         assert mr_pack["assigned_companies"] == ["CIPLA"]

@@ -71,12 +71,15 @@ private fun fmtQty(v: Double): String {
 @Composable
 fun MrPortalScreen(
     pack: BootstrapPack?,
+    serverUrl: String? = null,
+    token: String? = null,
     isSyncing: Boolean,
     isDownloadingExcel: Boolean = false,
     onSyncNow: () -> Unit,
     onDownloadExcel: (String) -> Unit = {}
 ) {
     val mr = pack?.mrPack
+    val photoMap = pack?.productPhotos ?: emptyMap()
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedCompany by rememberSaveable { mutableStateOf("ALL") }
@@ -391,7 +394,14 @@ fun MrPortalScreen(
                     if (filteredTrace.isEmpty()) {
                         item { EmptyStateCard("No stock movements found for this filter.") }
                     } else {
-                        items(filteredTrace) { item -> MrTraceCard(item) }
+                        items(filteredTrace) { item ->
+                            MrTraceCard(
+                                item = item,
+                                photoVersion = photoMap[item.productCode.trim().uppercase()],
+                                serverUrl = serverUrl,
+                                token = token
+                            )
+                        }
                     }
                 }
                 1 -> {
@@ -413,6 +423,9 @@ fun MrPortalScreen(
                         items(filteredDemand) { item ->
                             MrDemandCard(
                                 item = item,
+                                photoVersion = photoMap[item.productCode.trim().uppercase()],
+                                serverUrl = serverUrl,
+                                token = token,
                                 onClick = { drillProduct = item }
                             )
                         }
@@ -422,7 +435,14 @@ fun MrPortalScreen(
                     if (filteredProfit.isEmpty()) {
                         item { EmptyStateCard("No profitability records found.") }
                     } else {
-                        items(filteredProfit) { item -> MrProfitCard(item) }
+                        items(filteredProfit) { item ->
+                            MrProfitCard(
+                                item = item,
+                                photoVersion = photoMap[item.productCode.trim().uppercase()],
+                                serverUrl = serverUrl,
+                                token = token
+                            )
+                        }
                     }
                 }
                 else -> {
@@ -448,6 +468,9 @@ fun MrPortalScreen(
                 subtitle = "Mapped Customers (${rows.size} sales · Total ${fmtInr(rows.sumOf { it.value })})",
                 rows = rows,
                 isProductDrill = true,
+                photoMap = photoMap,
+                serverUrl = serverUrl,
+                token = token,
                 onDismiss = { drillProduct = null }
             )
         }
@@ -466,6 +489,9 @@ fun MrPortalScreen(
                 subtitle = "Purchased Products (${rows.size} sales · Total ${fmtInr(rows.sumOf { it.value })})",
                 rows = rows,
                 isProductDrill = false,
+                photoMap = photoMap,
+                serverUrl = serverUrl,
+                token = token,
                 onDismiss = { drillCustomer = null }
             )
         }
@@ -478,6 +504,9 @@ private fun MrDrilldownDialog(
     subtitle: String,
     rows: List<MrSaleLedgerItem>,
     isProductDrill: Boolean,
+    photoMap: Map<String, String>,
+    serverUrl: String?,
+    token: String?,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -499,26 +528,40 @@ private fun MrDrilldownDialog(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(rows) { r ->
-                        Column(
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                                .padding(10.dp)
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = if (isProductDrill) r.customerName.ifBlank { r.customerCode } else r.productName.ifBlank { r.productCode },
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(r.txDate, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text("Qty ${fmtQty(r.qty)}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-                                Text(fmtInr(r.value), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = AaradhyaPalette.Cobalt)
+                            if (!isProductDrill) {
+                                ProductThumbnail(
+                                    productCode = r.productCode,
+                                    productName = r.productName,
+                                    photoVersion = photoMap[r.productCode.trim().uppercase()],
+                                    serverUrl = serverUrl,
+                                    token = token,
+                                    size = 36.dp
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isProductDrill) r.customerName.ifBlank { r.customerCode } else r.productName.ifBlank { r.productCode },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(r.txDate, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("Qty ${fmtQty(r.qty)}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                                    Text(fmtInr(r.value), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = AaradhyaPalette.Cobalt)
+                                }
                             }
                         }
                     }
@@ -577,7 +620,12 @@ private fun EmptyStateCard(message: String) {
 }
 
 @Composable
-private fun MrTraceCard(item: MrTraceItem) {
+private fun MrTraceCard(
+    item: MrTraceItem,
+    photoVersion: String?,
+    serverUrl: String?,
+    token: String?
+) {
     val isSale = item.qtyOut > 0
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -590,6 +638,15 @@ private fun MrTraceCard(item: MrTraceItem) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                ProductThumbnail(
+                    productCode = item.productCode,
+                    productName = item.productName,
+                    photoVersion = photoVersion,
+                    serverUrl = serverUrl,
+                    token = token,
+                    size = 44.dp
+                )
+                Spacer(Modifier.width(10.dp))
                 Text(
                     text = item.productName.ifBlank { item.productCode },
                     style = MaterialTheme.typography.titleSmall,
@@ -721,7 +778,13 @@ private fun MrCustomerForecastCard(item: MrCustomerForecastItem, onClick: () -> 
 }
 
 @Composable
-private fun MrDemandCard(item: MrDemandItem, onClick: () -> Unit) {
+private fun MrDemandCard(
+    item: MrDemandItem,
+    photoVersion: String?,
+    serverUrl: String?,
+    token: String?,
+    onClick: () -> Unit
+) {
     val urgent = item.stockistAction.contains("Urgent", ignoreCase = true)
     val plan = item.stockistAction.contains("Plan Restock", ignoreCase = true)
     val actionColor = when {
@@ -742,6 +805,15 @@ private fun MrDemandCard(item: MrDemandItem, onClick: () -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                ProductThumbnail(
+                    productCode = item.productCode,
+                    productName = item.productName,
+                    photoVersion = photoVersion,
+                    serverUrl = serverUrl,
+                    token = token,
+                    size = 46.dp
+                )
+                Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = item.productName.ifBlank { item.productCode },
@@ -809,7 +881,12 @@ private fun MrDemandCard(item: MrDemandItem, onClick: () -> Unit) {
 }
 
 @Composable
-private fun MrProfitCard(item: MrProfitItem) {
+private fun MrProfitCard(
+    item: MrProfitItem,
+    photoVersion: String?,
+    serverUrl: String?,
+    token: String?
+) {
     val pos = item.grossProfit >= 0
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -822,6 +899,15 @@ private fun MrProfitCard(item: MrProfitItem) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                ProductThumbnail(
+                    productCode = item.productCode,
+                    productName = item.productName,
+                    photoVersion = photoVersion,
+                    serverUrl = serverUrl,
+                    token = token,
+                    size = 44.dp
+                )
+                Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = item.productName.ifBlank { item.productCode },

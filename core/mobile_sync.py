@@ -360,6 +360,17 @@ def _canonical_rep_label(con: sqlite3.Connection, user: dict) -> str:
     return str(user.get("display_name") or user.get("username") or "").strip()
 
 
+def _load_product_photo_versions(con: sqlite3.Connection) -> dict[str, str]:
+    """Return {PRODUCT_CODE: updated_at} for all uploaded product photos."""
+    try:
+        rows = con.execute(
+            "SELECT UPPER(TRIM(product_code)), updated_at FROM product_photos"
+        ).fetchall()
+        return {str(r[0]): str(r[1] or "") for r in rows if str(r[0] or "").strip()}
+    except sqlite3.Error:
+        return {}
+
+
 def _build_mr_pack(
     con: sqlite3.Connection,
     *,
@@ -630,6 +641,7 @@ def build_mobile_bootstrap_payload(
             "admin_forecast": None,
             "data_intelligence": None,
             "mr_pack": mr_pack,
+            "product_photos": _load_product_photo_versions(con),
             "associate_summary": None,
             "impersonatable_users": [],
             "customers": [],
@@ -1737,6 +1749,7 @@ def build_mobile_bootstrap_payload(
         "admin_forecast": admin_forecast,
         "data_intelligence": data_intelligence,
         "mr_pack": None,
+        "product_photos": _load_product_photo_versions(con),
         "associate_summary": associate_summary,
         "impersonatable_users": impersonatable_users,
         "customers": cust_records,

@@ -635,6 +635,35 @@ async def api_mobile_mr_report_xlsx(request: Request):
         con.close()
 
 
+async def api_mobile_product_photo(request: Request):
+    token = _extract_bearer(request)
+    con = _open_db()
+    try:
+        user = validate_mobile_token(con, token)
+        if not user:
+            return JSONResponse({"error": "Unauthorized or expired session token."}, status_code=401)
+        pcode = str(request.path_params.get("product_code") or "").strip().upper()
+        if not pcode:
+            return JSONResponse({"error": "product_code is required."}, status_code=400)
+        from core.inventory_intelligence import get_product_photo
+
+        photo = get_product_photo(con, pcode)
+        if not photo:
+            return JSONResponse({"error": "Photo not found."}, status_code=404)
+        etag = f'W/"{photo["updated_at"]}"'
+        inm = request.headers.get("If-None-Match", "").strip()
+        if inm and inm == etag:
+            return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "public, max-age=86400"})
+        return Response(
+            content=photo["image_blob"],
+            status_code=200,
+            media_type=photo["mime_type"],
+            headers={"ETag": etag, "Cache-Control": "public, max-age=86400"},
+        )
+    finally:
+        con.close()
+
+
 def build_mobile_routes() -> list[Route]:
     return [
         Route("/mobile", mobile_redirect, methods=["GET"]),
@@ -655,6 +684,7 @@ def build_mobile_routes() -> list[Route]:
         Route("/api/mobile/otp/verify", api_mobile_otp_verify, methods=["POST"]),
         Route("/api/mobile/bootstrap", api_mobile_bootstrap, methods=["GET"]),
         Route("/api/mobile/mr-report.xlsx", api_mobile_mr_report_xlsx, methods=["GET"]),
+        Route("/api/mobile/product-photo/{product_code}", api_mobile_product_photo, methods=["GET"]),
         Route("/api/mobile/catalog", api_mobile_catalog, methods=["GET"]),
         Route("/api/mobile/attachment/{kind}/{rec_id}", api_mobile_attachment, methods=["GET"]),
         Route("/api/mobile/ledger/{account_code}", api_mobile_ledger_detail, methods=["GET"]),

@@ -393,6 +393,30 @@ class ApiClient {
     fun fetchBootstrap(serverUrl: String, token: String, ifNoneMatch: String? = null): ApiResult =
         request("GET", "$serverUrl/api/mobile/bootstrap", null, token, ifNoneMatch)
 
+    fun fetchProductPhoto(serverUrl: String, token: String, productCode: String): ByteArray? {
+        val enc = URLEncoder.encode(productCode.trim().uppercase(), "UTF-8")
+        val fullUrl = "$serverUrl/api/mobile/product-photo/$enc"
+        if (!isAllowedEndpointUrl(fullUrl)) return null
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10000
+                readTimeout = 25000
+                setRequestProperty("Authorization", "Bearer $token")
+            }
+            if (conn.responseCode == 200) {
+                conn.inputStream.use { it.readBytes() }
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     fun fetchPartyLedger(serverUrl: String, token: String, accountCode: String): ApiResult {
         val enc = URLEncoder.encode(accountCode, "UTF-8")
         return request("GET", "$serverUrl/api/mobile/ledger/$enc", null, token, null)

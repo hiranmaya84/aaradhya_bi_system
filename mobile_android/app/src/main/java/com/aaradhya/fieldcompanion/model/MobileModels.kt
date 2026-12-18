@@ -462,6 +462,7 @@ data class BootstrapPack(
     val fastMovingItems: List<FastMovingItem> = emptyList(),
     val associateSummary: AssociateSummary? = null,
     val mrPack: MrPack? = null,
+    val productPhotos: Map<String, String> = emptyMap(),
     val partyStatusOptions: List<String> = listOf(
         "Pending",
         "In Progress",

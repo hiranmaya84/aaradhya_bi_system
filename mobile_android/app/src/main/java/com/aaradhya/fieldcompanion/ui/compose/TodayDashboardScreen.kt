@@ -35,6 +35,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,6 +58,8 @@ import kotlin.math.min
 @Composable
 fun TodayDashboardScreen(
     pack: BootstrapPack?,
+    serverUrl: String? = null,
+    token: String? = null,
     outboxCount: Int,
     isSyncing: Boolean,
     onSyncNow: () -> Unit,
@@ -62,6 +68,7 @@ fun TodayDashboardScreen(
     onOpenTasks: () -> Unit,
     onOpenServerSheet: () -> Unit
 ) {
+    var showCatalogDialog by remember { mutableStateOf(false) }
     val summary = pack?.associateSummary
     val ms = summary?.milestones
     val monthlyPct = (ms?.monthlyPct ?: summary?.targetAchievementPct ?: 0.0).toFloat()
@@ -259,12 +266,22 @@ fun TodayDashboardScreen(
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onBackground
                     )
-                    Text(
-                        text = "Browse All →",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.clickable(onClick = onOpenChemists)
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Catalog (${pack?.productPhotos?.size ?: 0} photos)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = AaradhyaPalette.Teal,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clickable { showCatalogDialog = true }
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = "Browse All →",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clickable(onClick = onOpenChemists)
+                        )
+                    }
                 }
                 if (totalCount > 0) {
                     Spacer(Modifier.height(6.dp))
@@ -310,6 +327,16 @@ fun TodayDashboardScreen(
                 )
             }
         }
+    }
+
+    if (showCatalogDialog && pack != null) {
+        CatalogPhotosDialog(
+            catalog = pack.catalog,
+            productPhotos = pack.productPhotos,
+            serverUrl = serverUrl,
+            token = token,
+            onDismiss = { showCatalogDialog = false }
+        )
     }
 }
 

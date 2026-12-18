@@ -33,6 +33,8 @@ class TodayDashboardFragment : Fragment() {
                 AaradhyaTheme {
                     TodayDashboardScreen(
                         pack = repo?.cachedPack,
+                        serverUrl = repo?.prefs?.serverUrl,
+                        token = repo?.prefs?.token,
                         outboxCount = repo?.getOutbox()?.size ?: 0,
                         isSyncing = repo?.isSyncing == true,
                         onSyncNow = { repo?.syncNow() },
