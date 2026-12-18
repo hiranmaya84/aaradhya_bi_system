@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,6 +20,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -142,6 +145,9 @@ fun CatalogPhotosDialog(
     productPhotos: Map<String, String>,
     serverUrl: String?,
     token: String?,
+    canManagePhotos: Boolean = false,
+    onPickPhotoForSku: ((CatalogSkuItem) -> Unit)? = null,
+    onDeletePhotoForSku: ((CatalogSkuItem) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     var q by remember { mutableStateOf("") }
@@ -237,6 +243,35 @@ fun CatalogPhotosDialog(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                }
+                                if (canManagePhotos && onPickPhotoForSku != null) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Column(
+                                        horizontalAlignment = Alignment.End,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Button(
+                                            onClick = { onPickPhotoForSku(sku) },
+                                            colors = ButtonDefaults.buttonColors(containerColor = AaradhyaPalette.Cobalt),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                            modifier = Modifier.height(28.dp)
+                                        ) {
+                                            Text(
+                                                text = if (ver != null) "Edit" else "Add",
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        }
+                                        if (ver != null && onDeletePhotoForSku != null) {
+                                            Text(
+                                                text = "Remove",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = AaradhyaPalette.Bad,
+                                                modifier = Modifier
+                                                    .clickable { onDeletePhotoForSku(sku) }
+                                                    .padding(horizontal = 4.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

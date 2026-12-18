@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aaradhya.fieldcompanion.data.MobileDbHelper
 import com.aaradhya.fieldcompanion.model.BootstrapPack
+import com.aaradhya.fieldcompanion.model.CatalogSkuItem
 import com.aaradhya.fieldcompanion.model.TodayVisitSummaryItem
 import com.aaradhya.fieldcompanion.ui.theme.AaradhyaPalette
 import kotlin.math.min
@@ -60,9 +61,12 @@ fun TodayDashboardScreen(
     pack: BootstrapPack?,
     serverUrl: String? = null,
     token: String? = null,
+    canManagePhotos: Boolean = false,
     outboxCount: Int,
     isSyncing: Boolean,
     onSyncNow: () -> Unit,
+    onPickPhotoForSku: ((CatalogSkuItem) -> Unit)? = null,
+    onDeletePhotoForSku: ((CatalogSkuItem) -> Unit)? = null,
     onStartVisitForChemist: (String) -> Unit,
     onOpenChemists: () -> Unit,
     onOpenTasks: () -> Unit,
@@ -335,6 +339,9 @@ fun TodayDashboardScreen(
             productPhotos = pack.productPhotos,
             serverUrl = serverUrl,
             token = token,
+            canManagePhotos = canManagePhotos,
+            onPickPhotoForSku = onPickPhotoForSku,
+            onDeletePhotoForSku = onDeletePhotoForSku,
             onDismiss = { showCatalogDialog = false }
         )
     }

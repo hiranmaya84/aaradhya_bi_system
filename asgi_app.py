@@ -645,7 +645,57 @@ async def api_mobile_product_photo(request: Request):
         pcode = str(request.path_params.get("product_code") or "").strip().upper()
         if not pcode:
             return JSONResponse({"error": "product_code is required."}, status_code=400)
-        from core.inventory_intelligence import get_product_photo
+
+        from core.inventory_intelligence import (
+            delete_product_photo,
+            get_product_photo,
+            save_product_photo,
+        )
+
+        if request.method == "POST":
+            if str(user.get("role", "")) not in {"Super Admin", "Administrator", "Sales Manager"}:
+                return JSONResponse({"error": "Admin or Manager role required to upload product photos."}, status_code=403)
+            ctype = str(request.headers.get("Content-Type", "")).split(";")[0].strip().lower()
+            pname = str(request.headers.get("X-Product-Name", "")).strip()
+            fname = str(request.headers.get("X-Filename", f"{pcode}.jpg")).strip() or f"{pcode}.jpg"
+            raw_body = await request.body()
+            if ctype == "application/json":
+                import base64
+
+                payload = json.loads(raw_body.decode("utf-8"))
+                img_bytes = base64.b64decode(str(payload.get("image_base64") or ""))
+                pname = str(payload.get("product_name") or pname).strip()
+                fname = str(payload.get("filename") or fname).strip()
+                ctype = str(payload.get("mime_type") or "image/jpeg").strip()
+            else:
+                img_bytes = raw_body
+                if not ctype.startswith("image/"):
+                    ctype = "image/jpeg"
+
+            if not img_bytes:
+                return JSONResponse({"error": "Image body is empty."}, status_code=400)
+            if not pname:
+                row = con.execute(
+                    "SELECT product_name FROM inventory_products WHERE UPPER(product_code)=? ORDER BY id DESC LIMIT 1",
+                    (pcode,),
+                ).fetchone()
+                pname = str(row[0]) if row and row[0] else pcode
+            res = save_product_photo(
+                con,
+                product_code=pcode,
+                product_name=pname,
+                filename=fname,
+                mime_type=ctype,
+                image_bytes=img_bytes,
+                updated_by=str(user.get("username") or ""),
+            )
+            return JSONResponse({"ok": True, **res}, status_code=200)
+
+        if request.method == "DELETE":
+            if str(user.get("role", "")) not in {"Super Admin", "Administrator", "Sales Manager"}:
+                return JSONResponse({"error": "Admin or Manager role required."}, status_code=403)
+            deleted = delete_product_photo(con, pcode)
+            return JSONResponse({"ok": True, "deleted": deleted}, status_code=200)
 
         photo = get_product_photo(con, pcode)
         if not photo:
@@ -684,7 +734,7 @@ def build_mobile_routes() -> list[Route]:
         Route("/api/mobile/otp/verify", api_mobile_otp_verify, methods=["POST"]),
         Route("/api/mobile/bootstrap", api_mobile_bootstrap, methods=["GET"]),
         Route("/api/mobile/mr-report.xlsx", api_mobile_mr_report_xlsx, methods=["GET"]),
-        Route("/api/mobile/product-photo/{product_code}", api_mobile_product_photo, methods=["GET"]),
+        Route("/api/mobile/product-photo/{product_code}", api_mobile_product_photo, methods=["GET", "POST", "DELETE"]),
         Route("/api/mobile/catalog", api_mobile_catalog, methods=["GET"]),
         Route("/api/mobile/attachment/{kind}/{rec_id}", api_mobile_attachment, methods=["GET"]),
         Route("/api/mobile/ledger/{account_code}", api_mobile_ledger_detail, methods=["GET"]),

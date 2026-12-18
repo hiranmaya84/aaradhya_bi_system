@@ -417,6 +417,67 @@ class ApiClient {
         }
     }
 
+    fun uploadProductPhoto(
+        serverUrl: String,
+        token: String,
+        productCode: String,
+        productName: String,
+        mimeType: String,
+        imageBytes: ByteArray
+    ): Pair<Boolean, String?> {
+        val enc = URLEncoder.encode(productCode.trim().uppercase(), "UTF-8")
+        val fullUrl = "$serverUrl/api/mobile/product-photo/$enc"
+        if (!isAllowedEndpointUrl(fullUrl)) return false to "HTTPS required."
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 12000
+                readTimeout = 45000
+                doOutput = true
+                setRequestProperty("Authorization", "Bearer $token")
+                setRequestProperty("Content-Type", mimeType.ifBlank { "image/jpeg" })
+                setRequestProperty("X-Product-Name", productName)
+                setRequestProperty("X-Filename", "${productCode.trim().uppercase()}.jpg")
+                outputStream.use { it.write(imageBytes) }
+            }
+            val code = conn.responseCode
+            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.readText() ?: ""
+            if (code in 200..299) {
+                true to null
+            } else {
+                val msg = try { JSONObject(body).optString("error", "HTTP $code") } catch (_: Exception) { "HTTP $code" }
+                false to msg
+            }
+        } catch (e: Exception) {
+            false to (e.message ?: "Upload failed")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    fun deleteProductPhoto(serverUrl: String, token: String, productCode: String): Pair<Boolean, String?> {
+        val enc = URLEncoder.encode(productCode.trim().uppercase(), "UTF-8")
+        val fullUrl = "$serverUrl/api/mobile/product-photo/$enc"
+        if (!isAllowedEndpointUrl(fullUrl)) return false to "HTTPS required."
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "DELETE"
+                connectTimeout = 12000
+                readTimeout = 25000
+                setRequestProperty("Authorization", "Bearer $token")
+            }
+            val code = conn.responseCode
+            if (code in 200..299) true to null else false to "HTTP $code"
+        } catch (e: Exception) {
+            false to (e.message ?: "Delete failed")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     fun fetchPartyLedger(serverUrl: String, token: String, accountCode: String): ApiResult {
         val enc = URLEncoder.encode(accountCode, "UTF-8")
         return request("GET", "$serverUrl/api/mobile/ledger/$enc", null, token, null)
