@@ -1169,3 +1169,148 @@ def compute_item_profitability(item_df: pd.DataFrame) -> pd.DataFrame:
     out["profit_pct"] = profit_pct
     out["profitability_status"] = status
     return out
+
+
+def _ensure_product_photos_table(con: sqlite3.Connection) -> None:
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS product_photos (
+            product_code TEXT PRIMARY KEY,
+            product_name TEXT NOT NULL DEFAULT '',
+            filename TEXT NOT NULL,
+            mime_type TEXT NOT NULL,
+            image_blob BLOB NOT NULL,
+            updated_at TEXT NOT NULL,
+            updated_by TEXT NOT NULL DEFAULT ''
+        )"""
+    )
+
+
+def save_product_photo(
+    con: sqlite3.Connection,
+    *,
+    product_code: str,
+    product_name: str,
+    filename: str,
+    mime_type: str,
+    image_bytes: bytes,
+    updated_by: str = "",
+) -> dict[str, Any]:
+    """Persist or replace a product photo in SQLite (and trigger cloud sync)."""
+    pcode = str(product_code or "").strip().upper()
+    if not pcode:
+        raise ValueError("product_code is required.")
+    if not image_bytes:
+        raise ValueError("Uploaded image is empty.")
+
+    # Resize/compress large uploads using Pillow if available so SQLite stays fast
+    final_bytes = image_bytes
+    final_mime = str(mime_type or "image/jpeg").strip() or "image/jpeg"
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(image_bytes)) as img:
+            if max(img.size) > 1200 or len(image_bytes) > 512_000:
+                rgb = img.convert("RGB")
+                rgb.thumbnail((1200, 1200))
+                buf = io.BytesIO()
+                rgb.save(buf, format="JPEG", quality=85, optimize=True)
+                final_bytes = buf.getvalue()
+                final_mime = "image/jpeg"
+    except Exception:
+        pass
+
+    _ensure_product_photos_table(con)
+    now = datetime.now().isoformat(timespec="seconds")
+    con.execute(
+        """INSERT INTO product_photos(product_code, product_name, filename, mime_type, image_blob, updated_at, updated_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(product_code) DO UPDATE SET
+               product_name = excluded.product_name,
+               filename = excluded.filename,
+               mime_type = excluded.mime_type,
+               image_blob = excluded.image_blob,
+               updated_at = excluded.updated_at,
+               updated_by = excluded.updated_by""",
+        (pcode, str(product_name or ""), str(filename or f"{pcode}.jpg"), final_mime, final_bytes, now, str(updated_by or "")),
+    )
+    con.commit()
+    try:
+        from core.cloud_sync import trigger_cloud_sync_async
+
+        row = con.execute("PRAGMA database_list").fetchone()
+        db_file = str(row[2] or "").strip() if row and len(row) >= 3 else ""
+        if db_file and db_file != ":memory:":
+            trigger_cloud_sync_async(db_file)
+    except Exception:
+        pass
+    return {
+        "product_code": pcode,
+        "product_name": str(product_name or ""),
+        "filename": str(filename or f"{pcode}.jpg"),
+        "mime_type": final_mime,
+        "size_bytes": len(final_bytes),
+        "updated_at": now,
+    }
+
+
+def get_product_photo(con: sqlite3.Connection, product_code: str) -> dict[str, Any] | None:
+    """Return stored photo row for a product_code, or None."""
+    _ensure_product_photos_table(con)
+    pcode = str(product_code or "").strip().upper()
+    if not pcode:
+        return None
+    row = con.execute(
+        """SELECT product_code, product_name, filename, mime_type, image_blob, updated_at, updated_by
+           FROM product_photos WHERE UPPER(product_code)=?""",
+        (pcode,),
+    ).fetchone()
+    if not row:
+        return None
+    return {
+        "product_code": str(row[0]),
+        "product_name": str(row[1]),
+        "filename": str(row[2]),
+        "mime_type": str(row[3]),
+        "image_blob": bytes(row[4]),
+        "updated_at": str(row[5]),
+        "updated_by": str(row[6]),
+    }
+
+
+def delete_product_photo(con: sqlite3.Connection, product_code: str) -> bool:
+    """Delete a product photo by product_code."""
+    _ensure_product_photos_table(con)
+    pcode = str(product_code or "").strip().upper()
+    cur = con.execute("DELETE FROM product_photos WHERE UPPER(product_code)=?", (pcode,))
+    con.commit()
+    try:
+        from core.cloud_sync import trigger_cloud_sync_async
+
+        row = con.execute("PRAGMA database_list").fetchone()
+        db_file = str(row[2] or "").strip() if row and len(row) >= 3 else ""
+        if db_file and db_file != ":memory:":
+            trigger_cloud_sync_async(db_file)
+    except Exception:
+        pass
+    return cur.rowcount > 0
+
+
+def list_product_photos(con: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Return all uploaded product photos ordered by most recently updated."""
+    _ensure_product_photos_table(con)
+    rows = con.execute(
+        """SELECT product_code, product_name, filename, mime_type, image_blob, updated_at, updated_by
+           FROM product_photos ORDER BY updated_at DESC"""
+    ).fetchall()
+    return [
+        {
+            "product_code": str(r[0]),
+            "product_name": str(r[1]),
+            "filename": str(r[2]),
+            "mime_type": str(r[3]),
+            "image_blob": bytes(r[4]),
+            "updated_at": str(r[5]),
+            "updated_by": str(r[6]),
+        }
+        for r in rows
+    ]

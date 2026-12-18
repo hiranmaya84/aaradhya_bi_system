@@ -117,3 +117,40 @@ def test_compute_item_profitability_cogs_matched():
     assert res.loc[2, "cogs_value"] == 500.0
     assert res.loc[2, "profit_value"] == 100.0
     assert res.loc[2, "profit_pct"] == 20.0
+
+
+def test_product_photo_crud(tmp_path: Path):
+    from core.inventory_intelligence import (
+        delete_product_photo,
+        get_product_photo,
+        list_product_photos,
+        save_product_photo,
+    )
+
+    con = init_db(tmp_path / "test_photos.sqlite")
+    try:
+        # Minimal valid 1x1 PNG bytes
+        png_1x1 = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc`\x00\x00"
+            b"\x00\x02\x00\x01\xe2!\xbc3\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        res = save_product_photo(
+            con,
+            product_code="P001",
+            product_name="Paracetamol 650",
+            filename="p001.png",
+            mime_type="image/png",
+            image_bytes=png_1x1,
+            updated_by="admin1",
+        )
+        assert res["product_code"] == "P001"
+        got = get_product_photo(con, "p001")
+        assert got is not None
+        assert got["product_name"] == "Paracetamol 650"
+        assert got["image_blob"] == png_1x1
+        assert len(list_product_photos(con)) == 1
+        assert delete_product_photo(con, "P001") is True
+        assert get_product_photo(con, "P001") is None
+    finally:
+        con.close()

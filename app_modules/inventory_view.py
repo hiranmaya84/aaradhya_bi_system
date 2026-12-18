@@ -21,11 +21,15 @@ from core.inventory_intelligence import (
     compute_batch_clearance_discounts,
     compute_expiry_exposure_summary,
     compute_item_profitability,
+    delete_product_photo,
+    get_product_photo,
+    list_product_photos,
     load_company_purchase_sale_movements,
     load_inventory_batches,
     load_inventory_movements,
     load_inventory_products,
     save_inventory_for_snapshot,
+    save_product_photo,
 )
 
 
@@ -148,6 +152,7 @@ def render_inventory_intelligence_tab(
             "Company PO proposals",
             "Movement ledger",
             "Company purchase & sale",
+            "Product photos",
         ]
     )
 
@@ -285,6 +290,103 @@ def render_inventory_intelligence_tab(
 
     with tabs[5]:
         _render_company_purchase_sale_tab(con, selected, archive_dir=archive_dir)
+
+    with tabs[6]:
+        _render_product_photos_tab(con, prods, actor=actor)
+
+
+def _render_product_photos_tab(con, prods: pd.DataFrame, *, actor: str) -> None:
+    """Allow uploading, previewing, and deleting photos for each product."""
+    st.caption("Upload and manage product photos (stored in the database and synced across restarts).")
+    if prods.empty:
+        st.info("No products loaded in this snapshot.")
+        return
+
+    prod_list = (
+        prods[["product_code", "product_name"]]
+        .drop_duplicates("product_code")
+        .sort_values("product_name")
+    )
+    q = st.text_input("Search product by name or code", key="prod_photo_search").strip().lower()
+    if q:
+        prod_list = prod_list[
+            prod_list["product_code"].astype(str).str.lower().str.contains(q, na=False)
+            | prod_list["product_name"].astype(str).str.lower().str.contains(q, na=False)
+        ]
+
+    if prod_list.empty:
+        st.info("No products match your search.")
+        return
+
+    opts = [
+        f"{str(r['product_name']).strip()} ({str(r['product_code']).strip()})"
+        for _, r in prod_list.iterrows()
+    ]
+    code_by_label = {
+        f"{str(r['product_name']).strip()} ({str(r['product_code']).strip()})": (
+            str(r["product_code"]).strip(),
+            str(r["product_name"]).strip(),
+        )
+        for _, r in prod_list.iterrows()
+    }
+
+    c1, c2 = st.columns([1.2, 1])
+    sel_lbl = c1.selectbox("Select product", opts, key="prod_photo_sel")
+    sel_code, sel_name = code_by_label[sel_lbl]
+
+    existing = get_product_photo(con, sel_code)
+    with c2:
+        if existing:
+            st.image(existing["image_blob"], caption=f"{sel_name} · Updated {existing['updated_at']}", width=220)
+            if st.button("Remove photo", key=f"del_photo_{sel_code}"):
+                delete_product_photo(con, sel_code)
+                st.success(f"Removed photo for {sel_name}.")
+                st.rerun()
+        else:
+            st.info("No photo uploaded for this product yet.")
+
+    uploaded = c1.file_uploader(
+        "Upload product photo (PNG, JPG, WEBP)",
+        type=["png", "jpg", "jpeg", "webp"],
+        key=f"up_photo_{sel_code}",
+    )
+    if uploaded is not None:
+        c1.image(uploaded.getvalue(), caption="Preview", width=180)
+        if c1.button("Save product photo", type="primary", key=f"save_photo_{sel_code}"):
+            res = save_product_photo(
+                con,
+                product_code=sel_code,
+                product_name=sel_name,
+                filename=uploaded.name,
+                mime_type=uploaded.type or "image/jpeg",
+                image_bytes=uploaded.getvalue(),
+                updated_by=actor,
+            )
+            log_audit_event(
+                con,
+                actor=actor,
+                action="product_photo_uploaded",
+                entity_type="product",
+                entity_id=sel_code,
+                details={"filename": res["filename"], "size_bytes": res["size_bytes"]},
+            )
+            st.success(f"Saved photo for {sel_name} ({res['size_bytes'] // 1024} KB).")
+            st.rerun()
+
+    st.divider()
+    all_photos = list_product_photos(con)
+    st.markdown(f"**Uploaded Product Photos ({len(all_photos)})**")
+    if not all_photos:
+        st.caption("No product photos uploaded yet.")
+    else:
+        cols = st.columns(4)
+        for idx, ph in enumerate(all_photos):
+            with cols[idx % 4]:
+                st.image(
+                    ph["image_blob"],
+                    caption=f"{ph['product_name'] or ph['product_code']} ({ph['product_code']})",
+                    use_container_width=True,
+                )
 
 
 def _render_company_purchase_sale_tab(con, selected, *, archive_dir: Path | None = None) -> None:

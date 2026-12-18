@@ -95,12 +95,26 @@ class MainActivity : AppCompatActivity() {
             setIcon(R.drawable.ic_sync)
             setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
         }
+        binding.toolbar.menu.add(0, 1002, 1, "Logout").apply {
+            setIcon(R.drawable.ic_logout)
+            setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+        }
         binding.toolbar.setOnMenuItemClickListener { item ->
-            if (item.itemId == 1001 && repo.isSignedIn()) {
-                openServerSheet()
-                true
-            } else {
-                false
+            when {
+                item.itemId == 1001 && repo.isSignedIn() -> {
+                    openServerSheet()
+                    true
+                }
+                item.itemId == 1002 && repo.isSignedIn() -> {
+                    MaterialAlertDialogBuilder(this)
+                        .setTitle("Logout")
+                        .setMessage("Sign out of your account? Unsynced offline items (if any) will remain queued safely.")
+                        .setPositiveButton("Logout") { _, _ -> performSignOut() }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                    true
+                }
+                else -> false
             }
         }
         binding.btnExitImpersonation.setOnClickListener {
@@ -607,6 +621,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateChrome() {
         val signedIn = repo.isSignedIn()
+        binding.toolbar.menu.findItem(1001)?.isVisible = signedIn
+        binding.toolbar.menu.findItem(1002)?.isVisible = signedIn
         binding.composeLoginView.visibility = if (signedIn) View.GONE else View.VISIBLE
         binding.loginContainer.visibility = View.GONE
         binding.pwaWebView.visibility = View.GONE
