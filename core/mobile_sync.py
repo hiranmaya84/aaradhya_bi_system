@@ -360,6 +360,173 @@ def _canonical_rep_label(con: sqlite3.Connection, user: dict) -> str:
     return str(user.get("display_name") or user.get("username") or "").strip()
 
 
+def _build_mr_pack(
+    con: sqlite3.Connection,
+    *,
+    key: str,
+    sel: Any,
+    user: dict,
+    archive_dir: Path | None = None,
+) -> dict[str, Any] | None:
+    """Build company+supplier-scoped MR pack for mobile bootstrap."""
+    try:
+        from core.auth import get_mr_assignments
+        from core.database import ensure_invoice_detail
+        from core.inventory_intelligence import compute_item_profitability
+        from core.mr_intelligence import (
+            forecast_mr_customer_worth,
+            load_mr_scoped_purchase_sale,
+            load_mr_stock_traceability,
+            predict_mr_monthly_product_demand,
+        )
+
+        if archive_dir is not None:
+            try:
+                ensure_invoice_detail(con, archive_dir, sel)
+            except Exception:
+                pass
+
+        assigned_traits = get_mr_assignments(con, int(user["user_id"]))
+        assigned_companies = sorted({t["company_name"] for t in assigned_traits})
+        scoped_df = load_mr_scoped_purchase_sale(
+            con, key, assigned_traits, archive_dir=archive_dir
+        )
+        trace_df = load_mr_stock_traceability(
+            con, key, assigned_traits, archive_dir=archive_dir
+        )
+        cust_fc_df = forecast_mr_customer_worth(
+            con, key, assigned_traits, archive_dir=archive_dir
+        )
+        demand_df = predict_mr_monthly_product_demand(
+            con, key, assigned_traits, archive_dir=archive_dir
+        )
+        if not scoped_df.empty:
+            grouped_prof = (
+                scoped_df.groupby(["company", "product_code", "product_name", "unit"], as_index=False)[
+                    ["net_purchase_qty", "net_sale_qty", "est_purchase_value", "cogs_value", "actual_sale_value"]
+                ]
+                .sum()
+            )
+            prof_df = compute_item_profitability(grouped_prof)
+        else:
+            prof_df = pd.DataFrame()
+
+        tot_purch = float(prof_df["est_purchase_value"].sum()) if not prof_df.empty and "est_purchase_value" in prof_df.columns else 0.0
+        tot_sale = float(prof_df["actual_sale_value"].sum()) if not prof_df.empty and "actual_sale_value" in prof_df.columns else 0.0
+        tot_cogs = float(prof_df["cogs_value"].sum()) if not prof_df.empty and "cogs_value" in prof_df.columns else 0.0
+        tot_gp = float(prof_df["profit_value"].sum()) if not prof_df.empty and "profit_value" in prof_df.columns else 0.0
+        profit_pct = round((tot_gp / tot_cogs * 100.0), 1) if tot_cogs > 0 else 0.0
+        urgent_cnt = int(
+            demand_df["stockist_action"].astype(str).str.contains("Urgent", na=False).sum()
+        ) if not demand_df.empty and "stockist_action" in demand_df.columns else 0
+
+        trace_records = []
+        if not trace_df.empty:
+            t_sorted = trace_df.sort_values("movement_date", ascending=False).head(150)
+            for _, r in t_sorted.iterrows():
+                trace_records.append(
+                    {
+                        "tx_date": str(r.get("movement_date") or ""),
+                        "movement_type": str(r.get("movement_type") or ""),
+                        "company": str(r.get("company") or ""),
+                        "product_code": str(r.get("product_code") or ""),
+                        "product_name": str(r.get("product_name") or ""),
+                        "batch_number": str(r.get("batch_number") or ""),
+                        "qty_in": round(float(r.get("quantity_in") or 0.0), 2),
+                        "qty_out": round(float(r.get("quantity_out") or 0.0), 2),
+                        "value": 0.0,
+                        "supplier_name": str(r.get("supplier_name") or ""),
+                        "customer_name": str(r.get("customer_name") or ""),
+                    }
+                )
+
+        cust_fc_records = []
+        if not cust_fc_df.empty:
+            for _, r in cust_fc_df.head(100).iterrows():
+                cust_fc_records.append(
+                    {
+                        "customer_code": str(r.get("customer_code") or ""),
+                        "customer_name": str(r.get("customer_name") or ""),
+                        "city": str(r.get("city") or ""),
+                        "area": str(r.get("area") or ""),
+                        "days_since_last_order": int(r.get("days_since_last_order") or 0),
+                        "active_months": int(r.get("active_months") or 0),
+                        "total_actual_sales": round(float(r.get("total_actual_sales") or 0.0), 2),
+                        "avg_monthly_worth": round(float(r.get("avg_monthly_worth") or 0.0), 2),
+                        "projected_yearly_worth": round(float(r.get("projected_yearly_worth") or 0.0), 2),
+                        "recent_3m_avg": round(float(r.get("recent_3m_avg") or 0.0), 2),
+                        "trend_pct": round(float(r.get("trend_pct") or 0.0), 1),
+                        "customer_persona": str(r.get("customer_persona") or ""),
+                        "investment_priority": str(r.get("investment_priority") or ""),
+                    }
+                )
+
+        demand_records = []
+        if not demand_df.empty:
+            for _, r in demand_df.head(100).iterrows():
+                cov = r.get("stock_coverage_months")
+                demand_records.append(
+                    {
+                        "company": str(r.get("company") or ""),
+                        "product_code": str(r.get("product_code") or ""),
+                        "product_name": str(r.get("product_name") or ""),
+                        "unit": str(r.get("unit") or ""),
+                        "avg_monthly_purchase_qty": float(r.get("avg_monthly_purchase_qty") or 0.0),
+                        "avg_monthly_sale_qty": float(r.get("avg_monthly_sale_qty") or 0.0),
+                        "predicted_next_month_demand": float(r.get("predicted_next_month_demand") or 0.0),
+                        "current_closing_stock": float(r.get("current_closing_stock") or 0.0),
+                        "stock_coverage_months": None if pd.isna(cov) else float(cov),
+                        "recommended_stockist_order_qty": float(r.get("recommended_stockist_order_qty") or 0.0),
+                        "stockist_action": str(r.get("stockist_action") or ""),
+                    }
+                )
+
+        prof_records = []
+        if not prof_df.empty:
+            p_sorted = prof_df.sort_values("actual_sale_value", ascending=False).head(100)
+            for _, r in p_sorted.iterrows():
+                prof_records.append(
+                    {
+                        "company": str(r.get("company") or ""),
+                        "product_code": str(r.get("product_code") or ""),
+                        "product_name": str(r.get("product_name") or ""),
+                        "unit": str(r.get("unit") or ""),
+                        "net_purchase_qty": round(float(r.get("net_purchase_qty") or 0.0), 2),
+                        "net_sale_qty": round(float(r.get("net_sale_qty") or 0.0), 2),
+                        "purchase_value": round(float(r.get("est_purchase_value") or 0.0), 2),
+                        "cogs_value": round(float(r.get("cogs_value") or 0.0), 2),
+                        "actual_sale_value": round(float(r.get("actual_sale_value") or 0.0), 2),
+                        "gross_profit": round(float(r.get("profit_value") or 0.0), 2),
+                        "profit_pct": None if pd.isna(r.get("profit_pct")) else round(float(r.get("profit_pct")), 1),
+                    }
+                )
+
+        return {
+            "assigned_companies": assigned_companies,
+            "assigned_traits": [
+                f"{t['company_name']} ({t['supplier_name'] or 'All Suppliers'})"
+                for t in assigned_traits
+            ],
+            "summary": {
+                "total_purchase_value": round(tot_purch, 2),
+                "total_actual_sale": round(tot_sale, 2),
+                "total_cogs": round(tot_cogs, 2),
+                "total_gross_profit": round(tot_gp, 2),
+                "profit_pct": profit_pct,
+                "sku_count": int(len(prof_df)),
+                "customer_count": int(len(cust_fc_df)),
+                "movement_count": int(len(trace_df)),
+                "urgent_restock_count": urgent_cnt,
+            },
+            "traceability": trace_records,
+            "customer_forecasts": cust_fc_records,
+            "demand_forecasts": demand_records,
+            "item_profitability": prof_records,
+        }
+    except Exception:
+        return None
+
+
 def build_mobile_bootstrap_payload(
     con: sqlite3.Connection,
     *,
@@ -398,6 +565,44 @@ def build_mobile_bootstrap_payload(
     else:
         sel = snaps.iloc[0]
     key = str(sel["snapshot_key"])
+
+    if str(user.get("role", "")) == "MR":
+        mr_pack = _build_mr_pack(con, key=key, sel=sel, user=user, archive_dir=archive_dir)
+        return {
+            "synced_at": datetime.now().isoformat(timespec="seconds"),
+            "snapshot": {
+                "snapshot_key": key,
+                "source_file": str(sel["source_file"]),
+                "cutoff_date": str(sel["cutoff_date"]),
+            },
+            "user": user,
+            "admin_forecast": None,
+            "data_intelligence": None,
+            "mr_pack": mr_pack,
+            "associate_summary": None,
+            "impersonatable_users": [],
+            "customers": [],
+            "open_followups": [],
+            "assigned_actions": [],
+            "scheduled_visits": [],
+            "visit_tickets": [],
+            "recent_visits": [],
+            "open_commitments": [],
+            "rep_scorecard": [],
+            "fast_moving_items": [],
+            "priority_expiry_batches": [],
+            "party_ledgers": [],
+            "message_templates": [],
+            "catalog": [],
+            "recent_orders": [],
+            "recent_receipts": [],
+            "recent_claims": [],
+            "field_ops_config": (cfg or {}).get("field_ops", {}),
+            "party_status_options": list(PARTY_ASSIGNMENT_STATUSES),
+            "commitment_status_options": list(COMMITMENT_STATUSES),
+            "followup_status_options": ["Pending", "In Progress", "Completed", "Cancelled"],
+            "task_closure_outcomes": list(TASK_CLOSURE_OUTCOMES),
+        }
 
     cust_df = load_customers(con, key)
     assign_df = load_customer_assignments(con)
@@ -1470,163 +1675,6 @@ def build_mobile_bootstrap_payload(
     except Exception:
         data_intelligence = None
 
-    mr_pack = None
-    if str(user.get("role", "")) == "MR":
-        try:
-            from core.auth import get_mr_assignments
-            from core.database import ensure_invoice_detail
-            from core.inventory_intelligence import compute_item_profitability
-            from core.mr_intelligence import (
-                forecast_mr_customer_worth,
-                load_mr_scoped_purchase_sale,
-                load_mr_stock_traceability,
-                predict_mr_monthly_product_demand,
-            )
-
-            if archive_dir is not None:
-                try:
-                    ensure_invoice_detail(con, archive_dir, sel)
-                except Exception:
-                    pass
-
-            assigned_traits = get_mr_assignments(con, int(user["user_id"]))
-            assigned_companies = sorted({t["company_name"] for t in assigned_traits})
-            scoped_df = load_mr_scoped_purchase_sale(
-                con, key, assigned_traits, archive_dir=archive_dir
-            )
-            trace_df = load_mr_stock_traceability(
-                con, key, assigned_traits, archive_dir=archive_dir
-            )
-            cust_fc_df = forecast_mr_customer_worth(
-                con, key, assigned_traits, archive_dir=archive_dir
-            )
-            demand_df = predict_mr_monthly_product_demand(
-                con, key, assigned_traits, archive_dir=archive_dir
-            )
-            if not scoped_df.empty:
-                grouped_prof = (
-                    scoped_df.groupby(["company", "product_code", "product_name", "unit"], as_index=False)[
-                        ["net_purchase_qty", "net_sale_qty", "est_purchase_value", "cogs_value", "actual_sale_value"]
-                    ]
-                    .sum()
-                )
-                prof_df = compute_item_profitability(grouped_prof)
-            else:
-                prof_df = pd.DataFrame()
-
-            tot_purch = float(prof_df["est_purchase_value"].sum()) if not prof_df.empty and "est_purchase_value" in prof_df.columns else 0.0
-            tot_sale = float(prof_df["actual_sale_value"].sum()) if not prof_df.empty and "actual_sale_value" in prof_df.columns else 0.0
-            tot_cogs = float(prof_df["cogs_value"].sum()) if not prof_df.empty and "cogs_value" in prof_df.columns else 0.0
-            tot_gp = float(prof_df["profit_value"].sum()) if not prof_df.empty and "profit_value" in prof_df.columns else 0.0
-            profit_pct = round((tot_gp / tot_cogs * 100.0), 1) if tot_cogs > 0 else 0.0
-            urgent_cnt = int(
-                demand_df["stockist_action"].astype(str).str.contains("Urgent", na=False).sum()
-            ) if not demand_df.empty and "stockist_action" in demand_df.columns else 0
-
-            trace_records = []
-            if not trace_df.empty:
-                t_sorted = trace_df.sort_values("movement_date", ascending=False).head(150)
-                for _, r in t_sorted.iterrows():
-                    trace_records.append(
-                        {
-                            "tx_date": str(r.get("movement_date") or ""),
-                            "movement_type": str(r.get("movement_type") or ""),
-                            "company": str(r.get("company") or ""),
-                            "product_code": str(r.get("product_code") or ""),
-                            "product_name": str(r.get("product_name") or ""),
-                            "batch_number": str(r.get("batch_number") or ""),
-                            "qty_in": round(float(r.get("quantity_in") or 0.0), 2),
-                            "qty_out": round(float(r.get("quantity_out") or 0.0), 2),
-                            "value": 0.0,
-                            "supplier_name": str(r.get("supplier_name") or ""),
-                            "customer_name": str(r.get("customer_name") or ""),
-                        }
-                    )
-
-            cust_fc_records = []
-            if not cust_fc_df.empty:
-                for _, r in cust_fc_df.head(100).iterrows():
-                    cust_fc_records.append(
-                        {
-                            "customer_code": str(r.get("customer_code") or ""),
-                            "customer_name": str(r.get("customer_name") or ""),
-                            "city": str(r.get("city") or ""),
-                            "area": str(r.get("area") or ""),
-                            "days_since_last_order": int(r.get("days_since_last_order") or 0),
-                            "active_months": int(r.get("active_months") or 0),
-                            "total_actual_sales": round(float(r.get("total_actual_sales") or 0.0), 2),
-                            "avg_monthly_worth": round(float(r.get("avg_monthly_worth") or 0.0), 2),
-                            "projected_yearly_worth": round(float(r.get("projected_yearly_worth") or 0.0), 2),
-                            "recent_3m_avg": round(float(r.get("recent_3m_avg") or 0.0), 2),
-                            "trend_pct": round(float(r.get("trend_pct") or 0.0), 1),
-                            "customer_persona": str(r.get("customer_persona") or ""),
-                            "investment_priority": str(r.get("investment_priority") or ""),
-                        }
-                    )
-            demand_records = []
-            if not demand_df.empty:
-                for _, r in demand_df.head(100).iterrows():
-                    cov = r.get("stock_coverage_months")
-                    demand_records.append(
-                        {
-                            "company": str(r.get("company") or ""),
-                            "product_code": str(r.get("product_code") or ""),
-                            "product_name": str(r.get("product_name") or ""),
-                            "unit": str(r.get("unit") or ""),
-                            "avg_monthly_purchase_qty": float(r.get("avg_monthly_purchase_qty") or 0.0),
-                            "avg_monthly_sale_qty": float(r.get("avg_monthly_sale_qty") or 0.0),
-                            "predicted_next_month_demand": float(r.get("predicted_next_month_demand") or 0.0),
-                            "current_closing_stock": float(r.get("current_closing_stock") or 0.0),
-                            "stock_coverage_months": None if pd.isna(cov) else float(cov),
-                            "recommended_stockist_order_qty": float(r.get("recommended_stockist_order_qty") or 0.0),
-                            "stockist_action": str(r.get("stockist_action") or ""),
-                        }
-                    )
-            prof_records = []
-            if not prof_df.empty:
-                p_sorted = prof_df.sort_values("actual_sale_value", ascending=False).head(100)
-                for _, r in p_sorted.iterrows():
-                    prof_records.append(
-                        {
-                            "company": str(r.get("company") or ""),
-                            "product_code": str(r.get("product_code") or ""),
-                            "product_name": str(r.get("product_name") or ""),
-                            "unit": str(r.get("unit") or ""),
-                            "net_purchase_qty": round(float(r.get("net_purchase_qty") or 0.0), 2),
-                            "net_sale_qty": round(float(r.get("net_sale_qty") or 0.0), 2),
-                            "purchase_value": round(float(r.get("est_purchase_value") or 0.0), 2),
-                            "cogs_value": round(float(r.get("cogs_value") or 0.0), 2),
-                            "actual_sale_value": round(float(r.get("actual_sale_value") or 0.0), 2),
-                            "gross_profit": round(float(r.get("profit_value") or 0.0), 2),
-                            "profit_pct": None if pd.isna(r.get("profit_pct")) else round(float(r.get("profit_pct")), 1),
-                        }
-                    )
-
-            mr_pack = {
-                "assigned_companies": assigned_companies,
-                "assigned_traits": [
-                    f"{t['company_name']} ({t['supplier_name'] or 'All Suppliers'})"
-                    for t in assigned_traits
-                ],
-                "summary": {
-                    "total_purchase_value": round(tot_purch, 2),
-                    "total_actual_sale": round(tot_sale, 2),
-                    "total_cogs": round(tot_cogs, 2),
-                    "total_gross_profit": round(tot_gp, 2),
-                    "profit_pct": profit_pct,
-                    "sku_count": int(len(prof_df)),
-                    "customer_count": int(len(cust_fc_df)),
-                    "movement_count": int(len(trace_df)),
-                    "urgent_restock_count": urgent_cnt,
-                },
-                "traceability": trace_records,
-                "customer_forecasts": cust_fc_records,
-                "demand_forecasts": demand_records,
-                "item_profitability": prof_records,
-            }
-        except Exception:
-            mr_pack = None
-
     return {
         "synced_at": datetime.now().isoformat(timespec="seconds"),
         "snapshot": {
@@ -1637,7 +1685,7 @@ def build_mobile_bootstrap_payload(
         "user": user,
         "admin_forecast": admin_forecast,
         "data_intelligence": data_intelligence,
-        "mr_pack": mr_pack,
+        "mr_pack": None,
         "associate_summary": associate_summary,
         "impersonatable_users": impersonatable_users,
         "customers": cust_records,

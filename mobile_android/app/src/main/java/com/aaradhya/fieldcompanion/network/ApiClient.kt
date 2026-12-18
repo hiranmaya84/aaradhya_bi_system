@@ -464,8 +464,8 @@ class ApiClient {
         return try {
             conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = method
-                connectTimeout = 6000
-                readTimeout = 15000
+                connectTimeout = 12000
+                readTimeout = 60000
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("Accept-Encoding", "gzip")
                 if (!token.isNullOrBlank()) {
