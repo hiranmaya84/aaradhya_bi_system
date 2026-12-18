@@ -1189,7 +1189,9 @@ class MobileDbHelper(context: Context) :
                         recent3mAvg = o.optDouble("recent_3m_avg", 0.0),
                         trendPct = o.optDouble("trend_pct", 0.0),
                         customerPersona = o.optString("customer_persona"),
-                        investmentPriority = o.optString("investment_priority")
+                        investmentPriority = o.optString("investment_priority"),
+                        suggestedScheme = o.optString("suggested_scheme"),
+                        eligibleSchemeSkus = o.optString("eligible_scheme_skus")
                     )
                 )
             }

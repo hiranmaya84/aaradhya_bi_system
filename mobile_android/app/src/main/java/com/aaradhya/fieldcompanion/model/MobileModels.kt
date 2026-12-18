@@ -373,7 +373,9 @@ data class MrCustomerForecastItem(
     val recent3mAvg: Double,
     val trendPct: Double,
     val customerPersona: String,
-    val investmentPriority: String
+    val investmentPriority: String,
+    val suggestedScheme: String = "",
+    val eligibleSchemeSkus: String = ""
 )
 
 data class MrDemandItem(

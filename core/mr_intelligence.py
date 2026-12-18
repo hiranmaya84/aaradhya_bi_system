@@ -2,10 +2,130 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
+
+DEFAULT_EXCLUDED_SCHEME_BRANDS: tuple[str, ...] = (
+    "LIVIN",
+    "AIMIL",
+    "JUPITOR",
+    "HIMALAYA",
+    "SEAMARK",
+    "DABUR",
+)
+
+
+def _ensure_scheme_eligibility_table(con: sqlite3.Connection) -> None:
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS scheme_eligibility_config (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            config_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            updated_by TEXT NOT NULL DEFAULT ''
+        )"""
+    )
+
+
+def get_scheme_eligibility_config(con: sqlite3.Connection) -> dict[str, list[str]]:
+    """Return configured offer/scheme eligibility rules (with default excluded brands)."""
+    _ensure_scheme_eligibility_table(con)
+    default_cfg: dict[str, list[str]] = {
+        "excluded_brands": list(DEFAULT_EXCLUDED_SCHEME_BRANDS),
+        "excluded_companies": [],
+        "allowed_companies": [],
+        "excluded_products": [],
+        "allowed_products": [],
+    }
+    row = con.execute("SELECT config_json FROM scheme_eligibility_config WHERE id = 1").fetchone()
+    if not row or not row[0]:
+        return default_cfg
+    try:
+        parsed = json.loads(str(row[0]))
+        return {
+            "excluded_brands": [str(x).strip().upper() for x in parsed.get("excluded_brands", default_cfg["excluded_brands"]) if str(x).strip()],
+            "excluded_companies": [str(x).strip() for x in parsed.get("excluded_companies", []) if str(x).strip()],
+            "allowed_companies": [str(x).strip() for x in parsed.get("allowed_companies", []) if str(x).strip()],
+            "excluded_products": [str(x).strip().upper() for x in parsed.get("excluded_products", []) if str(x).strip()],
+            "allowed_products": [str(x).strip().upper() for x in parsed.get("allowed_products", []) if str(x).strip()],
+        }
+    except Exception:
+        return default_cfg
+
+
+def save_scheme_eligibility_config(
+    con: sqlite3.Connection,
+    *,
+    excluded_brands: list[str] | tuple[str, ...] | None = None,
+    excluded_companies: list[str] | None = None,
+    allowed_companies: list[str] | None = None,
+    excluded_products: list[str] | None = None,
+    allowed_products: list[str] | None = None,
+    updated_by: str = "",
+) -> dict[str, list[str]]:
+    """Save offer/scheme eligibility rules and trigger cloud sync."""
+    _ensure_scheme_eligibility_table(con)
+    cfg = {
+        "excluded_brands": sorted({str(x).strip().upper() for x in (excluded_brands if excluded_brands is not None else DEFAULT_EXCLUDED_SCHEME_BRANDS) if str(x).strip()}),
+        "excluded_companies": sorted({str(x).strip() for x in (excluded_companies or []) if str(x).strip()}),
+        "allowed_companies": sorted({str(x).strip() for x in (allowed_companies or []) if str(x).strip()}),
+        "excluded_products": sorted({str(x).strip().upper() for x in (excluded_products or []) if str(x).strip()}),
+        "allowed_products": sorted({str(x).strip().upper() for x in (allowed_products or []) if str(x).strip()}),
+    }
+    now = datetime.now().isoformat(timespec="seconds")
+    con.execute(
+        """INSERT INTO scheme_eligibility_config(id, config_json, updated_at, updated_by)
+           VALUES (1, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+               config_json = excluded.config_json,
+               updated_at = excluded.updated_at,
+               updated_by = excluded.updated_by""",
+        (json.dumps(cfg), now, str(updated_by or "")),
+    )
+    con.commit()
+    try:
+        from core.cloud_sync import trigger_cloud_sync_async
+
+        row = con.execute("PRAGMA database_list").fetchone()
+        db_file = str(row[2] or "").strip() if row and len(row) >= 3 else ""
+        if db_file and db_file != ":memory:":
+            trigger_cloud_sync_async(db_file)
+    except Exception:
+        pass
+    return cfg
+
+
+def is_product_scheme_eligible(
+    company: str,
+    product_code: str,
+    product_name: str,
+    cfg: dict[str, list[str]],
+) -> bool:
+    """Determine if a product is eligible for offers/schemes under server policy."""
+    comp_u = str(company or "").strip().upper()
+    pcode_u = str(product_code or "").strip().upper()
+    pname_u = str(product_name or "").strip().upper()
+
+    if pcode_u in set(cfg.get("excluded_products", [])):
+        return False
+    if comp_u in {c.upper() for c in cfg.get("excluded_companies", [])}:
+        return False
+
+    allowed_comps = {c.upper() for c in cfg.get("allowed_companies", [])}
+    allowed_prods = set(cfg.get("allowed_products", []))
+    if allowed_comps or allowed_prods:
+        if pcode_u in allowed_prods or comp_u in allowed_comps:
+            return True
+        return False
+
+    for kw in cfg.get("excluded_brands", []):
+        k = str(kw or "").strip().upper()
+        if k and (k in comp_u or k in pname_u):
+            return False
+    return True
 
 from core.inventory_intelligence import (
     compute_item_profitability,
@@ -246,6 +366,20 @@ def forecast_mr_customer_worth(
     recent_months = set(all_months[-3:]) if len(all_months) >= 3 else set(all_months)
     prior_months = set(all_months[:-3]) if len(all_months) > 3 else set()
 
+    scheme_cfg = get_scheme_eligibility_config(con)
+    elig_prods = (
+        scoped.groupby(["company", "product_code", "product_name"], as_index=False)["actual_sale_value"]
+        .sum()
+        .sort_values("actual_sale_value", ascending=False)
+    )
+    elig_mask = [
+        is_product_scheme_eligible(r["company"], r["product_code"], r["product_name"], scheme_cfg)
+        for _, r in elig_prods.iterrows()
+    ]
+    elig_df = elig_prods[elig_mask]
+    top_elig_names = [str(x) for x in elig_df["product_name"].head(3).tolist() if str(x).strip()]
+    elig_skus_label = ", ".join(top_elig_names)
+
     rows: list[dict] = []
     for ccode, grp in lines.groupby("customer_code"):
         first = grp.iloc[0]
@@ -279,6 +413,17 @@ def forecast_mr_customer_worth(
             persona = "Developing / Seasonal Buyer"
             invest = "Selective — Trial Pitch"
 
+        if not elig_skus_label:
+            scheme_rec = "No Scheme — Excluded Brand/Company Policy"
+        elif persona == "At-Risk / Declining":
+            scheme_rec = "Win-Back 3–5% Voucher or Overdue-Linked 10+1 on eligible SKUs"
+        elif persona == "High-Value Growth Partner":
+            scheme_rec = "Quarterly 2–3% Turnover Rebate or 20+2 Free Goods on eligible SKUs"
+        elif persona == "Steady Core Chemist":
+            scheme_rec = "Basket Combo (+1.5% on 5+ SKUs) or Half-Scheme (5+0.5) on eligible SKUs"
+        else:
+            scheme_rec = "Starter Trial (5+1) or 1–2% Prompt-Pay UPI Discount on eligible SKUs"
+
         rows.append(
             {
                 "customer_code": str(ccode),
@@ -294,6 +439,8 @@ def forecast_mr_customer_worth(
                 "trend_pct": round(trend_pct, 1),
                 "customer_persona": persona,
                 "investment_priority": invest,
+                "suggested_scheme": scheme_rec,
+                "eligible_scheme_skus": elig_skus_label,
             }
         )
 

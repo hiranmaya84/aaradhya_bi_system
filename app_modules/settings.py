@@ -343,6 +343,74 @@ def render_settings_admin_section(
                             )
                             st.rerun()
 
+                st.markdown("**Offer & Scheme Eligibility (Companies & Products)**")
+                from core.database import get_app_paths as _get_app_paths, load_snapshots as _load_snaps
+                from core.inventory_intelligence import load_company_product_catalog as _load_cat
+                from core.mr_intelligence import (
+                    get_scheme_eligibility_config,
+                    save_scheme_eligibility_config,
+                )
+
+                sch_cfg = get_scheme_eligibility_config(con)
+                _sn = _load_snaps(con)
+                _cat_comps: list[str] = []
+                _cat_prod_opts: dict[str, str] = {}
+                if not _sn.empty:
+                    _sk = str(_sn.iloc[0]["snapshot_key"])
+                    _cat_df = _load_cat(con, _sk, archive_dir=_get_app_paths()["archive_dir"])
+                    if not _cat_df.empty:
+                        _cat_comps = sorted(_cat_df["company"].dropna().astype(str).unique().tolist())
+                        for _, _pr in _cat_df[["product_code", "product_name"]].drop_duplicates("product_code").iterrows():
+                            _pc = str(_pr["product_code"]).strip().upper()
+                            _pn = str(_pr["product_name"]).strip()
+                            _cat_prod_opts[f"{_pn} ({_pc})"] = _pc
+
+                with st.form("scheme_eligibility_form"):
+                    ex_brands_txt = st.text_input(
+                        "Excluded brand keywords (comma-separated — no offers/schemes)",
+                        value=", ".join(sch_cfg.get("excluded_brands", [])),
+                        key="sch_ex_brands",
+                    )
+                    all_c_opts = sorted(set(_cat_comps) | set(sch_cfg.get("allowed_companies", [])) | set(sch_cfg.get("excluded_companies", [])))
+                    allow_comps = st.multiselect(
+                        "Allowed companies only (optional — leave empty to allow all non-excluded)",
+                        all_c_opts,
+                        default=[c for c in sch_cfg.get("allowed_companies", []) if c in all_c_opts],
+                        key="sch_allow_comps",
+                    )
+                    ex_comps = st.multiselect(
+                        "Additional excluded companies",
+                        all_c_opts,
+                        default=[c for c in sch_cfg.get("excluded_companies", []) if c in all_c_opts],
+                        key="sch_ex_comps",
+                    )
+                    _lbl_by_code = {v: k for k, v in _cat_prod_opts.items()}
+                    allow_prod_lbls = st.multiselect(
+                        "Allowed products only (optional — leave empty to allow all non-excluded)",
+                        list(_cat_prod_opts.keys()),
+                        default=[_lbl_by_code[c] for c in sch_cfg.get("allowed_products", []) if c in _lbl_by_code],
+                        key="sch_allow_prods",
+                    )
+                    ex_prod_lbls = st.multiselect(
+                        "Excluded products (no offers/schemes)",
+                        list(_cat_prod_opts.keys()),
+                        default=[_lbl_by_code[c] for c in sch_cfg.get("excluded_products", []) if c in _lbl_by_code],
+                        key="sch_ex_prods",
+                    )
+                    if st.form_submit_button("Save offer/scheme eligibility"):
+                        ex_brands_list = [x.strip().upper() for x in ex_brands_txt.split(",") if x.strip()]
+                        save_scheme_eligibility_config(
+                            con,
+                            excluded_brands=ex_brands_list,
+                            excluded_companies=ex_comps,
+                            allowed_companies=allow_comps,
+                            excluded_products=[_cat_prod_opts[l] for l in ex_prod_lbls if l in _cat_prod_opts],
+                            allowed_products=[_cat_prod_opts[l] for l in allow_prod_lbls if l in _cat_prod_opts],
+                            updated_by=actor,
+                        )
+                        st.session_state["settings_msg"] = "Saved offer & scheme eligibility rules."
+                        st.rerun()
+
                 st.markdown("**Reset / change user password**")
                 with st.form("change_password_form", clear_on_submit=True):
                     pw_user = st.selectbox(

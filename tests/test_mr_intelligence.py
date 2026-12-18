@@ -243,5 +243,27 @@ def test_mr_mobile_login_and_bootstrap_pack(tmp_path: Path):
         assert xl_df.iloc[0]["Closing qty"] == 10.0
         xl_bytes = export_mr_stock_excel_bytes(con, "s1", ["CIPLA"])
         assert len(xl_bytes) > 500
+
+        # Scheme eligibility: default excludes Livin, Aimil, Jupitor, Himalaya, Seamark, Dabur
+        from core.mr_intelligence import (
+            get_scheme_eligibility_config,
+            is_product_scheme_eligible,
+            save_scheme_eligibility_config,
+        )
+
+        def_cfg = get_scheme_eligibility_config(con)
+        assert is_product_scheme_eligible("LIVIN FORMULATIONS", "X1", "LIVINAC P", def_cfg) is False
+        assert is_product_scheme_eligible("AIMIL PHARMA", "X2", "NEERI", def_cfg) is False
+        assert is_product_scheme_eligible("JUPITOR", "X3", "JUP TAB", def_cfg) is False
+        assert is_product_scheme_eligible("HIMALAYA", "X4", "LIV 52", def_cfg) is False
+        assert is_product_scheme_eligible("SEAMARK", "X5", "SEA CAP", def_cfg) is False
+        assert is_product_scheme_eligible("DABUR", "X6", "CHYAWAN", def_cfg) is False
+        assert is_product_scheme_eligible("CIPLA", "P1", "Cipla Tab 10", def_cfg) is True
+        assert "Basket Combo" in mr_pack["customer_forecasts"][0]["suggested_scheme"]
+
+        # Server override: restrict allowed_companies to SUN only -> CIPLA excluded
+        save_scheme_eligibility_config(con, allowed_companies=["SUN"], updated_by="admin1")
+        cust_fc2 = forecast_mr_customer_worth(con, "s1", ["CIPLA"])
+        assert cust_fc2.iloc[0]["suggested_scheme"].startswith("No Scheme")
     finally:
         con.close()

@@ -1476,6 +1476,17 @@ def _migration_27_v31_product_photos(con: sqlite3.Connection) -> None:
     )
 
 
+def _migration_28_v31_scheme_eligibility(con: sqlite3.Connection) -> None:
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS scheme_eligibility_config (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            config_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            updated_by TEXT NOT NULL DEFAULT ''
+        )"""
+    )
+
+
 MIGRATIONS: list[tuple[int, str, callable]] = [
     (1, "v1.5 baseline tables and query indexes", _migration_1_v15_baseline_indexes),
     (2, "v1.6 phase 2 normalized master/lines and audit tables", _migration_2_v16_phase2_tables),
@@ -1504,6 +1515,7 @@ MIGRATIONS: list[tuple[int, str, callable]] = [
     (25, "v3.1 MR role company assignments", _migration_25_v31_mr_company_assignments),
     (26, "v3.1 MR role optional supplier scope", _migration_26_v31_mr_supplier_scope),
     (27, "v3.1 product photos table", _migration_27_v31_product_photos),
+    (28, "v3.1 scheme eligibility config", _migration_28_v31_scheme_eligibility),
 ]
 
 

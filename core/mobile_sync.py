@@ -500,6 +500,8 @@ def _build_mr_pack(
                         "trend_pct": round(float(r.get("trend_pct") or 0.0), 1),
                         "customer_persona": str(r.get("customer_persona") or ""),
                         "investment_priority": str(r.get("investment_priority") or ""),
+                        "suggested_scheme": str(r.get("suggested_scheme") or ""),
+                        "eligible_scheme_skus": str(r.get("eligible_scheme_skus") or ""),
                     }
                 )
 

@@ -179,6 +179,8 @@ def render_mr_portal_tab(
                     "projected_yearly_worth": st.column_config.NumberColumn("Yearly Worth", format="₹%.2f"),
                     "recent_3m_avg": st.column_config.NumberColumn("Recent 3m Avg", format="₹%.2f"),
                     "trend_pct": st.column_config.NumberColumn("Trend %", format="%.1f%%"),
+                    "suggested_scheme": st.column_config.TextColumn("Suggested Offer / Scheme"),
+                    "eligible_scheme_skus": st.column_config.TextColumn("Eligible Scheme SKUs"),
                 },
                 width="stretch",
                 height=380,

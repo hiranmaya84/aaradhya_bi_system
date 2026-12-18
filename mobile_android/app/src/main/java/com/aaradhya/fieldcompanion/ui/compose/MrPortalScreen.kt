@@ -768,6 +768,17 @@ private fun MrCustomerForecastCard(item: MrCustomerForecastItem, onClick: () -> 
                 }
             }
             Spacer(Modifier.height(6.dp))
+            if (item.suggestedScheme.isNotBlank()) {
+                val excluded = item.suggestedScheme.startsWith("No Scheme", ignoreCase = true)
+                Text(
+                    text = "Offer: ${item.suggestedScheme}" +
+                        if (item.eligibleSchemeSkus.isNotBlank()) " (${item.eligibleSchemeSkus})" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = if (excluded) MaterialTheme.colorScheme.onSurfaceVariant else AaradhyaPalette.Teal
+                )
+                Spacer(Modifier.height(4.dp))
+            }
             Text(
                 text = "Tap to view purchased products · ${item.daysSinceLastOrder}d ago",
                 style = MaterialTheme.typography.bodySmall,
