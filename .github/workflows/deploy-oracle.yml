@@ -46,4 +46,5 @@ jobs:
             cd deploy/oracle
             sudo AARADHYA_DOMAIN='${TARGET_DOMAIN}' docker compose up -d --build
             sudo docker image prune -f >/dev/null 2>&1 || true
+            sudo docker builder prune -af --filter "until=24h" >/dev/null 2>&1 || true
           "

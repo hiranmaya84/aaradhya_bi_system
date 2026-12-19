@@ -1,5 +1,6 @@
 package com.aaradhya.fieldcompanion.ui
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -7,6 +8,7 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -19,21 +21,22 @@ import com.aaradhya.fieldcompanion.model.CatalogSkuItem
 import com.aaradhya.fieldcompanion.network.ApiClient
 import com.aaradhya.fieldcompanion.ui.compose.TodayDashboardScreen
 import com.aaradhya.fieldcompanion.ui.theme.AaradhyaTheme
-import com.google.android.material.snackbar.Snackbar
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 
 class TodayDashboardFragment : Fragment() {
     private var tick by mutableIntStateOf(0)
     private val repoListener: () -> Unit = { activity?.runOnUiThread { tick++ } }
-    private var pendingPhotoSku: CatalogSkuItem? = null
     private val ioExec = Executors.newSingleThreadExecutor()
 
     private val pickImageLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        val sku = pendingPhotoSku
-        pendingPhotoSku = null
-        if (uri != null && sku != null) {
-            uploadSelectedPhoto(uri, sku)
+        val ctx = context ?: return@registerForActivityResult
+        val sp = ctx.getSharedPreferences("pending_photo_pick", Context.MODE_PRIVATE)
+        val code = sp.getString("code", null)
+        val name = sp.getString("name", null) ?: code ?: ""
+        sp.edit().clear().apply()
+        if (uri != null && !code.isNullOrBlank()) {
+            uploadSelectedPhoto(uri, code, name)
         }
     }
 
@@ -61,7 +64,12 @@ class TodayDashboardFragment : Fragment() {
                         isSyncing = repo?.isSyncing == true,
                         onSyncNow = { repo?.syncNow() },
                         onPickPhotoForSku = { sku ->
-                            pendingPhotoSku = sku
+                            requireContext()
+                                .getSharedPreferences("pending_photo_pick", Context.MODE_PRIVATE)
+                                .edit()
+                                .putString("code", sku.productCode)
+                                .putString("name", sku.productName)
+                                .apply()
                             pickImageLauncher.launch("image/*")
                         },
                         onDeletePhotoForSku = { sku -> deleteSkuPhoto(sku) },
@@ -81,14 +89,14 @@ class TodayDashboardFragment : Fragment() {
         }
     }
 
-    private fun uploadSelectedPhoto(uri: Uri, sku: CatalogSkuItem) {
+    private fun uploadSelectedPhoto(uri: Uri, productCode: String, productName: String) {
         val act = activity as? MainActivity ?: return
         val repo = act.repo
         val url = repo.prefs.serverUrl
         val tok = repo.prefs.token
         if (url.isBlank() || tok.isNullOrBlank()) return
 
-        Snackbar.make(act.findViewById(android.R.id.content), "Uploading photo for ${sku.productName}...", Snackbar.LENGTH_SHORT).show()
+        Toast.makeText(act, "Uploading photo for $productName...", Toast.LENGTH_SHORT).show()
         ioExec.execute {
             val bytes = try {
                 act.contentResolver.openInputStream(uri)?.use { stream ->
@@ -114,24 +122,24 @@ class TodayDashboardFragment : Fragment() {
             }
             if (bytes == null || bytes.isEmpty()) {
                 act.runOnUiThread {
-                    Snackbar.make(act.findViewById(android.R.id.content), "Could not read selected image.", Snackbar.LENGTH_SHORT).show()
+                    Toast.makeText(act, "Could not read selected image.", Toast.LENGTH_LONG).show()
                 }
                 return@execute
             }
             val (ok, err) = ApiClient().uploadProductPhoto(
                 serverUrl = url,
                 token = tok,
-                productCode = sku.productCode,
-                productName = sku.productName,
+                productCode = productCode,
+                productName = productName,
                 mimeType = "image/jpeg",
                 imageBytes = bytes
             )
             act.runOnUiThread {
                 if (ok) {
-                    Snackbar.make(act.findViewById(android.R.id.content), "Photo saved for ${sku.productName}. Syncing...", Snackbar.LENGTH_SHORT).show()
+                    Toast.makeText(act, "Photo saved for $productName. Syncing...", Toast.LENGTH_SHORT).show()
                     repo.syncNow()
                 } else {
-                    Snackbar.make(act.findViewById(android.R.id.content), "Upload failed: ${err ?: "Error"}", Snackbar.LENGTH_LONG).show()
+                    Toast.makeText(act, "Upload failed: ${err ?: "Error"}", Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -148,10 +156,10 @@ class TodayDashboardFragment : Fragment() {
             val (ok, err) = ApiClient().deleteProductPhoto(url, tok, sku.productCode)
             act.runOnUiThread {
                 if (ok) {
-                    Snackbar.make(act.findViewById(android.R.id.content), "Removed photo for ${sku.productName}.", Snackbar.LENGTH_SHORT).show()
+                    Toast.makeText(act, "Removed photo for ${sku.productName}.", Toast.LENGTH_SHORT).show()
                     repo.syncNow()
                 } else {
-                    Snackbar.make(act.findViewById(android.R.id.content), "Remove failed: ${err ?: "Error"}", Snackbar.LENGTH_LONG).show()
+                    Toast.makeText(act, "Remove failed: ${err ?: "Error"}", Toast.LENGTH_LONG).show()
                 }
             }
         }
