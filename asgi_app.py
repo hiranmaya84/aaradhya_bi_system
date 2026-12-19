@@ -740,25 +740,62 @@ async def api_mobile_search_product_images(request: Request):
         q = str(request.query_params.get("q") or "").strip()
         if not q:
             return JSONResponse({"urls": []})
+        import html as _html
         import re
         import urllib.parse
         import urllib.request
 
-        enc_q = urllib.parse.quote(q)
+        q_expanded = re.sub(r"\bTAB\b", "tablet", q, flags=re.I)
+        q_expanded = re.sub(r"\bCAP\b", "capsule", q_expanded, flags=re.I)
+        q_expanded = re.sub(r"\bSYP\b", "syrup", q_expanded, flags=re.I)
+        q_expanded = re.sub(r"\bSUSP\b", "suspension", q_expanded, flags=re.I)
+        q_expanded = re.sub(r"\bINJ\b", "injection", q_expanded, flags=re.I)
+        q_expanded = re.sub(r"\bOINT\b", "ointment", q_expanded, flags=re.I)
+        search_q = f"{q_expanded} medicine"
+
+        enc_q = urllib.parse.quote(search_q)
         req = urllib.request.Request(
             f"https://www.bing.com/images/search?q={enc_q}&form=HDRSC2",
             headers={
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36"
             },
         )
-        html = urllib.request.urlopen(req, timeout=12).read().decode("utf-8", "ignore")
-        urls = re.findall(r'murl&quot;:&quot;(https?://[^&]+?)&quot;', html)
+        raw_html = urllib.request.urlopen(req, timeout=12).read().decode("utf-8", "ignore")
+
+        stop_tokens = {
+            "TAB", "TABLET", "TABLETS", "CAP", "CAPSULE", "CAPSULES", "SYP", "SYRUP",
+            "SUSP", "SUSPENSION", "INJ", "INJECTION", "OINT", "OINTMENT", "GEL",
+            "DROP", "DROPS", "CREAM", "LOTION", "POWDER", "MEDICINE", "PHARMA",
+        }
+        brand_tokens = [
+            w.upper()
+            for w in re.findall(r"[A-Za-z]{3,}", q)
+            if w.upper() not in stop_tokens
+        ]
+        bad_domains = (
+            "unsplash.com", "pexels.com", "pixabay.com", "shutterstock.com",
+            "dreamstime.com", "123rf.com", "istockphoto.com", "freepik.com",
+            "pinimg.com", "wikimedia.org", "fandango.com",
+        )
+
         seen: set[str] = set()
         out: list[str] = []
-        for u in urls:
-            if u not in seen:
-                seen.add(u)
-                out.append(u)
+        for m_str in re.findall(r'class="iusc"[^>]*m="([^"]+)"', raw_html):
+            try:
+                obj = json.loads(_html.unescape(m_str))
+            except Exception:
+                continue
+            u = str(obj.get("murl") or "").strip()
+            if not u.startswith("http") or u in seen:
+                continue
+            u_low = u.lower()
+            if any(bd in u_low for bd in bad_domains):
+                continue
+            haystack = f"{obj.get('t', '')} {obj.get('purl', '')} {u}".upper()
+            if brand_tokens and not any(tok in haystack for tok in brand_tokens):
+                continue
+            seen.add(u)
+            out.append(u)
             if len(out) >= 12:
                 break
         return JSONResponse({"urls": out})

@@ -440,7 +440,13 @@ private fun OnlinePhotoSearchDialog(
                 }
                 if (searching) {
                     Text("Searching online images...", style = MaterialTheme.typography.bodySmall)
-                } else if (results.isNotEmpty()) {
+                } else if (results.isEmpty()) {
+                    Text(
+                        text = "No matching online product photos found. Try searching the generic composition, paste an image URL above, or use Camera / Device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
