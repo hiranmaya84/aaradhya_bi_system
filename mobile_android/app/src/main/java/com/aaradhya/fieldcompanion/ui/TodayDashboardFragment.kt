@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.core.content.FileProvider
 import androidx.fragment.app.Fragment
 import com.aaradhya.fieldcompanion.R
 import com.aaradhya.fieldcompanion.model.CatalogSkuItem
@@ -22,6 +23,7 @@ import com.aaradhya.fieldcompanion.network.ApiClient
 import com.aaradhya.fieldcompanion.ui.compose.TodayDashboardScreen
 import com.aaradhya.fieldcompanion.ui.theme.AaradhyaTheme
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.concurrent.Executors
 
 class TodayDashboardFragment : Fragment() {
@@ -37,6 +39,18 @@ class TodayDashboardFragment : Fragment() {
         sp.edit().clear().apply()
         if (uri != null && !code.isNullOrBlank()) {
             uploadSelectedPhoto(uri, code, name)
+        }
+    }
+
+    private val takePictureLauncher = registerForActivityResult(ActivityResultContracts.TakePicture()) { success: Boolean ->
+        val ctx = context ?: return@registerForActivityResult
+        val sp = ctx.getSharedPreferences("pending_photo_pick", Context.MODE_PRIVATE)
+        val code = sp.getString("code", null)
+        val name = sp.getString("name", null) ?: code ?: ""
+        val uriStr = sp.getString("cam_uri", null)
+        sp.edit().clear().apply()
+        if (success && !code.isNullOrBlank() && !uriStr.isNullOrBlank()) {
+            uploadSelectedPhoto(Uri.parse(uriStr), code, name)
         }
     }
 
@@ -72,6 +86,22 @@ class TodayDashboardFragment : Fragment() {
                                 .apply()
                             pickImageLauncher.launch("image/*")
                         },
+                        onTakeCameraPhotoForSku = { sku ->
+                            val ctx = requireContext()
+                            val camDir = File(ctx.cacheDir, "reports").apply { mkdirs() }
+                            val camFile = File(camDir, "cam_capture.jpg")
+                            val camUri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", camFile)
+                            ctx.getSharedPreferences("pending_photo_pick", Context.MODE_PRIVATE)
+                                .edit()
+                                .putString("code", sku.productCode)
+                                .putString("name", sku.productName)
+                                .putString("cam_uri", camUri.toString())
+                                .apply()
+                            takePictureLauncher.launch(camUri)
+                        },
+                        onUploadPhotoUrlForSku = { sku, imgUrl ->
+                            uploadPhotoFromUrl(sku, imgUrl)
+                        },
                         onDeletePhotoForSku = { sku -> deleteSkuPhoto(sku) },
                         onStartVisitForChemist = { code ->
                             if (code.isNotBlank()) {
@@ -84,6 +114,33 @@ class TodayDashboardFragment : Fragment() {
                         onOpenTasks = { act?.openLedgerOrTasks(initialSubTab = 1) },
                         onOpenServerSheet = { act?.openServerSheet() }
                     )
+                }
+            }
+        }
+    }
+
+    private fun uploadPhotoFromUrl(sku: CatalogSkuItem, imageUrl: String) {
+        val act = activity as? MainActivity ?: return
+        val repo = act.repo
+        val url = repo.prefs.serverUrl
+        val tok = repo.prefs.token
+        if (url.isBlank() || tok.isNullOrBlank()) return
+
+        Toast.makeText(act, "Downloading & saving online photo...", Toast.LENGTH_SHORT).show()
+        ioExec.execute {
+            val (ok, err) = ApiClient().uploadProductPhotoFromUrl(
+                serverUrl = url,
+                token = tok,
+                productCode = sku.productCode,
+                productName = sku.productName,
+                imageUrl = imageUrl
+            )
+            act.runOnUiThread {
+                if (ok) {
+                    Toast.makeText(act, "Photo saved for ${sku.productName}. Syncing...", Toast.LENGTH_SHORT).show()
+                    repo.syncNow()
+                } else {
+                    Toast.makeText(act, "Online upload failed: ${err ?: "Error"}", Toast.LENGTH_LONG).show()
                 }
             }
         }

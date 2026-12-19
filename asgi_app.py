@@ -661,12 +661,26 @@ async def api_mobile_product_photo(request: Request):
             raw_body = await request.body()
             if ctype == "application/json":
                 import base64
+                import urllib.request
 
                 payload = json.loads(raw_body.decode("utf-8"))
-                img_bytes = base64.b64decode(str(payload.get("image_base64") or ""))
+                img_url = str(payload.get("image_url") or "").strip()
+                if img_url:
+                    if not img_url.lower().startswith(("http://", "https://")):
+                        return JSONResponse({"error": "Invalid image_url."}, status_code=400)
+                    req_u = urllib.request.Request(
+                        img_url,
+                        headers={"User-Agent": "Mozilla/5.0 (compatible; AaradhyaBI/1.0)"},
+                    )
+                    with urllib.request.urlopen(req_u, timeout=20) as r_u:
+                        img_bytes = r_u.read(8 * 1024 * 1024)
+                        u_ct = str(r_u.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                        ctype = u_ct if u_ct.startswith("image/") else "image/jpeg"
+                else:
+                    img_bytes = base64.b64decode(str(payload.get("image_base64") or ""))
+                    ctype = str(payload.get("mime_type") or "image/jpeg").strip()
                 pname = str(payload.get("product_name") or pname).strip()
                 fname = str(payload.get("filename") or fname).strip()
-                ctype = str(payload.get("mime_type") or "image/jpeg").strip()
             else:
                 img_bytes = raw_body
                 if not ctype.startswith("image/"):
@@ -714,6 +728,44 @@ async def api_mobile_product_photo(request: Request):
         con.close()
 
 
+async def api_mobile_search_product_images(request: Request):
+    token = _extract_bearer(request)
+    con = _open_db()
+    try:
+        user = validate_mobile_token(con, token)
+        if not user:
+            return JSONResponse({"error": "Unauthorized or expired session token."}, status_code=401)
+        q = str(request.query_params.get("q") or "").strip()
+        if not q:
+            return JSONResponse({"urls": []})
+        import re
+        import urllib.parse
+        import urllib.request
+
+        enc_q = urllib.parse.quote(q)
+        req = urllib.request.Request(
+            f"https://www.bing.com/images/search?q={enc_q}&form=HDRSC2",
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36"
+            },
+        )
+        html = urllib.request.urlopen(req, timeout=12).read().decode("utf-8", "ignore")
+        urls = re.findall(r'murl&quot;:&quot;(https?://[^&]+?)&quot;', html)
+        seen: set[str] = set()
+        out: list[str] = []
+        for u in urls:
+            if u not in seen:
+                seen.add(u)
+                out.append(u)
+            if len(out) >= 12:
+                break
+        return JSONResponse({"urls": out})
+    except Exception as exc:
+        return JSONResponse({"urls": [], "error": str(exc)})
+    finally:
+        con.close()
+
+
 def build_mobile_routes() -> list[Route]:
     return [
         Route("/mobile", mobile_redirect, methods=["GET"]),
@@ -735,6 +787,7 @@ def build_mobile_routes() -> list[Route]:
         Route("/api/mobile/bootstrap", api_mobile_bootstrap, methods=["GET"]),
         Route("/api/mobile/mr-report.xlsx", api_mobile_mr_report_xlsx, methods=["GET"]),
         Route("/api/mobile/product-photo/{product_code}", api_mobile_product_photo, methods=["GET", "POST", "DELETE"]),
+        Route("/api/mobile/search-product-images", api_mobile_search_product_images, methods=["GET"]),
         Route("/api/mobile/catalog", api_mobile_catalog, methods=["GET"]),
         Route("/api/mobile/attachment/{kind}/{rec_id}", api_mobile_attachment, methods=["GET"]),
         Route("/api/mobile/ledger/{account_code}", api_mobile_ledger_detail, methods=["GET"]),

@@ -478,6 +478,34 @@ class ApiClient {
         }
     }
 
+    fun uploadProductPhotoFromUrl(
+        serverUrl: String,
+        token: String,
+        productCode: String,
+        productName: String,
+        imageUrl: String
+    ): Pair<Boolean, String?> {
+        val enc = URLEncoder.encode(productCode.trim().uppercase(), "UTF-8")
+        val body = JSONObject()
+            .put("product_name", productName)
+            .put("image_url", imageUrl.trim())
+            .toString()
+        val res = request("POST", "$serverUrl/api/mobile/product-photo/$enc", body, token, null)
+        return if (res.statusCode in 200..299) true to null else false to (res.error ?: "HTTP ${res.statusCode}")
+    }
+
+    fun searchProductImagesOnline(serverUrl: String, token: String, query: String): List<String> {
+        val enc = URLEncoder.encode(query.trim(), "UTF-8")
+        val res = request("GET", "$serverUrl/api/mobile/search-product-images?q=$enc", null, token, null)
+        if (res.statusCode !in 200..299) return emptyList()
+        return try {
+            val arr = JSONObject(res.body).optJSONArray("urls") ?: return emptyList()
+            List(arr.length()) { idx -> arr.optString(idx) }.filter { it.startsWith("http") }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     fun fetchPartyLedger(serverUrl: String, token: String, accountCode: String): ApiResult {
         val enc = URLEncoder.encode(accountCode, "UTF-8")
         return request("GET", "$serverUrl/api/mobile/ledger/$enc", null, token, null)

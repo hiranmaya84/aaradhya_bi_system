@@ -66,6 +66,8 @@ fun TodayDashboardScreen(
     isSyncing: Boolean,
     onSyncNow: () -> Unit,
     onPickPhotoForSku: ((CatalogSkuItem) -> Unit)? = null,
+    onTakeCameraPhotoForSku: ((CatalogSkuItem) -> Unit)? = null,
+    onUploadPhotoUrlForSku: ((CatalogSkuItem, String) -> Unit)? = null,
     onDeletePhotoForSku: ((CatalogSkuItem) -> Unit)? = null,
     onStartVisitForChemist: (String) -> Unit,
     onOpenChemists: () -> Unit,
@@ -341,6 +343,8 @@ fun TodayDashboardScreen(
             token = token,
             canManagePhotos = canManagePhotos,
             onPickPhotoForSku = onPickPhotoForSku,
+            onTakeCameraPhotoForSku = onTakeCameraPhotoForSku,
+            onUploadPhotoUrlForSku = onUploadPhotoUrlForSku,
             onDeletePhotoForSku = onDeletePhotoForSku,
             onDismiss = { showCatalogDialog = false }
         )

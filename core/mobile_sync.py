@@ -1387,7 +1387,7 @@ def build_mobile_bootstrap_payload(
 
     eff_arch = archive_dir or get_app_paths()["archive_dir"]
     ensure_commercial_catalog(con, eff_arch, sel)
-    cat_df = load_commercial_catalog(con, key, limit=800)
+    cat_df = load_commercial_catalog(con, key, limit=50000)
     near_exp_by_code: dict[str, str] = {}
     disc_by_code: dict[str, tuple[float, str]] = {}
     for ne in near_exp:
