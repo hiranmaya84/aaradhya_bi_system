@@ -296,14 +296,14 @@ class ChemistsFragment : Fragment() {
             if (item.whatsappNumber.isNotBlank()) {
                 append("WhatsApp: ${item.whatsappNumber}\n")
             }
-            append("Segment: ${item.segment.ifBlank { "-" }} â€¢ Days since order: ${item.daysSince}\n")
+            append("Segment: ${item.segment.ifBlank { "-" }} \u2022 Days since order: ${item.daysSince}\n")
             append("Total Sales: ${MobileDbHelper.formatInr(item.totalSales)}\n")
             val (rwTier, rwNextAmt) = FieldOpsCalculator.calcRewardStatus(item.totalSales)
             val delivCnt = item.rewardDeliveredTiers.size
             val rwLine = if (rwTier >= 20) {
-                "Reward Gifts: 20/20 Unlocked ($delivCnt Delivered â€¢ â‚¹20L Max Tier)"
+                "Reward Gifts: 20/20 Unlocked ($delivCnt Delivered \u2022 \u20B920L Max Tier)"
             } else {
-                "Reward Gifts: $rwTier/20 Unlocked ($delivCnt Delivered â€¢ ${MobileDbHelper.formatInr(rwNextAmt)} to â‚¹${rwTier + 1}L Gift)"
+                "Reward Gifts: $rwTier/20 Unlocked ($delivCnt Delivered \u2022 ${MobileDbHelper.formatInr(rwNextAmt)} to \u20B9${rwTier + 1}L Gift)"
             }
             append("$rwLine\n")
             append("Overdue: $ovText\n")
@@ -701,7 +701,7 @@ class ChemistsFragment : Fragment() {
             openBills.forEach { b ->
                 val ref = b.vcn.ifBlank { b.voucher }
                 val cb = android.widget.CheckBox(requireContext()).apply {
-                    text = "$ref (${b.overdueDays}d) â€¢ ${MobileDbHelper.formatInr(b.outstandingBalance)}"
+                    text = "$ref (${b.overdueDays}d) \u2022 ${MobileDbHelper.formatInr(b.outstandingBalance)}"
                     textSize = 12.5f
                     setOnCheckedChangeListener { _, isChecked ->
                         if (isChecked) selectedBills[ref] = b.outstandingBalance else selectedBills.remove(ref)
@@ -842,7 +842,7 @@ class ChemistsFragment : Fragment() {
             val ctx = holder.b.root.context
             holder.b.tvChemistName.text = c.customerName
             holder.b.tvChemistMeta.text =
-                "${c.code} â€¢ ${c.city.ifBlank { "-" }} / ${c.area.ifBlank { "-" }} â€¢ Rep: ${c.assignedRep}"
+                "${c.code} \u2022 ${c.city.ifBlank { "-" }} / ${c.area.ifBlank { "-" }} \u2022 Rep: ${c.assignedRep}"
 
             holder.b.tvTile1Lbl.text = "LAST ORDER"
             holder.b.tvTile1Val.text = "${c.daysSince}d ago"
@@ -870,8 +870,8 @@ class ChemistsFragment : Fragment() {
             holder.b.tvChemistBadge.setTextColor(ContextCompat.getColor(ctx, fg))
             val isAssigned = c.assignedRep.isNotBlank() && c.assignedRep != "Unassigned"
             if (isAssigned) {
-                val nextTxt = if (c.nextVisitDate.isNotBlank()) " â€¢ Next: ${c.nextVisitDate}" else ""
-                val noteSuffix = if (c.assignmentNotes.isNotBlank()) " â€¢ ${c.assignmentNotes}" else ""
+                val nextTxt = if (c.nextVisitDate.isNotBlank()) " \u2022 Next: ${c.nextVisitDate}" else ""
+                val noteSuffix = if (c.assignmentNotes.isNotBlank()) " \u2022 ${c.assignmentNotes}" else ""
                 holder.b.tvCardFooter.text = "Status: ${c.assignmentStatus}$nextTxt$noteSuffix (Tap for actions)"
                 holder.b.tvCardFooter.visibility = View.VISIBLE
             } else {
