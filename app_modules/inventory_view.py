@@ -304,7 +304,7 @@ def render_inventory_intelligence_tab(
         )
 
     with tabs[7]:
-        _render_product_photos_tab(con, prods, actor=actor)
+        _render_product_photos_tab(con, prods, actor=actor, role=str(current_user.get("role", "")))
 
 
 def render_company_product_catalog_dashboard(
@@ -429,8 +429,9 @@ def render_company_product_catalog_dashboard(
         csv_download(disp, "aaradhya_company_product_catalog.csv", "Download Catalog CSV")
 
 
-def _render_product_photos_tab(con, prods: pd.DataFrame, *, actor: str) -> None:
+def _render_product_photos_tab(con, prods: pd.DataFrame, *, actor: str, role: str = "") -> None:
     """Allow uploading, previewing, and deleting photos for each product."""
+    can_manage = bool(role.strip()) and role.strip() not in {"MR", "Sales Representative", "Read-only"}
     st.caption("Upload and manage product photos (stored in the database and synced across restarts).")
     if prods.empty:
         st.info("No products loaded in this snapshot.")
@@ -472,40 +473,43 @@ def _render_product_photos_tab(con, prods: pd.DataFrame, *, actor: str) -> None:
     with c2:
         if existing:
             st.image(existing["image_blob"], caption=f"{sel_name} · Updated {existing['updated_at']}", width=220)
-            if st.button("Remove photo", key=f"del_photo_{sel_code}"):
+            if can_manage and st.button("Remove photo", key=f"del_photo_{sel_code}"):
                 delete_product_photo(con, sel_code)
                 st.success(f"Removed photo for {sel_name}.")
                 st.rerun()
         else:
             st.info("No photo uploaded for this product yet.")
 
-    uploaded = c1.file_uploader(
-        "Upload product photo (PNG, JPG, WEBP)",
-        type=["png", "jpg", "jpeg", "webp"],
-        key=f"up_photo_{sel_code}",
-    )
-    if uploaded is not None:
-        c1.image(uploaded.getvalue(), caption="Preview", width=180)
-        if c1.button("Save product photo", type="primary", key=f"save_photo_{sel_code}"):
-            res = save_product_photo(
-                con,
-                product_code=sel_code,
-                product_name=sel_name,
-                filename=uploaded.name,
-                mime_type=uploaded.type or "image/jpeg",
-                image_bytes=uploaded.getvalue(),
-                updated_by=actor,
-            )
-            log_audit_event(
-                con,
-                actor=actor,
-                action="product_photo_uploaded",
-                entity_type="product",
-                entity_id=sel_code,
-                details={"filename": res["filename"], "size_bytes": res["size_bytes"]},
-            )
-            st.success(f"Saved photo for {sel_name} ({res['size_bytes'] // 1024} KB).")
-            st.rerun()
+    if can_manage:
+        uploaded = c1.file_uploader(
+            "Upload product photo (PNG, JPG, WEBP)",
+            type=["png", "jpg", "jpeg", "webp"],
+            key=f"up_photo_{sel_code}",
+        )
+        if uploaded is not None:
+            c1.image(uploaded.getvalue(), caption="Preview", width=180)
+            if c1.button("Save product photo", type="primary", key=f"save_photo_{sel_code}"):
+                res = save_product_photo(
+                    con,
+                    product_code=sel_code,
+                    product_name=sel_name,
+                    filename=uploaded.name,
+                    mime_type=uploaded.type or "image/jpeg",
+                    image_bytes=uploaded.getvalue(),
+                    updated_by=actor,
+                )
+                log_audit_event(
+                    con,
+                    actor=actor,
+                    action="product_photo_uploaded",
+                    entity_type="product",
+                    entity_id=sel_code,
+                    details={"filename": res["filename"], "size_bytes": res["size_bytes"]},
+                )
+                st.success(f"Saved photo for {sel_name} ({res['size_bytes'] // 1024} KB).")
+                st.rerun()
+    else:
+        c1.info("Photo upload/removal is restricted for MR, Sales Representative, and Read-only roles.")
 
     st.divider()
     all_photos = list_product_photos(con)

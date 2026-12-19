@@ -66,8 +66,8 @@ class TodayDashboardFragment : Fragment() {
                 @Suppress("UNUSED_VARIABLE")
                 val version = tick
                 val repo = act?.repo
-                val role = repo?.getCurrentUser()?.role ?: ""
-                val canManagePhotos = role in setOf("Super Admin", "Administrator", "Sales Manager")
+                val role = repo?.getCurrentUser()?.role?.trim() ?: ""
+                val canManagePhotos = role.isNotEmpty() && role !in setOf("MR", "Sales Representative", "Read-only")
                 AaradhyaTheme {
                     TodayDashboardScreen(
                         pack = repo?.cachedPack,

@@ -653,8 +653,9 @@ async def api_mobile_product_photo(request: Request):
         )
 
         if request.method == "POST":
-            if str(user.get("role", "")) not in {"Super Admin", "Administrator", "Sales Manager"}:
-                return JSONResponse({"error": "Admin or Manager role required to upload product photos."}, status_code=403)
+            role = str(user.get("role", "")).strip()
+            if not role or role in {"MR", "Sales Representative", "Read-only"}:
+                return JSONResponse({"error": "Your role is not permitted to upload product photos."}, status_code=403)
             ctype = str(request.headers.get("Content-Type", "")).split(";")[0].strip().lower()
             pname = str(request.headers.get("X-Product-Name", "")).strip()
             fname = str(request.headers.get("X-Filename", f"{pcode}.jpg")).strip() or f"{pcode}.jpg"
@@ -706,8 +707,9 @@ async def api_mobile_product_photo(request: Request):
             return JSONResponse({"ok": True, **res}, status_code=200)
 
         if request.method == "DELETE":
-            if str(user.get("role", "")) not in {"Super Admin", "Administrator", "Sales Manager"}:
-                return JSONResponse({"error": "Admin or Manager role required."}, status_code=403)
+            role = str(user.get("role", "")).strip()
+            if not role or role in {"MR", "Sales Representative", "Read-only"}:
+                return JSONResponse({"error": "Your role is not permitted to remove product photos."}, status_code=403)
             deleted = delete_product_photo(con, pcode)
             return JSONResponse({"ok": True, "deleted": deleted}, status_code=200)
 
