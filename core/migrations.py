@@ -1487,6 +1487,52 @@ def _migration_28_v31_scheme_eligibility(con: sqlite3.Connection) -> None:
     )
 
 
+def _migration_29_v31_live_ops_dead_stock(con: sqlite3.Connection) -> None:
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS live_ops_plans (
+            plan_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            week_key TEXT UNIQUE NOT NULL,
+            snapshot_key TEXT NOT NULL,
+            generated_at TEXT NOT NULL,
+            trigger_mode TEXT NOT NULL DEFAULT 'Manual Run',
+            showcase_date TEXT NOT NULL,
+            execution_start_date TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'Ready for Saturday Showcase',
+            stuck_sku_count INTEGER NOT NULL DEFAULT 0,
+            total_stuck_value REAL NOT NULL DEFAULT 0.0,
+            mapped_items_count INTEGER NOT NULL DEFAULT 0,
+            approved_by TEXT NOT NULL DEFAULT '',
+            approved_at TEXT NOT NULL DEFAULT ''
+        )"""
+    )
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS live_ops_plan_items (
+            item_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            plan_id INTEGER NOT NULL,
+            product_code TEXT NOT NULL,
+            product_name TEXT NOT NULL,
+            company TEXT NOT NULL,
+            closing_qty REAL NOT NULL,
+            stock_value REAL NOT NULL,
+            days_stuck INTEGER NOT NULL,
+            expiry_bucket TEXT NOT NULL DEFAULT '',
+            customer_code TEXT NOT NULL,
+            customer_name TEXT NOT NULL,
+            assigned_rep TEXT NOT NULL DEFAULT '',
+            customer_persona TEXT NOT NULL DEFAULT '',
+            payment_cycle_profile TEXT NOT NULL DEFAULT '',
+            purchase_affinity TEXT NOT NULL DEFAULT '',
+            selling_strategy TEXT NOT NULL,
+            scheme_eligible INTEGER NOT NULL DEFAULT 1,
+            recommended_qty REAL NOT NULL DEFAULT 0.0,
+            target_value REAL NOT NULL DEFAULT 0.0,
+            assigned_action_id INTEGER,
+            FOREIGN KEY(plan_id) REFERENCES live_ops_plans(plan_id) ON DELETE CASCADE
+        )"""
+    )
+    con.execute("CREATE INDEX IF NOT EXISTS idx_live_ops_items_plan ON live_ops_plan_items(plan_id)")
+
+
 MIGRATIONS: list[tuple[int, str, callable]] = [
     (1, "v1.5 baseline tables and query indexes", _migration_1_v15_baseline_indexes),
     (2, "v1.6 phase 2 normalized master/lines and audit tables", _migration_2_v16_phase2_tables),
@@ -1516,6 +1562,7 @@ MIGRATIONS: list[tuple[int, str, callable]] = [
     (26, "v3.1 MR role optional supplier scope", _migration_26_v31_mr_supplier_scope),
     (27, "v3.1 product photos table", _migration_27_v31_product_photos),
     (28, "v3.1 scheme eligibility config", _migration_28_v31_scheme_eligibility),
+    (29, "v3.1 live ops dead stock liquidation plans", _migration_29_v31_live_ops_dead_stock),
 ]
 
 

@@ -237,7 +237,21 @@ def run_scheduler_tick(root_dir: Path | None = None, *, now_dt: datetime | None 
             force=False,
             actor="server_scheduler",
         )
-        return {"watch_folder": watch_res, "campaigns": camp_res, "saturday_digest": sat_res}
+        from core.live_ops_engine import run_friday_live_ops_loop
+
+        live_ops_res = run_friday_live_ops_loop(
+            con,
+            snapshot_key=snap_key,
+            archive_dir=paths["archive_dir"],
+            now_dt=now_dt,
+            force=False,
+        )
+        return {
+            "watch_folder": watch_res,
+            "campaigns": camp_res,
+            "saturday_digest": sat_res,
+            "live_ops": live_ops_res,
+        }
     finally:
         con.close()
         try:

@@ -157,6 +157,7 @@ def render_inventory_intelligence_tab(
             "Company purchase & sale",
             "Company product catalog",
             "Product photos",
+            "Live Ops (>90d Dead Stock)",
         ]
     )
 
@@ -305,6 +306,129 @@ def render_inventory_intelligence_tab(
 
     with tabs[7]:
         _render_product_photos_tab(con, prods, actor=actor, role=str(current_user.get("role", "")))
+
+    with tabs[8]:
+        _render_live_ops_dead_stock_tab(con, selected, archive_dir=archive_dir, actor=actor, role=str(current_user.get("role", "")))
+
+
+def _render_live_ops_dead_stock_tab(con, selected, *, archive_dir: Path | None = None, actor: str = "", role: str = "") -> None:
+    """Weekly Live Ops Dead-Stock Liquidation Showcase (>90d stuck inventory -> customer strategies -> rep auto-assign)."""
+    from core.live_ops_engine import (
+        approve_and_assign_live_ops_plan,
+        generate_live_ops_dead_stock_plan,
+        load_live_ops_plan_items,
+        load_live_ops_plans,
+    )
+
+    st.caption(
+        "Live Ops Loop: Runs automatically every Friday evening (>= 18:00) to prepare Saturday Showcase plans "
+        "for stock stuck >90 days. Once approved, strategies auto-assign to Sales Reps for Monday execution."
+    )
+    if archive_dir is not None:
+        ensure_invoice_detail(con, archive_dir, selected)
+
+    c_btn, c_info = st.columns([1.2, 2.8])
+    if c_btn.button("Run Live-Ops Analysis Now", type="primary", key="live_ops_run_now"):
+        res = generate_live_ops_dead_stock_plan(
+            con,
+            snapshot_key=str(selected.snapshot_key),
+            archive_dir=archive_dir,
+            trigger_mode="Manual Run",
+        )
+        if res.get("ok"):
+            st.success(
+                f"Generated Plan {res['week_key']}: {res['stuck_sku_count']} stuck SKUs "
+                f"({format_inr(res['total_stuck_value'])}) -> {res['mapped_items_count']} customer strategies."
+            )
+            st.rerun()
+        else:
+            st.warning(res.get("reason", "Could not generate plan."))
+
+    plans = load_live_ops_plans(con)
+    if plans.empty:
+        st.info("No Live Ops Dead-Stock plans generated yet. Click 'Run Live-Ops Analysis Now' to preview.")
+        return
+
+    plan_labels = [
+        f"{r['week_key']} · {r['status']} · {int(r['stuck_sku_count'])} SKUs ({format_inr(float(r['total_stuck_value']))})"
+        for _, r in plans.iterrows()
+    ]
+    sel_idx = st.selectbox("Select Weekly Plan", range(len(plan_labels)), format_func=lambda i: plan_labels[i], key="live_ops_plan_sel")
+    plan = plans.iloc[sel_idx]
+    pid = int(plan["plan_id"])
+
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric("Week", str(plan["week_key"]))
+    k2.metric("Stuck >90d SKUs", f"{int(plan['stuck_sku_count']):,}")
+    k3.metric("Total Stuck Value", format_inr(float(plan["total_stuck_value"])))
+    k4.metric("Saturday Showcase", str(plan["showcase_date"]))
+    k5.metric("Monday Execution", str(plan["execution_start_date"]))
+
+    can_approve = bool(role.strip()) and role.strip() not in {"MR", "Sales Representative", "Read-only"}
+    if str(plan["status"]) != "Approved & Assigned":
+        st.info(f"Status: **{plan['status']}** ({plan['trigger_mode']}). Review strategies below and approve to auto-assign to Sales Reps.")
+        if can_approve and st.button("Approve & Auto-Assign to Sales Reps", type="primary", key=f"live_ops_approve_{pid}"):
+            app_res = approve_and_assign_live_ops_plan(con, plan_id=pid, approved_by=actor)
+            st.success(
+                f"Plan approved! Auto-assigned {app_res['actions_created']} tasks to Sales Reps (Due: {app_res['due_date']})."
+            )
+            st.rerun()
+    else:
+        st.success(f"Approved by **{plan['approved_by']}** at {plan['approved_at']} — Auto-assigned to Sales Reps for Monday ({plan['execution_start_date']}).")
+
+    items = load_live_ops_plan_items(con, pid)
+    if items.empty:
+        st.info("No stuck >90d SKUs found in this plan.")
+        return
+
+    f1, f2, f3 = st.columns(3)
+    reps = sorted(items["assigned_rep"].dropna().astype(str).unique().tolist())
+    sel_reps = f1.multiselect("Filter by Sales Rep", reps, default=[], key=f"lo_rep_{pid}")
+    comps = sorted(items["company"].dropna().astype(str).unique().tolist())
+    sel_comps = f2.multiselect("Filter by Company", comps, default=[], key=f"lo_comp_{pid}")
+    q = f3.text_input("Search product, customer, or strategy", key=f"lo_q_{pid}").strip().lower()
+
+    view = items.copy()
+    if sel_reps:
+        view = view[view["assigned_rep"].isin(sel_reps)]
+    if sel_comps:
+        view = view[view["company"].isin(sel_comps)]
+    if q:
+        view = view[
+            view["product_name"].astype(str).str.lower().str.contains(q, na=False)
+            | view["customer_name"].astype(str).str.lower().str.contains(q, na=False)
+            | view["selling_strategy"].astype(str).str.lower().str.contains(q, na=False)
+        ]
+
+    rep_summary = (
+        view.groupby("assigned_rep", as_index=False)
+        .agg(strategies=("item_id", "count"), target_qty=("recommended_qty", "sum"), target_value=("target_value", "sum"))
+        .sort_values("target_value", ascending=False)
+    )
+    st.markdown("**Rep-wise Liquidation Load**")
+    st.dataframe(
+        rep_summary,
+        column_config={"target_value": st.column_config.NumberColumn("Target Value", format="₹%.2f")},
+        width="stretch",
+        height=200,
+        hide_index=True,
+    )
+
+    st.markdown("**Customer-Specific Selling Strategies**")
+    disp_cols = [
+        "product_name", "company", "days_stuck", "expiry_bucket", "closing_qty",
+        "customer_name", "assigned_rep", "payment_cycle_profile", "purchase_affinity",
+        "selling_strategy", "recommended_qty", "target_value", "assigned_action_id",
+    ]
+    disp = view[[c for c in disp_cols if c in view.columns]]
+    st.dataframe(
+        disp,
+        column_config={"target_value": st.column_config.NumberColumn("Target Value", format="₹%.2f")},
+        width="stretch",
+        height=400,
+        hide_index=True,
+    )
+    csv_download(disp, f"aaradhya_live_ops_{plan['week_key']}.csv", "Download Live Ops Plan CSV")
 
 
 def render_company_product_catalog_dashboard(
