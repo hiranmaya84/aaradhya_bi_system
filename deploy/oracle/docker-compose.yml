@@ -27,13 +27,14 @@ services:
         max-file: "3"
 
   waha:
-    image: devlikeapro/waha:latest
+    build:
+      context: ./wa-gateway
+      dockerfile: Dockerfile
     container_name: aaradhya-waha
     restart: unless-stopped
     environment:
       WAHA_API_KEY: ${WAHA_API_KEY:-aaradhya-waha-secret}
-      WHATSAPP_DEFAULT_ENGINE: NOWEB
-      WHATSAPP_RESTART_ALL_SESSIONS: "True"
+      SESSIONS_DIR: /app/.sessions
     volumes:
       - waha_sessions:/app/.sessions
     expose:
