@@ -14,6 +14,7 @@ from core.messaging_engine import (
     delete_campaign_automation_rule,
     delete_message_template,
     dispatch_aarawacrm_batch,
+    dispatch_waha_batch,
     dispatch_webhook_batch,
     execute_campaign_automation_rule,
     import_customer_whatsapp_numbers,
@@ -28,6 +29,9 @@ from core.messaging_engine import (
     test_aarawacrm_connection,
     upsert_campaign_automation_rule,
     upsert_message_template,
+    waha_logout_session,
+    waha_session_status,
+    waha_start_and_get_qr,
 )
 
 
@@ -150,18 +154,43 @@ def render_messaging_campaigns_section(
             st.info("No customers match the current segment / overdue filters.")
         else:
             webhook_cfg = load_messaging_webhook_settings(con)
+            gw_mode = str(webhook_cfg.get("gateway_mode") or "aarawacrm")
+            use_waha = bool(
+                webhook_cfg.get("webhook_enabled")
+                and gw_mode == "waha"
+                and str(webhook_cfg.get("waha_base_url") or "").strip()
+            )
             use_aara = bool(
                 webhook_cfg.get("webhook_enabled")
-                and str(webhook_cfg.get("gateway_mode") or "aarawacrm") == "aarawacrm"
+                and gw_mode == "aarawacrm"
                 and str(webhook_cfg.get("aarawacrm_base_url") or "").strip()
                 and str(webhook_cfg.get("aarawacrm_api_key") or "").strip()
             )
             use_generic = bool(
                 webhook_cfg.get("webhook_enabled")
-                and str(webhook_cfg.get("gateway_mode") or "aarawacrm") != "aarawacrm"
+                and gw_mode == "generic_webhook"
                 and str(webhook_cfg.get("webhook_url") or "").strip()
             )
-            if use_aara and can_manage and not is_rep:
+            if use_waha and can_manage and not is_rep:
+                if st.button("Dispatch batch via WhatsApp (Self-Hosted WAHA)", type="primary", width="stretch"):
+                    try:
+                        res = dispatch_waha_batch(
+                            con,
+                            audience.head(100),
+                            base_url=str(webhook_cfg["waha_base_url"]),
+                            api_key=str(webhook_cfg.get("waha_api_key") or ""),
+                            session=str(webhook_cfg.get("waha_session") or "default"),
+                            default_country_code=str(webhook_cfg.get("default_country_code") or "91"),
+                            actor=actor,
+                            snapshot_key=snapshot_key,
+                        )
+                        st.session_state["msg_saved_banner"] = (
+                            f"WhatsApp (WAHA) batch completed: {res['sent']} sent, {res['failed']} failed, {res['skipped_no_phone']} skipped (no phone)."
+                        )
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc))
+            elif use_aara and can_manage and not is_rep:
                 c_disp, c_crm = st.columns([2, 1])
                 if c_disp.button("Dispatch batch via AaraWACRM (/api/v1/messages)", type="primary", width="stretch"):
                     try:
@@ -447,41 +476,64 @@ def render_messaging_campaigns_section(
 
         if can_manage and not is_rep:
             st.divider()
-            st.markdown("**AaraWACRM (hiranmaya84/aarawacrm) & WhatsApp Gateway Settings**")
+            st.markdown("**WhatsApp Gateway Settings (Self-Hosted WAHA / AaraWACRM / Generic Webhook)**")
             st.caption(
-                "Connect your self-hosted AaraWACRM instance (`Settings → API keys → New API key` with "
-                "`messages:send` & `contacts:write` scopes) or use a generic webhook."
+                "Use **Self-Hosted WAHA** (built into the Oracle Cloud server — scan QR code below with WhatsApp) "
+                "or connect an external AaraWACRM / Generic Webhook endpoint."
             )
             wcfg = load_messaging_webhook_settings(con)
-            gw_opts = ["aarawacrm", "generic_webhook"]
-            cur_gw = str(wcfg.get("gateway_mode") or "aarawacrm")
+            gw_opts = ["waha", "aarawacrm", "generic_webhook"]
+            cur_gw = str(wcfg.get("gateway_mode") or "waha")
             if cur_gw not in gw_opts:
-                cur_gw = "aarawacrm"
+                cur_gw = "waha"
+            gw_labels = {
+                "waha": "Self-Hosted WhatsApp (WAHA — QR Scan, Built-in)",
+                "aarawacrm": "AaraWACRM (/api/v1 REST API)",
+                "generic_webhook": "Generic Webhook API",
+            }
             with st.form("webhook_settings_form"):
                 gw_mode = st.selectbox(
                     "Gateway provider",
                     gw_opts,
                     index=gw_opts.index(cur_gw),
-                    format_func=lambda m: "AaraWACRM (/api/v1 REST API)" if m == "aarawacrm" else "Generic Webhook API",
+                    format_func=lambda m: gw_labels.get(m, m),
                 )
                 w_en = st.checkbox("Enable automated WhatsApp API batch & server-rule dispatch", value=bool(wcfg.get("webhook_enabled")))
-                aara_url = st.text_input(
-                    "AaraWACRM Base URL (e.g. https://crm.yourdomain.com or http://localhost:3000)",
-                    value=str(wcfg.get("aarawacrm_base_url") or ""),
+                waha_url = st.text_input(
+                    "WAHA Base URL (built-in Oracle Docker: http://waha:3000)",
+                    value=str(wcfg.get("waha_base_url") or "http://waha:3000"),
                 )
-                aara_key = st.text_input(
-                    "AaraWACRM API Key (wacrm_live_...)",
-                    value=str(wcfg.get("aarawacrm_api_key") or ""),
+                wc1, wc2 = st.columns(2)
+                waha_sess = wc1.text_input(
+                    "WAHA Session Name",
+                    value=str(wcfg.get("waha_session") or "default"),
+                )
+                waha_key = wc2.text_input(
+                    "WAHA API Key (X-Api-Key)",
+                    value=str(wcfg.get("waha_api_key") or ""),
                     type="password",
                 )
-                w_url = st.text_input("Generic Webhook endpoint URL (if Generic Webhook)", value=str(wcfg.get("webhook_url") or ""))
-                w_tok = st.text_input("Generic Bearer token (optional)", value=str(wcfg.get("auth_token") or ""), type="password")
+                with st.expander("AaraWACRM / Generic Webhook Settings (optional)", expanded=(cur_gw != "waha")):
+                    aara_url = st.text_input(
+                        "AaraWACRM Base URL (e.g. https://crm.yourdomain.com or http://localhost:3000)",
+                        value=str(wcfg.get("aarawacrm_base_url") or ""),
+                    )
+                    aara_key = st.text_input(
+                        "AaraWACRM API Key (wacrm_live_...)",
+                        value=str(wcfg.get("aarawacrm_api_key") or ""),
+                        type="password",
+                    )
+                    w_url = st.text_input("Generic Webhook endpoint URL (if Generic Webhook)", value=str(wcfg.get("webhook_url") or ""))
+                    w_tok = st.text_input("Generic Bearer token (optional)", value=str(wcfg.get("auth_token") or ""), type="password")
                 if st.form_submit_button("Save messaging gateway settings", type="primary"):
                     save_messaging_webhook_settings(
                         con,
                         {
                             "gateway_mode": gw_mode,
                             "webhook_enabled": bool(w_en),
+                            "waha_base_url": waha_url.strip().rstrip("/"),
+                            "waha_session": waha_sess.strip() or "default",
+                            "waha_api_key": waha_key.strip(),
                             "aarawacrm_base_url": aara_url.strip().rstrip("/"),
                             "aarawacrm_api_key": aara_key.strip(),
                             "webhook_url": w_url.strip(),
@@ -490,33 +542,69 @@ def render_messaging_campaigns_section(
                         },
                         acting_user_id=user_id,
                     )
-                    st.session_state["msg_saved_banner"] = "Saved AaraWACRM & messaging gateway settings."
+                    st.session_state["msg_saved_banner"] = "Saved messaging gateway settings."
                     st.rerun()
 
-            t1, t2 = st.columns(2)
-            if t1.button("Test AaraWACRM Connection (GET /api/v1/me)", width="stretch"):
-                res_me = test_aarawacrm_connection(
-                    str(wcfg.get("aarawacrm_base_url") or ""),
-                    str(wcfg.get("aarawacrm_api_key") or ""),
-                )
-                if res_me.get("ok"):
-                    st.success(f"Connected to AaraWACRM! Account info: {res_me.get('data')}")
-                else:
-                    st.error(f"AaraWACRM connection failed: {res_me.get('error')}")
-            if t2.button("Sync Customer Contacts to AaraWACRM", width="stretch"):
-                try:
-                    sres = sync_contacts_to_aarawacrm(
-                        con,
-                        cust,
-                        base_url=str(wcfg.get("aarawacrm_base_url") or ""),
-                        api_key=str(wcfg.get("aarawacrm_api_key") or ""),
-                        default_country_code=str(wcfg.get("default_country_code") or "91"),
+            if cur_gw == "waha":
+                st.markdown("**Link WhatsApp Device (Self-Hosted WAHA)**")
+                wb1, wb2, wb3 = st.columns(3)
+                _waha_u = str(wcfg.get("waha_base_url") or "http://waha:3000")
+                _waha_k = str(wcfg.get("waha_api_key") or "")
+                _waha_s = str(wcfg.get("waha_session") or "default")
+                if wb1.button("Check WhatsApp Status", width="stretch"):
+                    st_res = waha_session_status(_waha_u, _waha_k, session=_waha_s)
+                    if st_res.get("ok"):
+                        me_info = st_res.get("me") or {}
+                        who = f" ({me_info.get('pushName') or ''} {me_info.get('id') or ''})".strip() if me_info else ""
+                        st.info(f"WAHA Session `{_waha_s}` status: **{st_res.get('status')}** {who}")
+                    else:
+                        st.error(f"WAHA status check failed: {st_res.get('error')}")
+                if wb2.button("Start & Show WhatsApp QR Code", type="primary", width="stretch"):
+                    qr_res = waha_start_and_get_qr(_waha_u, _waha_k, session=_waha_s)
+                    if not qr_res.get("ok"):
+                        st.error(f"Could not fetch QR code: {qr_res.get('error')}")
+                    elif qr_res.get("status") == "WORKING":
+                        me_info = qr_res.get("me") or {}
+                        st.success(f"WhatsApp is already linked and WORKING! {me_info}")
+                    elif qr_res.get("qr_png"):
+                        st.image(
+                            qr_res["qr_png"],
+                            caption="Open WhatsApp on your phone → Linked Devices → Link a Device → Scan this QR code",
+                            width=280,
+                        )
+                    else:
+                        st.warning(f"Session status: {qr_res.get('status')}. Click again in 2 seconds if QR hasn't appeared.")
+                if wb3.button("Unlink / Logout WhatsApp", width="stretch"):
+                    lo_res = waha_logout_session(_waha_u, _waha_k, session=_waha_s)
+                    if lo_res.get("ok"):
+                        st.success("WhatsApp device unlinked.")
+                    else:
+                        st.error(f"Logout failed: {lo_res.get('error')}")
+            elif cur_gw == "aarawacrm":
+                t1, t2 = st.columns(2)
+                if t1.button("Test AaraWACRM Connection (GET /api/v1/me)", width="stretch"):
+                    res_me = test_aarawacrm_connection(
+                        str(wcfg.get("aarawacrm_base_url") or ""),
+                        str(wcfg.get("aarawacrm_api_key") or ""),
                     )
-                    st.success(
-                        f"Contact sync complete: {sres['synced']} synced, {sres['failed']} failed, {sres['skipped_no_phone']} skipped (no phone)."
-                    )
-                except Exception as exc:
-                    st.error(str(exc))
+                    if res_me.get("ok"):
+                        st.success(f"Connected to AaraWACRM! Account info: {res_me.get('data')}")
+                    else:
+                        st.error(f"AaraWACRM connection failed: {res_me.get('error')}")
+                if t2.button("Sync Customer Contacts to AaraWACRM", width="stretch"):
+                    try:
+                        sres = sync_contacts_to_aarawacrm(
+                            con,
+                            cust,
+                            base_url=str(wcfg.get("aarawacrm_base_url") or ""),
+                            api_key=str(wcfg.get("aarawacrm_api_key") or ""),
+                            default_country_code=str(wcfg.get("default_country_code") or "91"),
+                        )
+                        st.success(
+                            f"Contact sync complete: {sres['synced']} synced, {sres['failed']} failed, {sres['skipped_no_phone']} skipped (no phone)."
+                        )
+                    except Exception as exc:
+                        st.error(str(exc))
 
     with tabs[4]:
         log_df = load_message_dispatch_log(con, limit=300)

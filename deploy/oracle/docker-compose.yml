@@ -12,10 +12,32 @@ services:
       AARADHYA_BACKUP_DIR: /var/data/backups
       AARADHYA_LOG_DIR: /var/data/logs
       AARADHYA_DB_PATH: /var/data/data/aaradhya_intelligence.sqlite
+      WAHA_BASE_URL: http://waha:3000
+      WAHA_API_KEY: ${WAHA_API_KEY:-aaradhya-waha-secret}
+    depends_on:
+      - waha
     volumes:
       - aaradhya_data:/var/data
     expose:
       - "8501"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  waha:
+    image: devlikeapro/waha:latest
+    container_name: aaradhya-waha
+    restart: unless-stopped
+    environment:
+      WAHA_API_KEY: ${WAHA_API_KEY:-aaradhya-waha-secret}
+      WHATSAPP_DEFAULT_ENGINE: NOWEB
+      WHATSAPP_RESTART_ALL_SESSIONS: "True"
+    volumes:
+      - waha_sessions:/app/.sessions
+    expose:
+      - "3000"
     logging:
       driver: "json-file"
       options:
@@ -40,5 +62,6 @@ services:
 
 volumes:
   aaradhya_data:
+  waha_sessions:
   caddy_data:
   caddy_config:

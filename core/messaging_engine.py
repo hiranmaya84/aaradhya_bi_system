@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
+import os
 import re
 import sqlite3
 import urllib.error
@@ -305,13 +307,18 @@ def load_messaging_webhook_settings(con: sqlite3.Connection) -> dict[str, Any]:
     row = con.execute(
         "SELECT config_value FROM module_config WHERE config_key='messaging_automation'"
     ).fetchone()
+    env_waha_url = str(os.environ.get("WAHA_BASE_URL") or "").strip().rstrip("/")
+    env_waha_key = str(os.environ.get("WAHA_API_KEY") or "").strip()
     defaults: dict[str, Any] = {
-        "gateway_mode": "aarawacrm",
+        "gateway_mode": "waha" if env_waha_url else "aarawacrm",
         "webhook_enabled": False,
         "webhook_url": "",
         "auth_token": "",
         "aarawacrm_base_url": "",
         "aarawacrm_api_key": "",
+        "waha_base_url": env_waha_url,
+        "waha_api_key": env_waha_key,
+        "waha_session": "default",
         "default_country_code": "91",
         "auto_include_near_expiry": True,
     }
@@ -323,6 +330,12 @@ def load_messaging_webhook_settings(con: sqlite3.Connection) -> dict[str, Any]:
             defaults.update(parsed)
     except Exception:
         pass
+    if not str(defaults.get("waha_base_url") or "").strip() and env_waha_url:
+        defaults["waha_base_url"] = env_waha_url
+    if not str(defaults.get("waha_api_key") or "").strip() and env_waha_key:
+        defaults["waha_api_key"] = env_waha_key
+    if not str(defaults.get("waha_session") or "").strip():
+        defaults["waha_session"] = "default"
     return defaults
 
 
@@ -1029,6 +1042,232 @@ def dispatch_aarawacrm_batch(
     return {"sent": sent, "failed": failed, "skipped_no_phone": skipped}
 
 
+def _waha_headers(api_key: str = "", *, accept: str = "application/json") -> dict[str, str]:
+    headers = {"Content-Type": "application/json", "Accept": accept}
+    key = str(api_key or "").strip()
+    if key:
+        headers["X-Api-Key"] = key
+    return headers
+
+
+def waha_session_status(
+    base_url: str,
+    api_key: str = "",
+    *,
+    session: str = "default",
+    timeout: int = 8,
+) -> dict[str, Any]:
+    """Check self-hosted WAHA session status via GET /api/sessions/{session}."""
+    base = str(base_url or "").strip().rstrip("/")
+    sess = str(session or "default").strip() or "default"
+    if not base.startswith(("http://", "https://")):
+        return {"ok": False, "error": "WAHA Base URL must start with http:// or https://"}
+    url = f"{base}/api/sessions/{urllib.parse.quote(sess)}"
+    req = urllib.request.Request(url, headers=_waha_headers(api_key), method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+            data = json.loads(raw) if raw else {}
+            return {
+                "ok": True,
+                "exists": True,
+                "status": str(data.get("status") or "UNKNOWN"),
+                "me": data.get("me"),
+                "raw": data,
+            }
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return {"ok": True, "exists": False, "status": "STOPPED", "me": None}
+        body = exc.read().decode("utf-8", "replace")
+        return {"ok": False, "error": f"HTTP {exc.code}: {body or exc.reason}"}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def waha_start_and_get_qr(
+    base_url: str,
+    api_key: str = "",
+    *,
+    session: str = "default",
+    timeout: int = 12,
+) -> dict[str, Any]:
+    """Ensure the WAHA WhatsApp session is started and return QR PNG bytes if pairing is needed."""
+    base = str(base_url or "").strip().rstrip("/")
+    sess = str(session or "default").strip() or "default"
+    if not base.startswith(("http://", "https://")):
+        return {"ok": False, "error": "WAHA Base URL must start with http:// or https://"}
+
+    st_info = waha_session_status(base, api_key, session=sess, timeout=timeout)
+    if not st_info.get("ok"):
+        return st_info
+
+    cur_status = str(st_info.get("status") or "STOPPED")
+    if cur_status == "WORKING":
+        return {"ok": True, "status": "WORKING", "me": st_info.get("me"), "qr_png": None}
+
+    if not st_info.get("exists"):
+        start_url = f"{base}/api/sessions"
+        payload = json.dumps({"name": sess, "start": True}).encode("utf-8")
+        req = urllib.request.Request(start_url, data=payload, headers=_waha_headers(api_key), method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout):
+                pass
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (409, 422):
+                body = exc.read().decode("utf-8", "replace")
+                return {"ok": False, "error": f"Failed to create session (HTTP {exc.code}): {body or exc.reason}"}
+        except Exception as exc:
+            return {"ok": False, "error": f"Failed to create session: {exc}"}
+    elif cur_status in ("STOPPED", "FAILED"):
+        start_url = f"{base}/api/sessions/{urllib.parse.quote(sess)}/start"
+        req = urllib.request.Request(start_url, data=b"{}", headers=_waha_headers(api_key), method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout):
+                pass
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (409, 422):
+                body = exc.read().decode("utf-8", "replace")
+                return {"ok": False, "error": f"Failed to start session (HTTP {exc.code}): {body or exc.reason}"}
+        except Exception as exc:
+            return {"ok": False, "error": f"Failed to start session: {exc}"}
+
+    st_after = waha_session_status(base, api_key, session=sess, timeout=timeout)
+    if st_after.get("ok") and str(st_after.get("status")) == "WORKING":
+        return {"ok": True, "status": "WORKING", "me": st_after.get("me"), "qr_png": None}
+
+    qr_url = f"{base}/api/{urllib.parse.quote(sess)}/auth/qr"
+    qr_req = urllib.request.Request(qr_url, headers=_waha_headers(api_key, accept="image/png"), method="GET")
+    try:
+        with urllib.request.urlopen(qr_req, timeout=timeout) as resp:
+            ctype = str(resp.headers.get("Content-Type") or "").lower()
+            raw = resp.read()
+            if "json" in ctype:
+                jdata = json.loads(raw.decode("utf-8", "replace"))
+                b64 = str(jdata.get("data") or "")
+                qr_bytes = base64.b64decode(b64) if b64 else None
+            else:
+                qr_bytes = raw
+            return {
+                "ok": True,
+                "status": str(st_after.get("status") or "SCAN_QR_CODE"),
+                "me": st_after.get("me"),
+                "qr_png": qr_bytes,
+            }
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", "replace")
+        return {
+            "ok": False,
+            "status": str(st_after.get("status") or cur_status),
+            "error": f"QR not ready yet (HTTP {exc.code}): {body or exc.reason}. Click again in 2 seconds.",
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def waha_logout_session(
+    base_url: str,
+    api_key: str = "",
+    *,
+    session: str = "default",
+    timeout: int = 10,
+) -> dict[str, Any]:
+    """Logout / unlink the current WhatsApp device from the self-hosted WAHA session."""
+    base = str(base_url or "").strip().rstrip("/")
+    sess = str(session or "default").strip() or "default"
+    if not base.startswith(("http://", "https://")):
+        return {"ok": False, "error": "WAHA Base URL must start with http:// or https://"}
+    url = f"{base}/api/sessions/{urllib.parse.quote(sess)}/logout"
+    req = urllib.request.Request(url, data=b"{}", headers=_waha_headers(api_key), method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout):
+            return {"ok": True}
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", "replace")
+        return {"ok": False, "error": f"HTTP {exc.code}: {body or exc.reason}"}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def dispatch_waha_batch(
+    con: sqlite3.Connection,
+    audience_df: pd.DataFrame,
+    *,
+    base_url: str,
+    api_key: str = "",
+    session: str = "default",
+    default_country_code: str = "91",
+    channel: str = "WhatsApp (Self-Hosted WAHA)",
+    actor: str = "admin",
+    snapshot_key: str = "",
+    timeout: int = 12,
+) -> dict[str, int]:
+    """Send personalized WhatsApp messages via self-hosted WAHA POST /api/sendText and log results."""
+    base = str(base_url or "").strip().rstrip("/")
+    sess = str(session or "default").strip() or "default"
+    if not base.startswith(("http://", "https://")):
+        raise ValueError("WAHA Base URL must start with http:// or https://")
+
+    send_url = f"{base}/api/sendText"
+    headers = _waha_headers(api_key)
+    sent = 0
+    failed = 0
+    skipped = 0
+
+    for _, row in audience_df.iterrows():
+        e164 = _format_e164(row.get("whatsapp_number"), default_country_code=default_country_code)
+        if not e164:
+            skipped += 1
+            continue
+        chat_id = f"{e164.lstrip('+')}@c.us"
+        payload = json.dumps(
+            {
+                "chatId": chat_id,
+                "text": str(row.get("rendered_message") or ""),
+                "session": sess,
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+        req = urllib.request.Request(send_url, data=payload, headers=headers, method="POST")
+        status = "Sent"
+        err = ""
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if int(getattr(resp, "status", 200)) >= 400:
+                    status = "Failed"
+                    err = f"HTTP {resp.status}"
+        except urllib.error.HTTPError as exc:
+            status = "Failed"
+            err = exc.read().decode("utf-8", "replace") or str(exc)
+        except urllib.error.URLError as exc:
+            status = "Failed"
+            err = str(exc.reason or exc)
+        except Exception as exc:
+            status = "Failed"
+            err = str(exc)
+
+        if status == "Sent":
+            sent += 1
+        else:
+            failed += 1
+
+        record_message_dispatch(
+            con,
+            customer_code=str(row.get("customer_code") or ""),
+            customer_name=str(row.get("customer_name") or ""),
+            recipient_phone=e164.lstrip("+"),
+            segment=str(row.get("segment") or ""),
+            campaign_type=str(row.get("campaign_type") or ""),
+            template_name=str(row.get("template_name") or ""),
+            message_text=str(row.get("rendered_message") or ""),
+            channel=channel,
+            status=status,
+            error_message=err,
+            dispatched_by=actor,
+            snapshot_key=snapshot_key,
+        )
+    return {"sent": sent, "failed": failed, "skipped_no_phone": skipped}
+
+
 def load_message_dispatch_log(con: sqlite3.Connection, *, limit: int = 250) -> pd.DataFrame:
     """Load recent automated/manual message dispatches ordered newest first."""
     return pd.read_sql_query(
@@ -1223,9 +1462,15 @@ def execute_campaign_automation_rule(
     today_str = ref_dt.strftime("%Y-%m-%d")
     now_iso = ref_dt.isoformat(timespec="seconds")
     wcfg = load_messaging_webhook_settings(con)
+    gw_mode = str(wcfg.get("gateway_mode") or "aarawacrm")
+    use_waha = bool(
+        wcfg.get("webhook_enabled")
+        and gw_mode == "waha"
+        and str(wcfg.get("waha_base_url") or "").strip()
+    )
     use_aarawacrm = bool(
         wcfg.get("webhook_enabled")
-        and str(wcfg.get("gateway_mode") or "aarawacrm") == "aarawacrm"
+        and gw_mode == "aarawacrm"
         and str(wcfg.get("aarawacrm_base_url") or "").strip()
         and str(wcfg.get("aarawacrm_api_key") or "").strip()
     )
@@ -1238,7 +1483,21 @@ def execute_campaign_automation_rule(
 
     if not audience.empty:
         capped = audience.head(150)
-        if use_aarawacrm and str(rule.get("delivery_mode") or "") != "Tasks & Queue Only":
+        if use_waha and str(rule.get("delivery_mode") or "") != "Tasks & Queue Only":
+            wres = dispatch_waha_batch(
+                con,
+                capped,
+                base_url=str(wcfg["waha_base_url"]),
+                api_key=str(wcfg.get("waha_api_key") or ""),
+                session=str(wcfg.get("waha_session") or "default"),
+                default_country_code=str(wcfg.get("default_country_code") or "91"),
+                channel="Server Auto WAHA",
+                actor=actor,
+                snapshot_key=snapshot_key,
+            )
+            sent_cnt = wres["sent"]
+            failed_cnt = wres["failed"]
+        elif use_aarawacrm and str(rule.get("delivery_mode") or "") != "Tasks & Queue Only":
             wres = dispatch_aarawacrm_batch(
                 con,
                 capped,
