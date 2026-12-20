@@ -39,12 +39,15 @@ jobs:
           chmod 700 ~/.ssh
           printf '%s\n' "$ORACLE_SSH_KEY" > ~/.ssh/oracle_deploy.key
           chmod 600 ~/.ssh/oracle_deploy.key
-          ssh-keyscan -H "$ORACLE_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          for i in 1 2 3; do
+            ssh-keyscan -T 15 -H "$ORACLE_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
+            if [ -s ~/.ssh/known_hosts ]; then break; fi
+            sleep 3
+          done
 
           TARGET_DOMAIN="${AARADHYA_DOMAIN:-${ORACLE_HOST}.sslip.io}"
-          ssh -i ~/.ssh/oracle_deploy.key -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=10 "${ORACLE_USER}@${ORACLE_HOST}" "
+          ssh -i ~/.ssh/oracle_deploy.key -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=10 "${ORACLE_USER}@${ORACLE_HOST}" "
             set -e
-            sudo pkill -f '[d]ocker compose' >/dev/null 2>&1 || true
             cd ~/aaradhya_bi_system
             git fetch origin main
             git reset --hard origin/main
@@ -52,5 +55,5 @@ jobs:
             sudo docker image prune -f >/dev/null 2>&1 || true
             sudo AARADHYA_DOMAIN='${TARGET_DOMAIN}' docker compose up -d --build
             sudo docker image prune -f >/dev/null 2>&1 || true
-            sudo docker builder prune -af --filter "until=24h" >/dev/null 2>&1 || true
+            sudo docker builder prune -af --filter \"until=24h\" >/dev/null 2>&1 || true
           "
