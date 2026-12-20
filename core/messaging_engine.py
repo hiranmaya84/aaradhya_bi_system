@@ -166,9 +166,15 @@ class _SafeDict(dict):
 
 def normalize_whatsapp_phone(phone: str, default_country: str = "91") -> str:
     """Normalize a phone string to WhatsApp international digits without leading '+'."""
-    digits = re.sub(r"\D+", "", str(phone or ""))
+    raw = str(phone or "").strip()
+    if raw.lower() in ("", "nan", "none", "null"):
+        return ""
+    raw = re.sub(r"\.0+$", "", raw)
+    digits = re.sub(r"\D+", "", raw)
     if not digits:
         return ""
+    if len(digits) == 11 and digits.endswith("0") and digits[0] in ("6", "7", "8", "9"):
+        digits = digits[:-1]
     if len(digits) == 10:
         return f"{default_country}{digits}"
     if len(digits) == 11 and digits.startswith("0"):

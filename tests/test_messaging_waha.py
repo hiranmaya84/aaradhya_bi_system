@@ -12,6 +12,7 @@ from core.database import init_db
 from core.messaging_engine import (
     dispatch_waha_batch,
     load_messaging_webhook_settings,
+    normalize_whatsapp_phone,
     save_messaging_webhook_settings,
     waha_session_status,
     waha_start_and_get_qr,
@@ -159,3 +160,11 @@ def test_dispatch_waha_batch_sends_and_logs(tmp_path) -> None:
         "SELECT customer_code, recipient_phone, status, channel FROM message_dispatch_log"
     ).fetchone()
     assert row == ("C001", "919876543210", "Sent", "WhatsApp (Self-Hosted WAHA)")
+
+
+def test_normalize_whatsapp_phone_handles_float_dot_zero() -> None:
+    assert normalize_whatsapp_phone("9437309460.0") == "919437309460"
+    assert normalize_whatsapp_phone("94373094600") == "919437309460"
+    assert normalize_whatsapp_phone("91789179600") == "919178917960"
+    assert normalize_whatsapp_phone("09876543210") == "919876543210"
+    assert normalize_whatsapp_phone("919876543210") == "919876543210"
