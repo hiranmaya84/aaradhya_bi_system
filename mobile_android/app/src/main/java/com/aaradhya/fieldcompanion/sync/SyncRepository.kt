@@ -13,12 +13,9 @@ import androidx.work.WorkManager
 import com.aaradhya.fieldcompanion.data.MobileDbHelper
 import com.aaradhya.fieldcompanion.data.PrefsStore
 import com.aaradhya.fieldcompanion.data.ServerMode
-import com.aaradhya.fieldcompanion.model.BootstrapPack
-import com.aaradhya.fieldcompanion.model.OutboxItem
-import com.aaradhya.fieldcompanion.model.PartyLedgerItem
-import com.aaradhya.fieldcompanion.model.SyncSummary
-import com.aaradhya.fieldcompanion.model.UserInfo
+import com.aaradhya.fieldcompanion.model.*
 import com.aaradhya.fieldcompanion.network.ApiClient
+import com.aaradhya.fieldcompanion.network.ApiResult
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -583,6 +580,381 @@ class SyncRepository(context: Context) {
         executor.execute {
             val summary = syncBlocking()
             main.post { onDone?.invoke(summary) }
+        }
+    }
+
+    private fun resolveUrlForMessaging(): String {
+        var url = prefs.serverUrl
+        if (!api.ping(url, 1200)) {
+            url = api.resolveReachableServerUrl(url) ?: url
+            prefs.serverUrl = url
+        }
+        return url
+    }
+
+    fun loadMessagingOverview(onDone: (MessagingOverview?, String?) -> Unit) {
+        val token = prefs.token ?: return onDone(null, "Not signed in")
+        executor.execute {
+            val res = api.fetchMessagingOverview(resolveUrlForMessaging(), token)
+            if (res.statusCode != 200) {
+                val msg = res.error ?: api.parseErrorMessage(res.body) ?: "HTTP ${res.statusCode}"
+                main.post { onDone(null, msg) }
+                return@execute
+            }
+            try {
+                val root = JSONObject(res.body)
+                val gwObj = root.optJSONObject("gateway") ?: JSONObject()
+                val wsObj = root.optJSONObject("waha_status") ?: JSONObject()
+                val meObj = wsObj.optJSONObject("me")
+                val repObj = root.optJSONObject("rep_digest")
+
+                fun jsonStrings(arr: JSONArray?): List<String> {
+                    if (arr == null) return emptyList()
+                    return (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+                }
+
+                val tArr = root.optJSONArray("templates") ?: JSONArray()
+                val templates = (0 until tArr.length()).map { i ->
+                    val o = tArr.getJSONObject(i)
+                    MessagingTemplateFullItem(
+                        templateId = o.optInt("template_id"),
+                        name = o.optString("name"),
+                        campaignType = o.optString("campaign_type"),
+                        targetSegment = o.optString("target_segment"),
+                        messageBody = o.optString("message_body"),
+                        isActive = o.optInt("is_active", 1) == 1
+                    )
+                }
+
+                val rArr = root.optJSONArray("rules") ?: JSONArray()
+                val rules = (0 until rArr.length()).map { i ->
+                    val o = rArr.getJSONObject(i)
+                    MessagingRuleItem(
+                        ruleId = o.optInt("rule_id"),
+                        name = o.optString("name"),
+                        campaignType = o.optString("campaign_type"),
+                        areaFilter = o.optString("area_filter"),
+                        segmentFilter = o.optString("segment_filter"),
+                        minOverdue = o.optDouble("min_overdue", 0.0),
+                        minDaysSince = o.optInt("min_days_since", 0),
+                        templateName = o.optString("template_name"),
+                        schemeDetails = o.optString("scheme_details"),
+                        offerSkus = o.optString("offer_skus"),
+                        scheduleType = o.optString("schedule_type", "Daily"),
+                        runDay = o.optString("run_day", "ALL"),
+                        runTime = o.optString("run_time", "09:30"),
+                        deliveryMode = o.optString("delivery_mode", "Queue & Webhook If Enabled"),
+                        createFollowupTask = o.optInt("create_followup_task", 1) == 1,
+                        isActive = o.optInt("is_active", 1) == 1,
+                        lastRunAt = o.optString("last_run_at"),
+                        lastRunStatus = o.optString("last_run_status")
+                    )
+                }
+
+                val lArr = root.optJSONArray("logs") ?: JSONArray()
+                val logs = (0 until lArr.length()).map { i ->
+                    val o = lArr.getJSONObject(i)
+                    MessagingLogItem(
+                        msgId = o.optInt("msg_id"),
+                        customerCode = o.optString("customer_code"),
+                        customerName = o.optString("customer_name"),
+                        recipientPhone = o.optString("recipient_phone"),
+                        segment = o.optString("segment"),
+                        campaignType = o.optString("campaign_type"),
+                        templateName = o.optString("template_name"),
+                        messageText = o.optString("message_text"),
+                        channel = o.optString("channel"),
+                        status = o.optString("status"),
+                        dispatchedBy = o.optString("dispatched_by"),
+                        dispatchedAt = o.optString("dispatched_at"),
+                        errorMessage = o.optString("error_message")
+                    )
+                }
+
+                val overview = MessagingOverview(
+                    isRep = root.optBoolean("is_rep", false),
+                    snapshotKey = root.optString("snapshot_key"),
+                    campaignTypes = jsonStrings(root.optJSONArray("campaign_types")),
+                    segmentOptions = jsonStrings(root.optJSONArray("segment_options")),
+                    areas = jsonStrings(root.optJSONArray("areas")),
+                    segments = jsonStrings(root.optJSONArray("segments")),
+                    gateway = MessagingGatewayInfo(
+                        gatewayMode = gwObj.optString("gateway_mode", "waha"),
+                        webhookEnabled = gwObj.optBoolean("webhook_enabled", false),
+                        wahaBaseUrl = gwObj.optString("waha_base_url"),
+                        wahaSession = gwObj.optString("waha_session", "default"),
+                        hasWahaKey = gwObj.optBoolean("has_waha_key", false),
+                        hasAaraKey = gwObj.optBoolean("has_aara_key", false)
+                    ),
+                    wahaStatus = WahaStatusInfo(
+                        ok = wsObj.optBoolean("ok", false),
+                        status = wsObj.optString("status", "UNKNOWN"),
+                        meId = meObj?.optString("id") ?: "",
+                        meName = meObj?.optString("pushName") ?: "",
+                        error = wsObj.optString("error").takeIf { it.isNotBlank() }
+                    ),
+                    templates = templates,
+                    rules = rules,
+                    logs = logs,
+                    repDigestText = repObj?.optString("message_text") ?: "",
+                    repTicketsDue = repObj?.optInt("tickets_due_count", 0) ?: 0,
+                    repTasksDue = repObj?.optInt("tasks_due_count", 0) ?: 0
+                )
+                main.post { onDone(overview, null) }
+            } catch (e: Exception) {
+                main.post { onDone(null, e.message ?: "Parse error") }
+            }
+        }
+    }
+
+    fun buildMessagingAudience(
+        campaignType: String,
+        segments: List<String>,
+        areas: List<String>,
+        minOverdue: Double,
+        minDaysSince: Int,
+        schemeDetails: String,
+        offerSkus: String,
+        onDone: (MessagingAudienceResult?, String?) -> Unit
+    ) {
+        val token = prefs.token ?: return onDone(null, "Not signed in")
+        executor.execute {
+            val payload = JSONObject()
+                .put("campaign_type", campaignType)
+                .put("segments", JSONArray(segments))
+                .put("areas", JSONArray(areas))
+                .put("min_overdue", minOverdue)
+                .put("min_days_since", minDaysSince)
+                .put("scheme_details", schemeDetails)
+                .put("offer_skus", offerSkus)
+                .toString()
+            val res = api.fetchMessagingAudience(resolveUrlForMessaging(), token, payload)
+            if (res.statusCode != 200) {
+                val msg = res.error ?: api.parseErrorMessage(res.body) ?: "HTTP ${res.statusCode}"
+                main.post { onDone(null, msg) }
+                return@execute
+            }
+            try {
+                val root = JSONObject(res.body)
+                val arr = root.optJSONArray("items") ?: JSONArray()
+                val items = (0 until arr.length()).map { i ->
+                    val o = arr.getJSONObject(i)
+                    MessagingAudienceItem(
+                        customerCode = o.optString("customer_code"),
+                        customerName = o.optString("customer_name"),
+                        area = o.optString("area"),
+                        segment = o.optString("segment"),
+                        whatsappNumber = o.optString("whatsapp_number"),
+                        overdueAmount = o.optDouble("overdue_amount", 0.0),
+                        daysSinceOrder = o.optInt("days_since_order", 0),
+                        assignedRep = o.optString("assigned_rep"),
+                        templateName = o.optString("template_name"),
+                        renderedMessage = o.optString("rendered_message")
+                    )
+                }
+                val result = MessagingAudienceResult(
+                    snapshotKey = root.optString("snapshot_key"),
+                    total = root.optInt("total", items.size),
+                    withPhone = root.optInt("with_phone", 0),
+                    overdueSum = root.optDouble("overdue_sum", 0.0),
+                    items = items
+                )
+                main.post { onDone(result, null) }
+            } catch (e: Exception) {
+                main.post { onDone(null, e.message ?: "Parse error") }
+            }
+        }
+    }
+
+    fun dispatchMessagingBatch(
+        campaignType: String,
+        segments: List<String>,
+        areas: List<String>,
+        minOverdue: Double,
+        minDaysSince: Int,
+        schemeDetails: String,
+        offerSkus: String,
+        customerCodes: List<String> = emptyList(),
+        onDone: (Boolean, String) -> Unit
+    ) {
+        val token = prefs.token ?: return onDone(false, "Not signed in")
+        executor.execute {
+            val payload = JSONObject()
+                .put("campaign_type", campaignType)
+                .put("segments", JSONArray(segments))
+                .put("areas", JSONArray(areas))
+                .put("min_overdue", minOverdue)
+                .put("min_days_since", minDaysSince)
+                .put("scheme_details", schemeDetails)
+                .put("offer_skus", offerSkus)
+                .put("customer_codes", JSONArray(customerCodes))
+                .toString()
+            val res = api.dispatchMessagingBatch(resolveUrlForMessaging(), token, payload)
+            if (res.statusCode != 200) {
+                val msg = res.error ?: api.parseErrorMessage(res.body) ?: "HTTP ${res.statusCode}"
+                main.post { onDone(false, msg) }
+                return@execute
+            }
+            val obj = try { JSONObject(res.body) } catch (_: Exception) { JSONObject() }
+            val sent = obj.optInt("sent", 0)
+            val failed = obj.optInt("failed", 0)
+            val skipped = obj.optInt("skipped_no_phone", 0)
+            main.post { onDone(true, "Sent: $sent • Failed: $failed • Skipped (no phone): $skipped") }
+        }
+    }
+
+    fun saveCustomerWhatsappPhone(customerCode: String, phone: String, onDone: (Boolean, String) -> Unit) {
+        val token = prefs.token ?: return onDone(false, "Not signed in")
+        executor.execute {
+            val res = api.updateCustomerWhatsappPhone(resolveUrlForMessaging(), token, customerCode, phone)
+            if (res.statusCode == 200) {
+                main.post { onDone(true, "WhatsApp number saved for $customerCode") }
+            } else {
+                val msg = res.error ?: api.parseErrorMessage(res.body) ?: "HTTP ${res.statusCode}"
+                main.post { onDone(false, msg) }
+            }
+        }
+    }
+
+    fun saveMessagingRule(
+        name: String,
+        campaignType: String,
+        segmentFilter: String,
+        areaFilter: String,
+        minOverdue: Double,
+        scheduleType: String,
+        runTime: String,
+        isActive: Boolean,
+        createFollowupTask: Boolean = true,
+        onDone: (Boolean, String) -> Unit
+    ) {
+        val token = prefs.token ?: return onDone(false, "Not signed in")
+        executor.execute {
+            val payload = JSONObject()
+                .put("name", name)
+                .put("campaign_type", campaignType)
+                .put("segment_filter", segmentFilter)
+                .put("area_filter", areaFilter)
+                .put("min_overdue", minOverdue)
+                .put("schedule_type", scheduleType)
+                .put("run_time", runTime)
+                .put("is_active", isActive)
+                .put("create_followup_task", createFollowupTask)
+                .toString()
+            val res = api.upsertMessagingRule(resolveUrlForMessaging(), token, payload)
+            if (res.statusCode == 200) {
+                main.post { onDone(true, "Automation rule '$name' saved") }
+            } else {
+                val msg = res.error ?: api.parseErrorMessage(res.body) ?: "HTTP ${res.statusCode}"
+                main.post { onDone(false, msg) }
+            }
+        }
+    }
+
+    fun runMessagingRuleNow(ruleId: Int, onDone: (Boolean, String) -> Unit) {
+        val token = prefs.token ?: return onDone(false, "Not signed in")
+        executor.execute {
+            val res = api.runMessagingRuleNow(resolveUrlForMessaging(), token, ruleId)
+            if (res.statusCode == 200) {
+                val obj = try { JSONObject(res.body) } catch (_: Exception) { JSONObject() }
+                main.post { onDone(true, obj.optString("summary", "Rule executed")) }
+            } else {
+                val msg = res.error ?: api.parseErrorMessage(res.body) ?: "HTTP ${res.statusCode}"
+                main.post { onDone(false, msg) }
+            }
+        }
+    }
+
+    fun saveMessagingTemplate(
+        name: String,
+        campaignType: String,
+        targetSegment: String,
+        messageBody: String,
+        isActive: Boolean = true,
+        onDone: (Boolean, String) -> Unit
+    ) {
+        val token = prefs.token ?: return onDone(false, "Not signed in")
+        executor.execute {
+            val payload = JSONObject()
+                .put("name", name)
+                .put("campaign_type", campaignType)
+                .put("target_segment", targetSegment)
+                .put("message_body", messageBody)
+                .put("is_active", isActive)
+                .toString()
+            val res = api.upsertMessagingTemplate(resolveUrlForMessaging(), token, payload)
+            if (res.statusCode == 200) {
+                main.post { onDone(true, "Template '$name' saved") }
+            } else {
+                val msg = res.error ?: api.parseErrorMessage(res.body) ?: "HTTP ${res.statusCode}"
+                main.post { onDone(false, msg) }
+            }
+        }
+    }
+
+    fun toggleMessagingGateway(enabled: Boolean, onDone: (Boolean, String) -> Unit) {
+        val token = prefs.token ?: return onDone(false, "Not signed in")
+        executor.execute {
+            val res = api.toggleMessagingGateway(resolveUrlForMessaging(), token, enabled = enabled)
+            if (res.statusCode == 200) {
+                main.post { onDone(true, if (enabled) "WhatsApp automation enabled" else "WhatsApp automation paused") }
+            } else {
+                val msg = res.error ?: api.parseErrorMessage(res.body) ?: "HTTP ${res.statusCode}"
+                main.post { onDone(false, msg) }
+            }
+        }
+    }
+
+    fun checkWahaStatus(onDone: (WahaStatusInfo) -> Unit) {
+        val token = prefs.token ?: return onDone(WahaStatusInfo(ok = false, error = "Not signed in"))
+        executor.execute {
+            val res = api.fetchWahaStatus(resolveUrlForMessaging(), token)
+            val info = parseWahaStatusResponse(res)
+            main.post { onDone(info) }
+        }
+    }
+
+    fun requestWahaQr(onDone: (WahaStatusInfo) -> Unit) {
+        val token = prefs.token ?: return onDone(WahaStatusInfo(ok = false, error = "Not signed in"))
+        executor.execute {
+            val res = api.fetchWahaQr(resolveUrlForMessaging(), token)
+            val info = parseWahaStatusResponse(res)
+            main.post { onDone(info) }
+        }
+    }
+
+    fun logoutWahaDevice(onDone: (Boolean, String) -> Unit) {
+        val token = prefs.token ?: return onDone(false, "Not signed in")
+        executor.execute {
+            val res = api.logoutWaha(resolveUrlForMessaging(), token)
+            if (res.statusCode == 200) {
+                val obj = try { JSONObject(res.body) } catch (_: Exception) { JSONObject() }
+                val ok = obj.optBoolean("ok", false)
+                main.post { onDone(ok, if (ok) "WhatsApp device unlinked" else obj.optString("error", "Logout failed")) }
+            } else {
+                val msg = res.error ?: api.parseErrorMessage(res.body) ?: "HTTP ${res.statusCode}"
+                main.post { onDone(false, msg) }
+            }
+        }
+    }
+
+    private fun parseWahaStatusResponse(res: ApiResult): WahaStatusInfo {
+        if (res.statusCode != 200) {
+            return WahaStatusInfo(ok = false, error = res.error ?: api.parseErrorMessage(res.body) ?: "HTTP ${res.statusCode}")
+        }
+        return try {
+            val o = JSONObject(res.body)
+            val me = o.optJSONObject("me")
+            WahaStatusInfo(
+                ok = o.optBoolean("ok", false),
+                status = o.optString("status", "UNKNOWN"),
+                meId = me?.optString("id") ?: "",
+                meName = me?.optString("pushName") ?: "",
+                qrBase64 = o.optString("qr_base64").takeIf { it.isNotBlank() && it != "null" },
+                error = o.optString("error").takeIf { it.isNotBlank() && it != "null" }
+            )
+        } catch (e: Exception) {
+            WahaStatusInfo(ok = false, error = e.message ?: "Parse error")
         }
     }
 }

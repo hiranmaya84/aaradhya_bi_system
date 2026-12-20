@@ -34,6 +34,7 @@ import com.aaradhya.fieldcompanion.sync.NetworkMonitor
 import com.aaradhya.fieldcompanion.sync.SyncRepository
 import com.aaradhya.fieldcompanion.ui.compose.ModernLoginScreen
 import com.aaradhya.fieldcompanion.ui.compose.ProfileServerSheet
+import com.aaradhya.fieldcompanion.ui.compose.WhatsAppHubScreen
 import com.aaradhya.fieldcompanion.ui.theme.AaradhyaTheme
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
@@ -56,6 +57,7 @@ class MainActivity : AppCompatActivity() {
     private var composeLoginError by mutableStateOf<String?>(null)
     private var composeStatusMsg by mutableStateOf<String?>(null)
     private var showServerSheet by mutableStateOf(false)
+    private var showWhatsAppHub by mutableStateOf(false)
     private var composeBiometricEnabled by mutableStateOf(false)
     private var pendingLedgerSubTab: Int? = null
 
@@ -99,6 +101,9 @@ class MainActivity : AppCompatActivity() {
             setIcon(R.drawable.ic_logout)
             setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
         }
+        binding.toolbar.menu.add(0, 1003, 2, "WhatsApp Hub").apply {
+            setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
+        }
         binding.toolbar.setOnMenuItemClickListener { item ->
             when {
                 item.itemId == 1001 && repo.isSignedIn() -> {
@@ -112,6 +117,10 @@ class MainActivity : AppCompatActivity() {
                         .setPositiveButton("Logout") { _, _ -> performSignOut() }
                         .setNegativeButton("Cancel", null)
                         .show()
+                    true
+                }
+                item.itemId == 1003 && repo.isSignedIn() -> {
+                    openWhatsAppHub()
                     true
                 }
                 else -> false
@@ -197,7 +206,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun openServerSheet() {
+        showWhatsAppHub = false
         showServerSheet = true
+        binding.composeOverlayView.visibility = View.VISIBLE
+    }
+
+    fun openWhatsAppHub() {
+        showServerSheet = false
+        showWhatsAppHub = true
         binding.composeOverlayView.visibility = View.VISIBLE
     }
 
@@ -465,6 +481,14 @@ class MainActivity : AppCompatActivity() {
                             onSyncNow = { repo.syncNow() },
                             onSignOut = { performSignOut() }
                         )
+                    } else if (showWhatsAppHub) {
+                        WhatsAppHubScreen(
+                            repo = repo,
+                            onDismiss = {
+                                showWhatsAppHub = false
+                                binding.composeOverlayView.visibility = View.GONE
+                            }
+                        )
                     }
                 }
             }
@@ -621,8 +645,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateChrome() {
         val signedIn = repo.isSignedIn()
+        val role = repo.getCurrentUser()?.role ?: ""
         binding.toolbar.menu.findItem(1001)?.isVisible = signedIn
         binding.toolbar.menu.findItem(1002)?.isVisible = signedIn
+        binding.toolbar.menu.findItem(1003)?.isVisible = signedIn && role != "MR" && role != "Read Only"
         binding.composeLoginView.visibility = if (signedIn) View.GONE else View.VISIBLE
         binding.loginContainer.visibility = View.GONE
         binding.pwaWebView.visibility = View.GONE
@@ -633,6 +659,7 @@ class MainActivity : AppCompatActivity() {
         if (!signedIn) {
             pwaLoadedUrl = null
             showServerSheet = false
+            showWhatsAppHub = false
             binding.composeOverlayView.visibility = View.GONE
             binding.toolbar.subtitle = "Offline-first Pharm BI Companion"
             binding.impersonationBanner.visibility = View.GONE

@@ -482,3 +482,105 @@ data class BootstrapPack(
         "Cancelled"
     )
 )
+
+data class MessagingGatewayInfo(
+    val gatewayMode: String = "waha",
+    val webhookEnabled: Boolean = false,
+    val wahaBaseUrl: String = "",
+    val wahaSession: String = "default",
+    val hasWahaKey: Boolean = false,
+    val hasAaraKey: Boolean = false
+)
+
+data class WahaStatusInfo(
+    val ok: Boolean = false,
+    val status: String = "UNKNOWN",
+    val meId: String = "",
+    val meName: String = "",
+    val qrBase64: String? = null,
+    val error: String? = null
+)
+
+data class MessagingRuleItem(
+    val ruleId: Int,
+    val name: String,
+    val campaignType: String,
+    val areaFilter: String = "",
+    val segmentFilter: String = "",
+    val minOverdue: Double = 0.0,
+    val minDaysSince: Int = 0,
+    val templateName: String = "",
+    val schemeDetails: String = "",
+    val offerSkus: String = "",
+    val scheduleType: String = "Daily",
+    val runDay: String = "ALL",
+    val runTime: String = "09:30",
+    val deliveryMode: String = "Queue & Webhook If Enabled",
+    val createFollowupTask: Boolean = true,
+    val isActive: Boolean = true,
+    val lastRunAt: String = "",
+    val lastRunStatus: String = ""
+)
+
+data class MessagingTemplateFullItem(
+    val templateId: Int,
+    val name: String,
+    val campaignType: String,
+    val targetSegment: String,
+    val messageBody: String,
+    val isActive: Boolean = true
+)
+
+data class MessagingLogItem(
+    val msgId: Int,
+    val customerCode: String,
+    val customerName: String,
+    val recipientPhone: String,
+    val segment: String,
+    val campaignType: String,
+    val templateName: String,
+    val messageText: String,
+    val channel: String,
+    val status: String,
+    val dispatchedBy: String,
+    val dispatchedAt: String,
+    val errorMessage: String = ""
+)
+
+data class MessagingAudienceItem(
+    val customerCode: String,
+    val customerName: String,
+    val area: String,
+    val segment: String,
+    val whatsappNumber: String,
+    val overdueAmount: Double,
+    val daysSinceOrder: Int,
+    val assignedRep: String,
+    val templateName: String,
+    val renderedMessage: String
+)
+
+data class MessagingAudienceResult(
+    val snapshotKey: String = "",
+    val total: Int = 0,
+    val withPhone: Int = 0,
+    val overdueSum: Double = 0.0,
+    val items: List<MessagingAudienceItem> = emptyList()
+)
+
+data class MessagingOverview(
+    val isRep: Boolean = false,
+    val snapshotKey: String = "",
+    val campaignTypes: List<String> = emptyList(),
+    val segmentOptions: List<String> = emptyList(),
+    val areas: List<String> = emptyList(),
+    val segments: List<String> = emptyList(),
+    val gateway: MessagingGatewayInfo = MessagingGatewayInfo(),
+    val wahaStatus: WahaStatusInfo = WahaStatusInfo(),
+    val templates: List<MessagingTemplateFullItem> = emptyList(),
+    val rules: List<MessagingRuleItem> = emptyList(),
+    val logs: List<MessagingLogItem> = emptyList(),
+    val repDigestText: String = "",
+    val repTicketsDue: Int = 0,
+    val repTasksDue: Int = 0
+)

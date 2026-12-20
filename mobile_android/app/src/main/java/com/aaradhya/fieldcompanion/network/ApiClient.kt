@@ -559,7 +559,7 @@ class ApiClient {
         return request("POST", "$serverUrl/api/mobile/sync", body.toString(), token)
     }
 
-    private fun parseErrorMessage(body: String): String? =
+    fun parseErrorMessage(body: String): String? =
         try {
             JSONObject(body).optString("error").takeIf { it.isNotBlank() }
         } catch (_: Exception) {
@@ -642,4 +642,46 @@ class ApiClient {
             conn?.disconnect()
         }
     }
+
+    fun fetchMessagingOverview(serverUrl: String, token: String): ApiResult =
+        request("GET", "$serverUrl/api/mobile/messaging/overview", null, token)
+
+    fun fetchMessagingAudience(serverUrl: String, token: String, payloadJson: String): ApiResult =
+        request("POST", "$serverUrl/api/mobile/messaging/audience", payloadJson, token)
+
+    fun dispatchMessagingBatch(serverUrl: String, token: String, payloadJson: String): ApiResult =
+        request("POST", "$serverUrl/api/mobile/messaging/dispatch", payloadJson, token)
+
+    fun updateCustomerWhatsappPhone(serverUrl: String, token: String, customerCode: String, phone: String): ApiResult {
+        val body = JSONObject()
+            .put("customer_code", customerCode)
+            .put("whatsapp_number", phone)
+            .toString()
+        return request("POST", "$serverUrl/api/mobile/messaging/customer-phone", body, token)
+    }
+
+    fun upsertMessagingRule(serverUrl: String, token: String, payloadJson: String): ApiResult =
+        request("POST", "$serverUrl/api/mobile/messaging/rules/upsert", payloadJson, token)
+
+    fun runMessagingRuleNow(serverUrl: String, token: String, ruleId: Int): ApiResult =
+        request("POST", "$serverUrl/api/mobile/messaging/rules/$ruleId/run", "{}", token)
+
+    fun upsertMessagingTemplate(serverUrl: String, token: String, payloadJson: String): ApiResult =
+        request("POST", "$serverUrl/api/mobile/messaging/templates/upsert", payloadJson, token)
+
+    fun toggleMessagingGateway(serverUrl: String, token: String, enabled: Boolean? = null, mode: String? = null): ApiResult {
+        val obj = JSONObject()
+        if (enabled != null) obj.put("webhook_enabled", enabled)
+        if (!mode.isNullOrBlank()) obj.put("gateway_mode", mode)
+        return request("POST", "$serverUrl/api/mobile/messaging/gateway/toggle", obj.toString(), token)
+    }
+
+    fun fetchWahaStatus(serverUrl: String, token: String): ApiResult =
+        request("GET", "$serverUrl/api/mobile/messaging/waha/status", null, token)
+
+    fun fetchWahaQr(serverUrl: String, token: String): ApiResult =
+        request("POST", "$serverUrl/api/mobile/messaging/waha/qr", "{}", token)
+
+    fun logoutWaha(serverUrl: String, token: String): ApiResult =
+        request("POST", "$serverUrl/api/mobile/messaging/waha/logout", "{}", token)
 }

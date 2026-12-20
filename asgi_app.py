@@ -805,6 +805,459 @@ async def api_mobile_search_product_images(request: Request):
         con.close()
 
 
+def _messaging_auth(request: Request, *, allow_rep: bool = False):
+    token = _extract_bearer(request)
+    if not token:
+        return None, None, JSONResponse({"error": "Missing bearer token."}, status_code=401)
+    con = _open_db()
+    user = validate_mobile_token(con, token)
+    if not user:
+        con.close()
+        return None, None, JSONResponse({"error": "Unauthorized or expired session token."}, status_code=401)
+    from core.auth import has_permission
+
+    role = str(user.get("role") or "")
+    if role == "Sales Representative":
+        if not allow_rep:
+            con.close()
+            return None, None, JSONResponse({"error": "Messaging Hub management requires Admin/Manager role."}, status_code=403)
+    elif not has_permission(role, "manage_field_visits"):
+        con.close()
+        return None, None, JSONResponse({"error": "Permission denied for Messaging Hub."}, status_code=403)
+    return con, user, None
+
+
+def _latest_snapshot_customers(con):
+    from core.database import load_customers, load_snapshots
+
+    snaps = load_snapshots(con)
+    if snaps.empty:
+        return "", None
+    snap_key = str(snaps.iloc[0]["snapshot_key"])
+    return snap_key, load_customers(con, snap_key)
+
+
+def _df_records_clean(df) -> list[dict[str, Any]]:
+    if df is None or df.empty:
+        return []
+    import math
+
+    out: list[dict[str, Any]] = []
+    for rec in df.to_dict(orient="records"):
+        cleaned: dict[str, Any] = {}
+        for k, v in rec.items():
+            if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
+                cleaned[k] = 0
+            elif hasattr(v, "item"):
+                cleaned[k] = v.item()
+            else:
+                cleaned[k] = v
+        out.append(cleaned)
+    return out
+
+
+async def api_mobile_messaging_overview(request: Request):
+    con, user, err = _messaging_auth(request, allow_rep=True)
+    if err is not None:
+        return err
+    try:
+        from core.messaging_engine import (
+            CAMPAIGN_TYPES,
+            SEGMENT_OPTIONS,
+            build_rep_morning_digest,
+            load_campaign_automation_rules,
+            load_message_dispatch_log,
+            load_message_templates,
+            load_messaging_webhook_settings,
+            waha_session_status,
+        )
+
+        role = str(user.get("role") or "")
+        is_rep = role == "Sales Representative"
+        wcfg = load_messaging_webhook_settings(con)
+        gw_mode = str(wcfg.get("gateway_mode") or "waha")
+        waha_status: dict[str, Any] = {"ok": False, "status": "UNKNOWN"}
+        if gw_mode == "waha" and str(wcfg.get("waha_base_url") or "").strip():
+            waha_status = waha_session_status(
+                str(wcfg["waha_base_url"]),
+                str(wcfg.get("waha_api_key") or ""),
+                session=str(wcfg.get("waha_session") or "default"),
+                timeout=4,
+            )
+
+        snap_key, cust_df = _latest_snapshot_customers(con)
+        areas: list[str] = []
+        segments: list[str] = []
+        if cust_df is not None and not cust_df.empty:
+            if "area" in cust_df.columns:
+                areas = sorted([str(a) for a in cust_df["area"].dropna().unique().tolist() if str(a).strip()])
+            if "segment" in cust_df.columns:
+                segments = sorted([str(s) for s in cust_df["segment"].dropna().unique().tolist() if str(s).strip()])
+
+        digest = build_rep_morning_digest(con, rep_name=str(user.get("display_name") or user.get("username") or "")) if is_rep else None
+        templates = [] if is_rep else _df_records_clean(load_message_templates(con, active_only=False))
+        rules = [] if is_rep else _df_records_clean(load_campaign_automation_rules(con, active_only=False))
+        logs = _df_records_clean(load_message_dispatch_log(con, limit=80))
+
+        return JSONResponse(
+            {
+                "is_rep": is_rep,
+                "snapshot_key": snap_key,
+                "campaign_types": list(CAMPAIGN_TYPES),
+                "segment_options": list(SEGMENT_OPTIONS),
+                "areas": areas,
+                "segments": segments,
+                "gateway": {
+                    "gateway_mode": gw_mode,
+                    "webhook_enabled": bool(wcfg.get("webhook_enabled")),
+                    "waha_base_url": str(wcfg.get("waha_base_url") or ""),
+                    "waha_session": str(wcfg.get("waha_session") or "default"),
+                    "has_waha_key": bool(str(wcfg.get("waha_api_key") or "").strip()),
+                    "has_aara_key": bool(str(wcfg.get("aarawacrm_api_key") or "").strip()),
+                },
+                "waha_status": waha_status,
+                "templates": templates,
+                "rules": rules,
+                "logs": logs,
+                "rep_digest": digest,
+            }
+        )
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=500)
+    finally:
+        con.close()
+
+
+async def api_mobile_messaging_audience(request: Request):
+    con, user, err = _messaging_auth(request, allow_rep=True)
+    if err is not None:
+        return err
+    try:
+        from core.messaging_engine import build_campaign_audience
+
+        body = await request.json()
+        snap_key, cust_df = _latest_snapshot_customers(con)
+        if not snap_key or cust_df is None or cust_df.empty:
+            return JSONResponse({"snapshot_key": "", "total": 0, "with_phone": 0, "overdue_sum": 0.0, "items": []})
+
+        if str(user.get("role") or "") == "Sales Representative" and "assigned_rep" in cust_df.columns:
+            rep_names = {
+                str(user.get("username") or "").strip().lower(),
+                str(user.get("display_name") or "").strip().lower(),
+            }
+            cust_df = cust_df[cust_df["assigned_rep"].astype(str).str.strip().str.lower().isin(rep_names)]
+
+        aud = build_campaign_audience(
+            con,
+            snap_key,
+            cust_df,
+            campaign_type=str(body.get("campaign_type") or "Payment Recovery"),
+            segment_filter=body.get("segments") or None,
+            area_filter=body.get("areas") or None,
+            min_days_since=int(body.get("min_days_since") or 0),
+            min_overdue=float(body.get("min_overdue") or 0.0),
+            scheme_details=str(body.get("scheme_details") or ""),
+            offer_skus=str(body.get("offer_skus") or ""),
+            template_override=body.get("template_override") or None,
+        )
+        with_phone = int((aud["whatsapp_number"].astype(str).str.strip() != "").sum()) if not aud.empty else 0
+        overdue_sum = float(aud["overdue_amount"].sum()) if not aud.empty else 0.0
+        return JSONResponse(
+            {
+                "snapshot_key": snap_key,
+                "total": int(len(aud)),
+                "with_phone": with_phone,
+                "overdue_sum": round(overdue_sum, 2),
+                "items": _df_records_clean(aud.head(200)),
+            }
+        )
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=500)
+    finally:
+        con.close()
+
+
+async def api_mobile_messaging_dispatch(request: Request):
+    con, user, err = _messaging_auth(request, allow_rep=False)
+    if err is not None:
+        return err
+    try:
+        from core.messaging_engine import (
+            build_campaign_audience,
+            dispatch_aarawacrm_batch,
+            dispatch_waha_batch,
+            dispatch_webhook_batch,
+            load_messaging_webhook_settings,
+        )
+
+        body = await request.json()
+        snap_key, cust_df = _latest_snapshot_customers(con)
+        if not snap_key or cust_df is None or cust_df.empty:
+            return JSONResponse({"error": "No snapshot data available."}, status_code=400)
+
+        wcfg = load_messaging_webhook_settings(con)
+        if not wcfg.get("webhook_enabled"):
+            return JSONResponse({"error": "Automated WhatsApp dispatch is disabled in Gateway Settings."}, status_code=400)
+
+        aud = build_campaign_audience(
+            con,
+            snap_key,
+            cust_df,
+            campaign_type=str(body.get("campaign_type") or "Payment Recovery"),
+            segment_filter=body.get("segments") or None,
+            area_filter=body.get("areas") or None,
+            min_days_since=int(body.get("min_days_since") or 0),
+            min_overdue=float(body.get("min_overdue") or 0.0),
+            scheme_details=str(body.get("scheme_details") or ""),
+            offer_skus=str(body.get("offer_skus") or ""),
+            template_override=body.get("template_override") or None,
+        )
+        codes = [str(c).strip() for c in (body.get("customer_codes") or []) if str(c).strip()]
+        if codes and not aud.empty:
+            aud = aud[aud["customer_code"].astype(str).isin(codes)]
+        if aud.empty:
+            return JSONResponse({"sent": 0, "failed": 0, "skipped_no_phone": 0})
+
+        capped = aud.head(100)
+        actor = str(user.get("username") or "mobile_admin")
+        gw_mode = str(wcfg.get("gateway_mode") or "waha")
+        if gw_mode == "waha" and str(wcfg.get("waha_base_url") or "").strip():
+            res = dispatch_waha_batch(
+                con,
+                capped,
+                base_url=str(wcfg["waha_base_url"]),
+                api_key=str(wcfg.get("waha_api_key") or ""),
+                session=str(wcfg.get("waha_session") or "default"),
+                default_country_code=str(wcfg.get("default_country_code") or "91"),
+                channel="Mobile App WAHA",
+                actor=actor,
+                snapshot_key=snap_key,
+            )
+        elif gw_mode == "aarawacrm" and str(wcfg.get("aarawacrm_base_url") or "").strip():
+            res = dispatch_aarawacrm_batch(
+                con,
+                capped,
+                base_url=str(wcfg["aarawacrm_base_url"]),
+                api_key=str(wcfg.get("aarawacrm_api_key") or ""),
+                default_country_code=str(wcfg.get("default_country_code") or "91"),
+                channel="Mobile App AaraWACRM",
+                actor=actor,
+                snapshot_key=snap_key,
+            )
+        elif str(wcfg.get("webhook_url") or "").strip():
+            res = dispatch_webhook_batch(
+                con,
+                capped,
+                webhook_url=str(wcfg["webhook_url"]),
+                auth_token=str(wcfg.get("auth_token") or ""),
+                channel="Mobile App Webhook",
+                actor=actor,
+                snapshot_key=snap_key,
+            )
+        else:
+            return JSONResponse({"error": "No WhatsApp gateway URL is configured."}, status_code=400)
+        trigger_cloud_sync_async(get_app_paths(ROOT_DIR)["db_path"])
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=500)
+    finally:
+        con.close()
+
+
+async def api_mobile_messaging_customer_phone(request: Request):
+    con, user, err = _messaging_auth(request, allow_rep=True)
+    if err is not None:
+        return err
+    try:
+        from core.messaging_engine import import_customer_whatsapp_numbers
+
+        body = await request.json()
+        ccode = str(body.get("customer_code") or "").strip()
+        phone = str(body.get("whatsapp_number") or "").strip()
+        if not ccode or not phone:
+            return JSONResponse({"error": "customer_code and whatsapp_number are required."}, status_code=400)
+        res = import_customer_whatsapp_numbers(
+            con,
+            [{"customer_code": ccode, "whatsapp_number": phone}],
+            acting_user_id=int(user["user_id"]),
+        )
+        trigger_cloud_sync_async(get_app_paths(ROOT_DIR)["db_path"])
+        return JSONResponse({"ok": True, **res})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=500)
+    finally:
+        con.close()
+
+
+async def api_mobile_messaging_rule_upsert(request: Request):
+    con, user, err = _messaging_auth(request, allow_rep=False)
+    if err is not None:
+        return err
+    try:
+        from core.messaging_engine import upsert_campaign_automation_rule
+
+        body = await request.json()
+        rid = upsert_campaign_automation_rule(
+            con,
+            name=str(body.get("name") or "").strip(),
+            campaign_type=str(body.get("campaign_type") or "Payment Recovery"),
+            area_filter=body.get("area_filter") or "",
+            segment_filter=body.get("segment_filter") or "",
+            min_overdue=float(body.get("min_overdue") or 0.0),
+            min_days_since=int(body.get("min_days_since") or 0),
+            template_name=str(body.get("template_name") or ""),
+            scheme_details=str(body.get("scheme_details") or ""),
+            offer_skus=str(body.get("offer_skus") or ""),
+            schedule_type=str(body.get("schedule_type") or "Daily"),
+            run_day=str(body.get("run_day") or "ALL"),
+            run_time=str(body.get("run_time") or "09:30"),
+            delivery_mode=str(body.get("delivery_mode") or "Queue & Webhook If Enabled"),
+            create_followup_task=bool(body.get("create_followup_task", True)),
+            is_active=bool(body.get("is_active", True)),
+            acting_user_id=int(user["user_id"]),
+        )
+        trigger_cloud_sync_async(get_app_paths(ROOT_DIR)["db_path"])
+        return JSONResponse({"ok": True, "rule_id": rid})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    finally:
+        con.close()
+
+
+async def api_mobile_messaging_rule_run(request: Request):
+    con, user, err = _messaging_auth(request, allow_rep=False)
+    if err is not None:
+        return err
+    try:
+        from core.messaging_engine import execute_campaign_automation_rule, load_campaign_automation_rules
+
+        rule_id = int(request.path_params["rule_id"])
+        snap_key, cust_df = _latest_snapshot_customers(con)
+        if not snap_key or cust_df is None or cust_df.empty:
+            return JSONResponse({"error": "No snapshot data available."}, status_code=400)
+        rules_df = load_campaign_automation_rules(con, active_only=False)
+        match = rules_df[rules_df["rule_id"] == rule_id]
+        if match.empty:
+            return JSONResponse({"error": "Rule not found."}, status_code=404)
+        res = execute_campaign_automation_rule(
+            con,
+            snapshot_key=snap_key,
+            cust_df=cust_df,
+            rule=match.iloc[0].to_dict(),
+            actor=str(user.get("username") or "mobile_admin"),
+        )
+        trigger_cloud_sync_async(get_app_paths(ROOT_DIR)["db_path"])
+        return JSONResponse({"ok": True, **res})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=500)
+    finally:
+        con.close()
+
+
+async def api_mobile_messaging_template_upsert(request: Request):
+    con, user, err = _messaging_auth(request, allow_rep=False)
+    if err is not None:
+        return err
+    try:
+        from core.messaging_engine import upsert_message_template
+
+        body = await request.json()
+        tid = upsert_message_template(
+            con,
+            name=str(body.get("name") or "").strip(),
+            campaign_type=str(body.get("campaign_type") or "Offer Scheme"),
+            target_segment=str(body.get("target_segment") or "ALL"),
+            message_body=str(body.get("message_body") or ""),
+            is_active=bool(body.get("is_active", True)),
+            acting_user_id=int(user["user_id"]),
+        )
+        trigger_cloud_sync_async(get_app_paths(ROOT_DIR)["db_path"])
+        return JSONResponse({"ok": True, "template_id": tid})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    finally:
+        con.close()
+
+
+async def api_mobile_messaging_gateway_toggle(request: Request):
+    con, user, err = _messaging_auth(request, allow_rep=False)
+    if err is not None:
+        return err
+    try:
+        from core.messaging_engine import load_messaging_webhook_settings, save_messaging_webhook_settings
+
+        body = await request.json()
+        wcfg = load_messaging_webhook_settings(con)
+        if "webhook_enabled" in body:
+            wcfg["webhook_enabled"] = bool(body["webhook_enabled"])
+        if "gateway_mode" in body and str(body["gateway_mode"]) in ("waha", "aarawacrm", "generic_webhook"):
+            wcfg["gateway_mode"] = str(body["gateway_mode"])
+        save_messaging_webhook_settings(con, wcfg, acting_user_id=int(user["user_id"]))
+        trigger_cloud_sync_async(get_app_paths(ROOT_DIR)["db_path"])
+        return JSONResponse({"ok": True, "webhook_enabled": bool(wcfg["webhook_enabled"]), "gateway_mode": wcfg["gateway_mode"]})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    finally:
+        con.close()
+
+
+async def api_mobile_messaging_waha_status(request: Request):
+    con, _user, err = _messaging_auth(request, allow_rep=False)
+    if err is not None:
+        return err
+    try:
+        from core.messaging_engine import load_messaging_webhook_settings, waha_session_status
+
+        wcfg = load_messaging_webhook_settings(con)
+        res = waha_session_status(
+            str(wcfg.get("waha_base_url") or ""),
+            str(wcfg.get("waha_api_key") or ""),
+            session=str(wcfg.get("waha_session") or "default"),
+        )
+        return JSONResponse(res)
+    finally:
+        con.close()
+
+
+async def api_mobile_messaging_waha_qr(request: Request):
+    con, _user, err = _messaging_auth(request, allow_rep=False)
+    if err is not None:
+        return err
+    try:
+        import base64 as _b64
+        from core.messaging_engine import load_messaging_webhook_settings, waha_start_and_get_qr
+
+        wcfg = load_messaging_webhook_settings(con)
+        res = waha_start_and_get_qr(
+            str(wcfg.get("waha_base_url") or ""),
+            str(wcfg.get("waha_api_key") or ""),
+            session=str(wcfg.get("waha_session") or "default"),
+        )
+        qr_bytes = res.pop("qr_png", None)
+        res["qr_base64"] = _b64.b64encode(qr_bytes).decode("ascii") if qr_bytes else None
+        return JSONResponse(res)
+    finally:
+        con.close()
+
+
+async def api_mobile_messaging_waha_logout(request: Request):
+    con, _user, err = _messaging_auth(request, allow_rep=False)
+    if err is not None:
+        return err
+    try:
+        from core.messaging_engine import load_messaging_webhook_settings, waha_logout_session
+
+        wcfg = load_messaging_webhook_settings(con)
+        res = waha_logout_session(
+            str(wcfg.get("waha_base_url") or ""),
+            str(wcfg.get("waha_api_key") or ""),
+            session=str(wcfg.get("waha_session") or "default"),
+        )
+        return JSONResponse(res)
+    finally:
+        con.close()
+
+
 def build_mobile_routes() -> list[Route]:
     return [
         Route("/mobile", mobile_redirect, methods=["GET"]),
@@ -833,6 +1286,17 @@ def build_mobile_routes() -> list[Route]:
         Route("/api/mobile/sync", api_mobile_sync, methods=["POST"]),
         Route("/api/mobile/impersonate", api_mobile_impersonate, methods=["POST"]),
         Route("/api/mobile/stop_impersonate", api_mobile_stop_impersonate, methods=["POST"]),
+        Route("/api/mobile/messaging/overview", api_mobile_messaging_overview, methods=["GET"]),
+        Route("/api/mobile/messaging/audience", api_mobile_messaging_audience, methods=["POST"]),
+        Route("/api/mobile/messaging/dispatch", api_mobile_messaging_dispatch, methods=["POST"]),
+        Route("/api/mobile/messaging/customer-phone", api_mobile_messaging_customer_phone, methods=["POST"]),
+        Route("/api/mobile/messaging/rules/upsert", api_mobile_messaging_rule_upsert, methods=["POST"]),
+        Route("/api/mobile/messaging/rules/{rule_id:int}/run", api_mobile_messaging_rule_run, methods=["POST"]),
+        Route("/api/mobile/messaging/templates/upsert", api_mobile_messaging_template_upsert, methods=["POST"]),
+        Route("/api/mobile/messaging/gateway/toggle", api_mobile_messaging_gateway_toggle, methods=["POST"]),
+        Route("/api/mobile/messaging/waha/status", api_mobile_messaging_waha_status, methods=["GET"]),
+        Route("/api/mobile/messaging/waha/qr", api_mobile_messaging_waha_qr, methods=["POST"]),
+        Route("/api/mobile/messaging/waha/logout", api_mobile_messaging_waha_logout, methods=["POST"]),
     ]
 
 
