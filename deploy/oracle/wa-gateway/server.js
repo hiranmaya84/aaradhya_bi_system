@@ -1,14 +1,14 @@
-const fs = require("fs");
-const path = require("path");
-const express = require("express");
-const pino = require("pino");
-const QRCode = require("qrcode");
-const {
-  default: makeWASocket,
+import fs from "fs";
+import path from "path";
+import express from "express";
+import pino from "pino";
+import QRCode from "qrcode";
+import makeWASocket, {
+  Browsers,
   DisconnectReason,
   fetchLatestBaileysVersion,
   useMultiFileAuthState,
-} = require("@whiskeysockets/baileys");
+} from "@whiskeysockets/baileys";
 
 const PORT = Number(process.env.PORT || 3000);
 const API_KEY = String(process.env.WAHA_API_KEY || "").trim();
@@ -17,7 +17,6 @@ const SESSIONS_DIR = process.env.SESSIONS_DIR || "/app/.sessions";
 const app = express();
 app.use(express.json({ limit: "2mb" }));
 
-// Optional X-Api-Key auth middleware
 app.use((req, res, next) => {
   if (req.path === "/health") return next();
   if (API_KEY) {
@@ -67,8 +66,7 @@ async function startSession(name = "default") {
     version,
     auth: state,
     logger: pino({ level: "warn" }),
-    printQRInTerminal: false,
-    browser: ["Aaradhya BI", "Chrome", "120.0"],
+    browser: Browsers.ubuntu("Chrome"),
     syncFullHistory: false,
   });
   stateObj.sock = sock;
@@ -190,16 +188,29 @@ app.post("/api/sendText", async (req, res) => {
   if (!rawChatId) {
     return res.status(400).json({ error: "chatId is required" });
   }
-  const jid = rawChatId.replace(/@c\.us$/i, "@s.whatsapp.net");
+  const baseJid = rawChatId.replace(/@c\.us$/i, "@s.whatsapp.net");
   try {
-    const sent = await s.sock.sendMessage(jid, { text });
-    return res.json({ id: sent?.key?.id || "ok", status: "sent" });
+    let targetJid = baseJid;
+    const phoneDigits = baseJid.split("@")[0];
+    if (phoneDigits && typeof s.sock.onWhatsApp === "function") {
+      const checks = await s.sock.onWhatsApp(phoneDigits).catch(() => []);
+      if (Array.isArray(checks) && checks.length > 0) {
+        if (checks[0].exists === false) {
+          return res.status(400).json({ error: `Number ${phoneDigits} is not registered on WhatsApp` });
+        }
+        if (checks[0].jid) {
+          targetJid = checks[0].jid;
+        }
+      }
+    }
+    const sent = await s.sock.sendMessage(targetJid, { text });
+    return res.json({ id: sent?.key?.id || "ok", status: "sent", jid: targetJid });
   } catch (err) {
+    console.error("sendText error for", baseJid, err);
     return res.status(500).json({ error: String(err?.message || err) });
   }
 });
 
-// Auto-restore any previously paired sessions on container boot
 if (fs.existsSync(SESSIONS_DIR)) {
   for (const entry of fs.readdirSync(SESSIONS_DIR)) {
     const full = path.join(SESSIONS_DIR, entry);
@@ -210,5 +221,5 @@ if (fs.existsSync(SESSIONS_DIR)) {
 }
 
 app.listen(PORT, "0.0.0.0", () => {
-  console.log(`Aaradhya WhatsApp Gateway listening on :${PORT}`);
+  console.log(`Aaradhya WhatsApp Gateway (Baileys 7) listening on :${PORT}`);
 });
