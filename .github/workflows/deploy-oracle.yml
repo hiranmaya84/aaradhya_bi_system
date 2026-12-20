@@ -44,7 +44,7 @@ jobs:
           TARGET_DOMAIN="${AARADHYA_DOMAIN:-${ORACLE_HOST}.sslip.io}"
           ssh -i ~/.ssh/oracle_deploy.key -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=10 "${ORACLE_USER}@${ORACLE_HOST}" "
             set -e
-            sudo pkill -f 'docker compose' >/dev/null 2>&1 || true
+            sudo pkill -f '[d]ocker compose' >/dev/null 2>&1 || true
             cd ~/aaradhya_bi_system
             git fetch origin main
             git reset --hard origin/main
