@@ -89,14 +89,29 @@ def render_field_visits_tab(
         st.info(f"Role **{current_user.get('role')}** has read-only access to field visits and assignments.")
     elif str(current_user.get("role", "")) != "Sales Representative":
         with st.expander("Assign customers to sales representatives & territories"):
+            rep_display_by_val: dict[str, str] = {"": "— Unassigned —"}
+            rep_choices: list[str] = [""]
             try:
                 udf = list_users(con)
                 reps_u = udf[(udf["is_active"] == 1) & (udf["role"] == "Sales Representative")]
                 if not reps_u.empty:
-                    rep_labels = [f"{r['display_name']} (`{r['username']}`)" for _, r in reps_u.iterrows()]
-                    st.caption("Active Sales Representatives: " + ", ".join(rep_labels))
+                    for _, rr in reps_u.iterrows():
+                        dname = str(rr.get("display_name") or rr.get("username") or "").strip()
+                        uname = str(rr.get("username") or "").strip()
+                        if dname and dname not in rep_display_by_val:
+                            rep_choices.append(dname)
+                            rep_display_by_val[dname] = f"{dname} ({uname})" if uname and uname.lower() != dname.lower() else dname
+                    st.caption("Active Sales Representatives: " + ", ".join(rep_display_by_val[c] for c in rep_choices[1:]))
             except Exception:
                 pass
+            if not assignments.empty and "assigned_rep" in assignments.columns:
+                for prev_rep in sorted(
+                    {str(v or "").strip() for v in assignments["assigned_rep"].tolist() if str(v or "").strip()}
+                ):
+                    if prev_rep not in rep_display_by_val:
+                        rep_choices.append(prev_rep)
+                        rep_display_by_val[prev_rep] = prev_rep
+
             acust = st.selectbox(
                 "Customer",
                 cust.sort_values("customer_name").code.tolist(),
@@ -104,11 +119,18 @@ def render_field_visits_tab(
                 key="asgn_cust_code",
             )
             cur_a = asgn_map.get(acust, {})
+            cur_rep_val = str(cur_a.get("assigned_rep", "") or "").strip()
+            if cur_rep_val and cur_rep_val not in rep_display_by_val:
+                rep_choices.append(cur_rep_val)
+                rep_display_by_val[cur_rep_val] = cur_rep_val
+
             with st.form("customer_assignment_form"):
                 a1, a2, a3 = st.columns(3)
-                arep = a1.text_input(
+                arep = a1.selectbox(
                     "Assigned sales representative",
-                    value=str(cur_a.get("assigned_rep", "") or ""),
+                    rep_choices,
+                    index=rep_choices.index(cur_rep_val) if cur_rep_val in rep_choices else 0,
+                    format_func=lambda v: rep_display_by_val.get(v, v),
                 )
                 aterr = a2.text_input(
                     "Territory / route",
