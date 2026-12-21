@@ -6,12 +6,14 @@ import base64
 import json
 import logging
 import os
+import random
 import re
 import sqlite3
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import pandas as pd
@@ -140,23 +142,272 @@ DEFAULT_MESSAGE_TEMPLATES: list[dict[str, str]] = [
 
 _SAFE_FORMAT_KEYS = (
     "customer_name",
+    "party_name",
     "customer_code",
     "segment",
     "closing_balance",
+    "total_outstanding",
     "overdue_amount",
+    "bill_count",
+    "oldest_bill_days",
+    "invoice_no",
+    "bill_amount",
+    "due_date",
+    "cd_deadline",
+    "cd_percent",
     "last_payment_amount",
     "last_payment_date",
     "last_order_date",
     "next_visit_date",
+    "visit_date",
     "rep_name",
     "top_skus",
     "offer_skus",
+    "product_name",
+    "pack_size",
+    "company_name",
+    "mrp",
     "scheme_details",
+    "offer_details",
+    "scheme_summary",
+    "valid_till",
+    "month_start_date",
     "area",
     "growth_pct",
     "days_since",
+    "days_since_last_order",
     "total_sales",
 )
+
+BILINGUAL_SPREADSHEET_TEMPLATES: list[dict[str, str]] = [
+    {
+        "template_id": "TPL-01",
+        "campaign_type": "Visit Reminder",
+        "name": "Daily Scheduled Store Visit",
+        "target_segment": "ALL",
+        "en": (
+            "Namaskar {{party_name}} Ji,\n\n"
+            "Our representative {{rep_name}} will be visiting your store today ({{visit_date}}) from Aaradhya Pharmaceuticals.\n\n"
+            "Please keep your regular requirement list ready. If you have any urgent stock requirement, reply here and we will prioritize it.\n\n"
+            "— Aaradhya Pharmaceuticals, Padampur"
+        ),
+        "hinglish": (
+            "Namaskar {{party_name}} Ji,\n\n"
+            "Aaj ({{visit_date}}) Aaradhya Pharmaceuticals se hamare representative {{rep_name}} aapke store par visit karenge.\n\n"
+            "Kripya apni regular requirement list ready rakhein. Agar koi urgent stock chahiye toh yahin reply karein, hum priority par arrange kar denge.\n\n"
+            "— Aaradhya Pharmaceuticals, Padampur"
+        ),
+    },
+    {
+        "template_id": "TPL-02",
+        "campaign_type": "Payment Recovery",
+        "name": "Overdue Ledger Reminder",
+        "target_segment": "ALL",
+        "en": (
+            "Namaskar {{party_name}} Ji,\n\n"
+            "Gentle reminder regarding your account with Aaradhya Pharmaceuticals. As per our updated ledger:\n"
+            "• Total Overdue: ₹{{overdue_amount}}\n"
+            "• Pending Bills: {{bill_count}} (Oldest: {{oldest_bill_days}} days)\n\n"
+            "Kindly arrange clearance at your earliest convenience or hand over the payment during our rep's next visit. Please ignore if already paid today.\n\n"
+            "— Accounts Desk, Aaradhya Pharmaceuticals"
+        ),
+        "hinglish": (
+            "Namaskar {{party_name}} Ji,\n\n"
+            "Aaradhya Pharmaceuticals ke saath aapke account ka ek gentle reminder hai. Updated ledger ke hisaab se:\n"
+            "• Total Overdue: ₹{{overdue_amount}}\n"
+            "• Pending Bills: {{bill_count}} (Sabse purana: {{oldest_bill_days}} din)\n\n"
+            "Kripya jaldi clearance karwa dein ya hamare rep ke next visit par payment de dein. Agar aap aaj payment kar chuke hain toh kripya is message ko ignore karein.\n\n"
+            "— Accounts Desk, Aaradhya Pharmaceuticals"
+        ),
+    },
+    {
+        "template_id": "TPL-03",
+        "campaign_type": "Offer Scheme",
+        "name": "Cash Discount / Pre-Due Nudge",
+        "target_segment": "Low & Medium Risk",
+        "en": (
+            "Namaskar {{party_name}} Ji,\n\n"
+            "Your invoice #{{invoice_no}} for ₹{{bill_amount}} is due on {{due_date}}.\n\n"
+            "Clear this bill on or before {{cd_deadline}} to avail our {{cd_percent}}% Cash Discount / Prompt-Pay benefit. Reply \"CONFIRM\" if you would like our rep to collect today.\n\n"
+            "— Aaradhya Pharmaceuticals"
+        ),
+        "hinglish": (
+            "Namaskar {{party_name}} Ji,\n\n"
+            "Aapka invoice #{{invoice_no}} (₹{{bill_amount}}) {{due_date}} ko due ho raha hai.\n\n"
+            "Agar aap yeh bill {{cd_deadline}} tak clear karte hain, toh aapko {{cd_percent}}% Cash Discount / Prompt-Pay benefit milega. Aaj collection ke liye rep bhejne ke liye \"CONFIRM\" reply karein.\n\n"
+            "— Aaradhya Pharmaceuticals"
+        ),
+    },
+    {
+        "template_id": "TPL-04",
+        "campaign_type": "Offer Scheme",
+        "name": "Weekly Partner Dead-Stock Offer",
+        "target_segment": "Champions & Growth",
+        "en": (
+            "Namaskar {{party_name}} Ji,\n\n"
+            "Exclusive Weekly Partner Scheme selected for your store (Valid till {{valid_till}}):\n"
+            "• Product: {{product_name}} ({{pack_size}})\n"
+            "• Special Offer: {{offer_details}}\n\n"
+            "Limited stock allocated. Reply with your quantity or place the order with {{rep_name}} during this week's visit.\n\n"
+            "— Aaradhya Pharmaceuticals"
+        ),
+        "hinglish": (
+            "Namaskar {{party_name}} Ji,\n\n"
+            "Aapke store ke liye special Weekly Partner Scheme select ki gayi hai (Valid till {{valid_till}}):\n"
+            "• Product: {{product_name}} ({{pack_size}})\n"
+            "• Special Offer: {{offer_details}}\n\n"
+            "Limited stock available hai. Apni quantity yahin reply karein ya is hafte ke visit par {{rep_name}} ko order dein.\n\n"
+            "— Aaradhya Pharmaceuticals"
+        ),
+    },
+    {
+        "template_id": "TPL-05",
+        "campaign_type": "Near-Expiry Scheme",
+        "name": "Company Promotion & Stock Push",
+        "target_segment": "ALL",
+        "en": (
+            "Namaskar {{party_name}} Ji,\n\n"
+            "Special wholesale push on {{company_name}} moving items this week:\n"
+            "• Item: {{product_name}} | MRP: ₹{{mrp}}\n"
+            "• Special Rate / Deal: {{scheme_summary}}\n\n"
+            "Reply with your required boxes/strips to lock your stock before dispatch.\n\n"
+            "— Aaradhya Pharmaceuticals"
+        ),
+        "hinglish": (
+            "Namaskar {{party_name}} Ji,\n\n"
+            "Is hafte {{company_name}} ke moving items par special wholesale deal chal rahi hai:\n"
+            "• Item: {{product_name}} | MRP: ₹{{mrp}}\n"
+            "• Special Rate / Deal: {{scheme_summary}}\n\n"
+            "Dispatch se pehle apna stock book karne ke liye required boxes/strips reply karein.\n\n"
+            "— Aaradhya Pharmaceuticals"
+        ),
+    },
+    {
+        "template_id": "TPL-06",
+        "campaign_type": "Dormant Reactivation",
+        "name": "Purchase / Reorder Reminder",
+        "target_segment": "At-risk / nurture",
+        "en": (
+            "Namaskar {{party_name}} Ji,\n\n"
+            "We noticed it has been {{days_since_last_order}} days since your last order with Aaradhya Pharmaceuticals.\n\n"
+            "Fresh stock of your regular items ({{top_skus}}) is available for immediate dispatch. Reply with your requirement or let us know if you need our updated company rate list.\n\n"
+            "— Aaradhya Pharmaceuticals, Padampur"
+        ),
+        "hinglish": (
+            "Namaskar {{party_name}} Ji,\n\n"
+            "Aaradhya Pharmaceuticals se aapke last order ko {{days_since_last_order}} din ho gaye hain.\n\n"
+            "Aapke regular items ({{top_skus}}) ka fresh stock turant dispatch ke liye ready hai. Apna order yahin reply karein ya updated company rate list ke liye batayein.\n\n"
+            "— Aaradhya Pharmaceuticals, Padampur"
+        ),
+    },
+    {
+        "template_id": "TPL-09",
+        "campaign_type": "Custom Broadcast",
+        "name": "Monthly Statement & Rate List",
+        "target_segment": "ALL",
+        "en": (
+            "Namaskar {{party_name}} Ji,\n\n"
+            "Sharing your opening ledger summary as of {{month_start_date}} with Aaradhya Pharmaceuticals:\n"
+            "• Open Bills: {{bill_count}} | Total Outstanding: ₹{{total_outstanding}}\n\n"
+            "Our updated Company Product Catalog & seasonal rate list is now available. Reply \"CATALOG\" to receive the latest PDF.\n\n"
+            "— Aaradhya Pharmaceuticals, Padampur"
+        ),
+        "hinglish": (
+            "Namaskar {{party_name}} Ji,\n\n"
+            "{{month_start_date}} tak Aaradhya Pharmaceuticals ke saath aapke account ka ledger summary:\n"
+            "• Open Bills: {{bill_count}} | Total Outstanding: ₹{{total_outstanding}}\n\n"
+            "Hamara updated Company Product Catalog aur naya rate list ready hai. Latest PDF paane ke liye \"CATALOG\" reply karein.\n\n"
+            "— Aaradhya Pharmaceuticals, Padampur"
+        ),
+    },
+]
+
+SPREADSHEET_AUTOMATION_CALENDAR: list[dict[str, Any]] = [
+    {
+        "name": "Beat Visit Reminder (RULE-02)",
+        "campaign_type": "Visit Reminder",
+        "schedule_type": "Daily",
+        "run_day": "Mon-Sat",
+        "run_time": "09:30",
+        "template_name": "Daily Scheduled Store Visit",
+        "segment_filter": "",
+        "min_overdue": 0.0,
+        "min_days_since": 0,
+        "is_active": True,
+    },
+    {
+        "name": "Live Ops Offer Scheme (RULE-03)",
+        "campaign_type": "Offer Scheme",
+        "schedule_type": "Weekly",
+        "run_day": "Monday",
+        "run_time": "10:00",
+        "template_name": "Weekly Partner Dead-Stock Offer",
+        "segment_filter": "Champions,Growth customer",
+        "min_overdue": 0.0,
+        "min_days_since": 0,
+        "is_active": True,
+    },
+    {
+        "name": "Payment Recovery Overdue (RULE-04)",
+        "campaign_type": "Payment Recovery",
+        "schedule_type": "Weekly",
+        "run_day": "Tuesday",
+        "run_time": "11:00",
+        "template_name": "Overdue Ledger Reminder",
+        "segment_filter": "",
+        "min_overdue": 1000.0,
+        "min_days_since": 0,
+        "is_active": True,
+    },
+    {
+        "name": "Near-Expiry / Company Stock Push (RULE-05)",
+        "campaign_type": "Near-Expiry Scheme",
+        "schedule_type": "Weekly",
+        "run_day": "Wednesday",
+        "run_time": "11:30",
+        "template_name": "Company Promotion & Stock Push",
+        "segment_filter": "Champions,Growth customer",
+        "min_overdue": 0.0,
+        "min_days_since": 0,
+        "is_active": True,
+    },
+    {
+        "name": "Cash Discount / Pre-Due Nudge (RULE-06)",
+        "campaign_type": "Offer Scheme",
+        "schedule_type": "Weekly",
+        "run_day": "Thursday",
+        "run_time": "10:30",
+        "template_name": "Cash Discount / Pre-Due Nudge",
+        "segment_filter": "",
+        "min_overdue": 0.0,
+        "min_days_since": 0,
+        "is_active": True,
+    },
+    {
+        "name": "Win-Back / Quiet Store (RULE-07)",
+        "campaign_type": "Dormant Reactivation",
+        "schedule_type": "Weekly",
+        "run_day": "Friday",
+        "run_time": "16:00",
+        "template_name": "Purchase / Reorder Reminder",
+        "segment_filter": "At-risk / nurture,Reactivation priority,Dormant / Inactive",
+        "min_overdue": 0.0,
+        "min_days_since": 21,
+        "is_active": True,
+    },
+    {
+        "name": "Monthly Statement & Rate List (RULE-11)",
+        "campaign_type": "Custom Broadcast",
+        "schedule_type": "Monthly",
+        "run_day": "1st",
+        "run_time": "10:00",
+        "template_name": "Monthly Statement & Rate List",
+        "segment_filter": "",
+        "min_overdue": 0.0,
+        "min_days_since": 0,
+        "is_active": True,
+    },
+]
 
 
 class _SafeDict(dict):
@@ -214,6 +465,84 @@ def seed_default_message_templates(con: sqlite3.Connection, actor: str = "system
         )
     con.commit()
     return len(DEFAULT_MESSAGE_TEMPLATES)
+
+
+def seed_spreadsheet_templates(
+    con: sqlite3.Connection,
+    *,
+    language: str = "en",
+    replace_existing: bool = False,
+    actor: str = "system",
+) -> int:
+    """Install or switch the 9 bilingual (English / Hinglish) WhatsApp templates."""
+    lang_key = "hinglish" if str(language or "en").strip().lower().startswith("hi") else "en"
+    now = datetime.now().isoformat(timespec="seconds")
+    changed = 0
+    for tpl in BILINGUAL_SPREADSHEET_TEMPLATES:
+        body = tpl[lang_key]
+        if replace_existing:
+            con.execute(
+                """INSERT INTO message_templates
+                   (name, campaign_type, target_segment, message_body, is_active, created_by, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, 1, ?, ?, ?)
+                   ON CONFLICT(name) DO UPDATE SET
+                       campaign_type=excluded.campaign_type,
+                       target_segment=excluded.target_segment,
+                       message_body=excluded.message_body,
+                       is_active=1,
+                       updated_at=excluded.updated_at""",
+                (tpl["name"], tpl["campaign_type"], tpl["target_segment"], body, actor or "system", now, now),
+            )
+            changed += 1
+        else:
+            cur = con.execute(
+                """INSERT OR IGNORE INTO message_templates
+                   (name, campaign_type, target_segment, message_body, is_active, created_by, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, 1, ?, ?, ?)""",
+                (tpl["name"], tpl["campaign_type"], tpl["target_segment"], body, actor or "system", now, now),
+            )
+            if cur.rowcount and cur.rowcount > 0:
+                changed += 1
+    con.commit()
+    return changed
+
+
+def seed_automation_calendar_rules(con: sqlite3.Connection, *, actor: str = "system") -> int:
+    """Seed the Mon-Sat / Monthly WhatsApp Automation Calendar rules if not already present."""
+    now = datetime.now().isoformat(timespec="seconds")
+    existing = {
+        str(row[0] or "").strip().lower()
+        for row in con.execute("SELECT name FROM campaign_automation_rules").fetchall()
+    }
+    inserted = 0
+    for r in SPREADSHEET_AUTOMATION_CALENDAR:
+        if r["name"].strip().lower() in existing:
+            continue
+        con.execute(
+            """INSERT INTO campaign_automation_rules
+               (name, campaign_type, area_filter, segment_filter, min_overdue, min_days_since,
+                template_name, scheme_details, offer_skus, schedule_type, run_day, run_time,
+                delivery_mode, create_followup_task, is_active, created_by, created_at, updated_at)
+               VALUES (?, ?, '', ?, ?, ?, ?, '', '', ?, ?, ?, 'Queue & Webhook If Enabled', 1, ?, ?, ?, ?)""",
+            (
+                r["name"],
+                r["campaign_type"],
+                r["segment_filter"],
+                float(r["min_overdue"]),
+                int(r["min_days_since"]),
+                r["template_name"],
+                r["schedule_type"],
+                r["run_day"],
+                r["run_time"],
+                1 if r["is_active"] else 0,
+                actor or "system",
+                now,
+                now,
+            ),
+        )
+        inserted += 1
+    con.commit()
+    return inserted
 
 
 def load_message_templates(con: sqlite3.Connection, *, active_only: bool = False) -> pd.DataFrame:
@@ -542,19 +871,23 @@ def _pick_template_for_segment(
 
 
 def render_template_message(template_body: str, context: dict[str, Any]) -> str:
-    """Render a message template safely without throwing on missing placeholders."""
+    """Render a message template safely supporting both {{double_brace}} and {single_brace} placeholders."""
     safe_ctx = _SafeDict({k: str(v or "") for k, v in context.items()})
+    rendered = re.sub(
+        r"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}",
+        lambda m: str(safe_ctx.get(m.group(1), "")),
+        str(template_body or ""),
+    )
     try:
-        return template_body.format_map(safe_ctx).strip()
+        return rendered.format_map(safe_ctx).strip()
     except Exception:
-        msg = str(template_body)
         for k in _SAFE_FORMAT_KEYS:
-            msg = msg.replace("{" + k + "}", str(safe_ctx.get(k, "")))
-        return msg.strip()
+            rendered = rendered.replace("{" + k + "}", str(safe_ctx.get(k, "")))
+        return rendered.strip()
 
 
-def _load_financial_lookup(con: sqlite3.Connection) -> dict[str, dict[str, float]]:
-    """Return closing_balance and verified_overdue per customer_code from latest reconciliation run."""
+def _load_financial_lookup(con: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+    """Return closing_balance, verified_overdue, bill_count, oldest_bill_days, and risk_tier per customer_code."""
     try:
         runs = load_financial_reconciliation_runs(con)
         if runs.empty:
@@ -563,7 +896,7 @@ def _load_financial_lookup(con: sqlite3.Connection) -> dict[str, dict[str, float
         fdf = load_financial_customer_metrics(con, rid)
         if fdf.empty:
             return {}
-        out: dict[str, dict[str, float]] = {}
+        out: dict[str, dict[str, Any]] = {}
         for _, fr in fdf.iterrows():
             ac = str(fr.get("account_code") or "").strip().upper()
             if not ac:
@@ -577,11 +910,58 @@ def _load_financial_lookup(con: sqlite3.Connection) -> dict[str, dict[str, float
             out[ac] = {
                 "closing_balance": float(fr.get("ledger_closing") or 0),
                 "overdue_amount": ov if str(fr.get("reconciliation_status") or "") == "Reconciled" else 0.0,
+                "bill_count": int(fr.get("open_bill_count") or fr.get("bill_count") or 0),
+                "oldest_bill_days": int(fr.get("max_overdue_days") or fr.get("oldest_overdue_days") or 0),
+                "risk_tier": str(fr.get("risk_tier") or "Low"),
             }
         return out
     except Exception as exc:
         _LOGGER.warning("Failed loading financial metrics lookup: %s", exc)
         return {}
+
+
+def _weekly_promo_counts(con: sqlite3.Connection, now_dt: datetime | None = None) -> dict[str, int]:
+    """Count non-visit WhatsApp messages sent per customer_code in the last 7 days (Weekly Cap Guardrail)."""
+    cutoff = ((now_dt or datetime.now()) - timedelta(days=7)).isoformat(timespec="seconds")
+    counts: dict[str, int] = {}
+    try:
+        rows = con.execute(
+            """SELECT customer_code, campaign_type
+               FROM message_dispatch_log
+               WHERE status = 'Sent' AND dispatched_at >= ?""",
+            (cutoff,),
+        ).fetchall()
+        for ccode, ctype in rows:
+            ct_low = str(ctype or "").lower()
+            if "visit" in ct_low:
+                continue
+            key = str(ccode or "").strip().upper()
+            if key:
+                counts[key] = counts.get(key, 0) + 1
+    except Exception:
+        pass
+    return counts
+
+
+def _recent_commitment_customers(con: sqlite3.Connection, *, hours: int = 48, now_dt: datetime | None = None) -> set[str]:
+    """Return customer_codes with an active payment commitment logged within the last `hours` hours."""
+    cutoff = ((now_dt or datetime.now()) - timedelta(hours=hours)).isoformat(timespec="seconds")
+    out: set[str] = set()
+    try:
+        rows = con.execute(
+            """SELECT DISTINCT account_code
+               FROM commitments
+               WHERE status IN ('Open', 'Promised', 'Rescheduled')
+                 AND COALESCE(updated_at, created_at, '') >= ?""",
+            (cutoff,),
+        ).fetchall()
+        for (ac,) in rows:
+            s = str(ac or "").strip().upper()
+            if s:
+                out.add(s)
+    except Exception:
+        pass
+    return out
 
 
 def build_campaign_audience(
@@ -602,6 +982,7 @@ def build_campaign_audience(
     scheme_details: str = "",
     offer_skus: str = "",
     template_override: str | None = None,
+    enforce_guardrails: bool = False,
 ) -> pd.DataFrame:
     """Build multi-segmented (behaviour, area, growth rate, recency, dues) campaign rows."""
     if cust_df is None or cust_df.empty:
@@ -612,6 +993,14 @@ def build_campaign_audience(
     asgn_map = assigns.set_index("customer_code").to_dict("index") if not assigns.empty else {}
     fin_map = _load_financial_lookup(con)
     top_skus_map = _load_top_skus_by_customer(con, snapshot_key)
+    promo_counts = _weekly_promo_counts(con) if enforce_guardrails else {}
+    recent_commitments = _recent_commitment_customers(con, hours=48) if enforce_guardrails else set()
+    camp_low = campaign_type.lower()
+    is_visit_camp = "visit" in camp_low
+    is_payment_camp = "payment" in camp_low
+    is_offer_camp = ("offer" in camp_low) or ("scheme" in camp_low)
+    valid_till_str = (datetime.now() + timedelta(days=7)).strftime("%d-%b-%Y")
+    month_start_str = datetime.now().strftime("01-%b-%Y")
     eff_offer_skus = offer_skus.strip() or (
         _load_near_expiry_offer_skus(con, snapshot_key) if campaign_type == "Near-Expiry Scheme" else "Top seasonal packs"
     )
@@ -652,7 +1041,8 @@ def build_campaign_audience(
         if max_growth_pct is not None and (growth_pct is None or growth_pct > float(max_growth_pct)):
             continue
 
-        days_since = int(pd.to_numeric(r.get("days_since"), errors="coerce") or 0)
+        _ds_raw = pd.to_numeric(r.get("days_since"), errors="coerce")
+        days_since = int(_ds_raw) if pd.notna(_ds_raw) else 0
         if days_since < int(min_days_since):
             continue
         if max_days_since is not None and days_since > int(max_days_since):
@@ -661,8 +1051,16 @@ def build_campaign_audience(
         finfo = fin_map.get(code.upper(), {})
         closing = float(r.get("closing_balance") if r.get("closing_balance") is not None else finfo.get("closing_balance", 0.0))
         overdue = float(r.get("overdue_amount") if r.get("overdue_amount") is not None else finfo.get("overdue_amount", 0.0))
+        risk_tier = str(r.get("risk_tier") or finfo.get("risk_tier") or "Low")
         if overdue < float(min_overdue) or closing < float(min_closing_balance):
             continue
+        if enforce_guardrails:
+            if not is_visit_camp and promo_counts.get(code.upper(), 0) >= 2:
+                continue
+            if is_payment_camp and code.upper() in recent_commitments:
+                continue
+            if is_offer_camp and risk_tier.strip().lower() == "critical":
+                continue
 
         seg = str(r.get("segment") or "Regular").strip()
         picked = (
@@ -674,24 +1072,39 @@ def build_campaign_audience(
         next_v = str(a.get("next_visit_date") or "upcoming beat")
         total_sales = float(pd.to_numeric(r.get("total_sales"), errors="coerce") or 0.0)
         last_ord_dt = str(r.get("last_order_date") or r.get("last_purchase") or "N/A")
+        cname_val = str(r.get("customer_name") or code)
         ctx = {
-            "customer_name": str(r.get("customer_name") or code),
+            "customer_name": cname_val,
+            "party_name": cname_val,
             "customer_code": code,
             "segment": seg,
             "area": area_val or "General",
             "growth_pct": f"{growth_pct:+.1f}%" if growth_pct is not None else "N/A",
             "days_since": str(days_since),
+            "days_since_last_order": str(days_since),
             "total_sales": format_inr(total_sales),
             "closing_balance": format_inr(closing),
-            "overdue_amount": format_inr(overdue),
+            "total_outstanding": f"{closing:,.0f}",
+            "overdue_amount": f"{overdue:,.0f}",
+            "bill_count": str(int(finfo.get("bill_count") or 0)),
+            "oldest_bill_days": str(int(finfo.get("oldest_bill_days") or 0)),
             "last_payment_amount": format_inr(float(r.get("last_payment_amount") or 0.0)),
             "last_payment_date": str(r.get("last_payment_date") or "N/A"),
             "last_order_date": last_ord_dt,
             "next_visit_date": next_v,
+            "visit_date": next_v,
             "rep_name": rep or "our sales representative",
             "top_skus": top_skus_map.get(code, "your regular fast-moving SKUs"),
             "offer_skus": eff_offer_skus,
+            "product_name": eff_offer_skus,
+            "pack_size": "Standard Pack",
+            "company_name": "Partner Pharma",
+            "mrp": "-",
             "scheme_details": eff_scheme,
+            "offer_details": eff_scheme,
+            "scheme_summary": eff_scheme,
+            "valid_till": valid_till_str,
+            "month_start_date": month_start_str,
         }
         msg_text = render_template_message(picked["message_body"], ctx)
         rows.append(
@@ -1206,6 +1619,7 @@ def dispatch_waha_batch(
     actor: str = "admin",
     snapshot_key: str = "",
     timeout: int = 12,
+    jitter_range: tuple[float, float] | None = None,
 ) -> dict[str, int]:
     """Send personalized WhatsApp messages via self-hosted WAHA POST /api/sendText and log results."""
     base = str(base_url or "").strip().rstrip("/")
@@ -1218,12 +1632,18 @@ def dispatch_waha_batch(
     sent = 0
     failed = 0
     skipped = 0
+    dispatched_idx = 0
 
     for _, row in audience_df.iterrows():
         e164 = _format_e164(row.get("whatsapp_number"), default_country_code=default_country_code)
         if not e164:
             skipped += 1
             continue
+        if dispatched_idx > 0 and jitter_range is not None:
+            lo, hi = float(jitter_range[0]), float(jitter_range[1])
+            if hi > 0:
+                time.sleep(random.uniform(max(0.0, lo), max(lo, hi)))
+        dispatched_idx += 1
         chat_id = f"{e164.lstrip('+')}@c.us"
         payload = json.dumps(
             {
@@ -1462,6 +1882,7 @@ def execute_campaign_automation_rule(
         scheme_details=str(rule.get("scheme_details") or ""),
         offer_skus=str(rule.get("offer_skus") or ""),
         template_override=tpl_override,
+        enforce_guardrails=True,
     )
 
     ref_dt = now_dt or datetime.now()
@@ -1500,6 +1921,7 @@ def execute_campaign_automation_rule(
                 channel="Server Auto WAHA",
                 actor=actor,
                 snapshot_key=snapshot_key,
+                jitter_range=None if os.environ.get("PYTEST_CURRENT_TEST") else (15.0, 30.0),
             )
             sent_cnt = wres["sent"]
             failed_cnt = wres["failed"]
@@ -1610,10 +2032,17 @@ def _rule_is_due(rule: dict[str, Any], now_dt: datetime) -> bool:
     run_day = str(rule.get("run_day") or "ALL").strip().lower()
     weekday_short = now_dt.strftime("%a").lower()
     weekday_full = now_dt.strftime("%A").lower()
-    if run_day not in ("", "all", "daily") and run_day not in (weekday_short, weekday_full):
+    sched_type = str(rule.get("schedule_type") or "Daily").strip().lower()
+
+    if run_day in ("mon-sat", "mon–sat"):
+        if now_dt.weekday() >= 6:
+            return False
+    elif run_day in ("1st", "1st of month") or sched_type == "monthly":
+        if now_dt.day != 1:
+            return False
+    elif run_day not in ("", "all", "daily") and run_day not in (weekday_short, weekday_full):
         return False
 
-    sched_type = str(rule.get("schedule_type") or "Daily").strip().lower()
     if sched_type == "weekly" and run_day in ("", "all"):
         if weekday_full != "monday":
             return False
@@ -1632,13 +2061,19 @@ def run_due_server_campaign_automations(
     force: bool = False,
     actor: str = "server_scheduler",
 ) -> list[dict[str, Any]]:
-    """Run all due active campaign automation rules (or all active rules when force=True)."""
+    """Run all due active campaign automation rules (enforcing Sunday Quiet Day & 09:00-18:30 paced window)."""
     if cust_df is None or cust_df.empty or not snapshot_key:
         return []
+    cur_dt = now_dt or datetime.now()
+    if not force:
+        if cur_dt.weekday() == 6:  # Sunday Quiet Day
+            return []
+        cur_hhmm = cur_dt.strftime("%H:%M")
+        if cur_hhmm < "09:00" or cur_hhmm > "18:30":
+            return []
     rules_df = load_campaign_automation_rules(con, active_only=True)
     if rules_df.empty:
         return []
-    cur_dt = now_dt or datetime.now()
     out: list[dict[str, Any]] = []
     for _, r in rules_df.iterrows():
         rule = r.to_dict()

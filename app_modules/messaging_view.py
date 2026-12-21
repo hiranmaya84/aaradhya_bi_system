@@ -25,6 +25,8 @@ from core.messaging_engine import (
     record_message_dispatch,
     run_due_server_campaign_automations,
     save_messaging_webhook_settings,
+    seed_automation_calendar_rules,
+    seed_spreadsheet_templates,
     sync_contacts_to_aarawacrm,
     test_aarawacrm_connection,
     upsert_campaign_automation_rule,
@@ -308,7 +310,7 @@ def render_messaging_campaigns_section(
             st.dataframe(rules_df, width="stretch", hide_index=True)
 
         if can_manage and not is_rep:
-            b1, b2 = st.columns(2)
+            b1, b2, b3 = st.columns(3)
             if b1.button("Run Due Server Automations Now", type="primary", key="btn_run_due_rules"):
                 res_list = run_due_server_campaign_automations(
                     con, snapshot_key=snapshot_key, cust_df=cust, force=False, actor=actor
@@ -316,7 +318,7 @@ def render_messaging_campaigns_section(
                 st.session_state["msg_saved_banner"] = (
                     f"Executed {len(res_list)} due automation rule(s)."
                     if res_list
-                    else "No scheduled automation rules were due at this time."
+                    else "No scheduled automation rules were due at this time (or outside 09:00–18:30 / Sunday Quiet Day)."
                 )
                 st.rerun()
             if b2.button("Force-Run All Active Rules Now", key="btn_force_all_rules"):
@@ -327,6 +329,12 @@ def render_messaging_campaigns_section(
                     "; ".join(f"{r['name']}: {r['summary']}" for r in res_list)
                     if res_list
                     else "No active automation rules configured."
+                )
+                st.rerun()
+            if b3.button("Load Weekly Automation Calendar", key="btn_seed_cal_rules"):
+                cnt_added = seed_automation_calendar_rules(con, actor=actor)
+                st.session_state["msg_saved_banner"] = (
+                    f"Loaded {cnt_added} new rule(s) from the Weekly Automation Calendar (Mon–Sat + Monthly)."
                 )
                 st.rerun()
 
@@ -345,10 +353,10 @@ def render_messaging_campaigns_section(
                 r7, r8, r9 = st.columns(3)
                 r_min_ov = r7.number_input("Min overdue (₹)", min_value=0.0, value=0.0, step=500.0, key="auto_r_ov")
                 r_min_days = r8.number_input("Min inactive days", min_value=0, value=0, step=5, key="auto_r_days")
-                r_sched = r9.selectbox("Schedule", ["Daily", "Weekly"], key="auto_r_sched")
+                r_sched = r9.selectbox("Schedule", ["Daily", "Weekly", "Monthly"], key="auto_r_sched")
 
                 r10, r11, r12 = st.columns(3)
-                r_day = r10.selectbox("Run day", ["ALL", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], key="auto_r_day")
+                r_day = r10.selectbox("Run day", ["ALL", "Mon-Sat", "1st", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], key="auto_r_day")
                 r_time = r11.text_input("Run time (HH:MM 24h)", value="09:30", key="auto_r_time")
                 r_mode = r12.selectbox(
                     "Delivery mode",
@@ -408,15 +416,27 @@ def render_messaging_campaigns_section(
                     st.rerun()
 
     with tabs[2]:
+        if can_manage and not is_rep:
+            lc1, lc2, lc3 = st.columns([2, 1, 1])
+            tpl_lang = lc1.selectbox(
+                "Bilingual Template Pack Language",
+                ["en", "hinglish"],
+                format_func=lambda x: "English (Formal)" if x == "en" else "Hinglish (Conversational)",
+                key="msg_tpl_lang",
+            )
+            if lc2.button("Load / Switch Templates", type="primary", width="stretch", key="btn_load_bilingual_tpls"):
+                n_tpl = seed_spreadsheet_templates(con, language=tpl_lang, replace_existing=True, actor=actor)
+                st.session_state["msg_saved_banner"] = f"Loaded {n_tpl} {tpl_lang.upper()} templates from Template Library."
+                st.rerun()
         tdf = load_message_templates(con)
         st.dataframe(tdf, width="stretch", hide_index=True)
         if can_manage and not is_rep:
             with st.form("upsert_msg_template_form"):
                 st.markdown("**Create or update segment-specific template**")
                 st.caption(
-                    "Available placeholders: `{customer_name}`, `{customer_code}`, `{segment}`, "
-                    "`{closing_balance}`, `{overdue_amount}`, `{last_order_date}`, `{next_visit_date}`, "
-                    "`{rep_name}`, `{top_skus}`, `{offer_skus}`, `{scheme_details}`"
+                    "Available placeholders (`{...}` or `{{...}}`): `{{party_name}}`, `{{rep_name}}`, `{{visit_date}}`, "
+                    "`{{overdue_amount}}`, `{{bill_count}}`, `{{oldest_bill_days}}`, `{{valid_till}}`, "
+                    "`{{product_name}}`, `{{offer_details}}`, `{{days_since_last_order}}`, `{{top_skus}}`, `{{total_outstanding}}`"
                 )
                 t1, t2, t3 = st.columns(3)
                 t_name = t1.text_input("Template name", placeholder="e.g. Offer Scheme · Champions")

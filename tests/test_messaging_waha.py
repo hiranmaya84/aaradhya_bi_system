@@ -10,10 +10,18 @@ import pandas as pd
 from core.auth import create_first_admin
 from core.database import init_db
 from core.messaging_engine import (
+    build_campaign_audience,
     dispatch_waha_batch,
+    load_campaign_automation_rules,
+    load_message_templates,
     load_messaging_webhook_settings,
     normalize_whatsapp_phone,
+    record_message_dispatch,
+    render_template_message,
+    run_due_server_campaign_automations,
     save_messaging_webhook_settings,
+    seed_automation_calendar_rules,
+    seed_spreadsheet_templates,
     waha_session_status,
     waha_start_and_get_qr,
 )
@@ -168,3 +176,69 @@ def test_normalize_whatsapp_phone_handles_float_dot_zero() -> None:
     assert normalize_whatsapp_phone("91789179600") == "919178917960"
     assert normalize_whatsapp_phone("09876543210") == "919876543210"
     assert normalize_whatsapp_phone("919876543210") == "919876543210"
+
+
+def test_bilingual_templates_double_brace_and_calendar_seed(tmp_path) -> None:
+    from datetime import datetime
+
+    con = init_db(tmp_path / "test_cal.sqlite")
+    n_en = seed_spreadsheet_templates(con, language="en", replace_existing=True)
+    assert n_en >= 7
+    tpls = load_message_templates(con)
+    assert "Daily Scheduled Store Visit" in tpls["name"].tolist()
+
+    msg = render_template_message(
+        "Namaskar {{party_name}} Ji, rep {{rep_name}} on {{visit_date}} (due ₹{{overdue_amount}})",
+        {"party_name": "Maa Laxmi", "rep_name": "Tushar", "visit_date": "21-Dec", "overdue_amount": "12,500"},
+    )
+    assert msg == "Namaskar Maa Laxmi Ji, rep Tushar on 21-Dec (due ₹12,500)"
+
+    n_hi = seed_spreadsheet_templates(con, language="hinglish", replace_existing=True)
+    assert n_hi >= 7
+    hi_body = con.execute(
+        "SELECT message_body FROM message_templates WHERE name='Daily Scheduled Store Visit'"
+    ).fetchone()[0]
+    assert "aapke store par visit karenge" in hi_body
+
+    added_rules = seed_automation_calendar_rules(con)
+    assert added_rules >= 7
+    rules = load_campaign_automation_rules(con)
+    assert "Beat Visit Reminder (RULE-02)" in rules["name"].tolist()
+
+    # Sunday Quiet Day must return [] even if rules exist
+    cust_df = pd.DataFrame([{"code": "C1", "customer_name": "Test Store", "segment": "Growth customer"}])
+    sunday = datetime(2026, 12, 20, 10, 30)  # Sunday
+    assert run_due_server_campaign_automations(con, snapshot_key="s1", cust_df=cust_df, now_dt=sunday) == []
+
+    # Outside 09:00-18:30 paced window must return []
+    late_mon = datetime(2026, 12, 21, 21, 0)  # Monday 9 PM
+    assert run_due_server_campaign_automations(con, snapshot_key="s1", cust_df=cust_df, now_dt=late_mon) == []
+
+
+def test_waha_guardrails_weekly_cap_and_critical_block(tmp_path) -> None:
+    con = init_db(tmp_path / "test_guard.sqlite")
+    for i in range(2):
+        record_message_dispatch(
+            con,
+            customer_code="C1",
+            customer_name="Store One",
+            recipient_phone="919876543210",
+            campaign_type="Offer Scheme",
+            message_text="Promo",
+            status="Sent",
+            dispatched_by="admin",
+        )
+    cust_df = pd.DataFrame(
+        [
+            {"code": "C1", "customer_name": "Store One", "segment": "Growth customer", "risk_tier": "Low"},
+            {"code": "C2", "customer_name": "Critical Store", "segment": "At-risk / nurture", "risk_tier": "Critical"},
+            {"code": "C3", "customer_name": "Eligible Store", "segment": "Growth customer", "risk_tier": "Low"},
+        ]
+    )
+    # Offer Scheme with guardrails blocks C1 (weekly cap=2) and C2 (Critical risk tier), keeps C3
+    aud = build_campaign_audience(con, "snap1", cust_df, campaign_type="Offer Scheme", enforce_guardrails=True)
+    assert aud["customer_code"].tolist() == ["C3"]
+
+    # Visit Reminder is excluded from weekly cap
+    vis = build_campaign_audience(con, "snap1", cust_df, campaign_type="Visit Reminder", enforce_guardrails=True)
+    assert set(vis["customer_code"].tolist()) == {"C1", "C2", "C3"}
