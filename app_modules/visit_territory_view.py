@@ -91,19 +91,32 @@ def render_field_visits_tab(
         with st.expander("Assign customers to sales representatives & territories"):
             rep_display_by_val: dict[str, str] = {"": "— Unassigned —"}
             rep_choices: list[str] = [""]
+            has_sales_rep_users = False
             try:
                 udf = list_users(con)
-                reps_u = udf[(udf["is_active"] == 1) & (udf["role"] == "Sales Representative")]
-                if not reps_u.empty:
-                    for _, rr in reps_u.iterrows():
-                        dname = str(rr.get("display_name") or rr.get("username") or "").strip()
-                        uname = str(rr.get("username") or "").strip()
-                        if dname and dname not in rep_display_by_val:
-                            rep_choices.append(dname)
-                            rep_display_by_val[dname] = f"{dname} ({uname})" if uname and uname.lower() != dname.lower() else dname
-                    st.caption("Active Sales Representatives: " + ", ".join(rep_display_by_val[c] for c in rep_choices[1:]))
-            except Exception:
-                pass
+                active_u = udf[udf["is_active"].astype(int) == 1] if not udf.empty else udf
+                if not active_u.empty:
+                    # Put Sales Representatives first, then Manager / Administrator / Super Admin
+                    sales_reps = active_u[active_u["role"] == "Sales Representative"]
+                    has_sales_rep_users = not sales_reps.empty
+                    other_staff = active_u[active_u["role"].isin(["Manager", "Administrator", "Super Admin"])]
+                    for df_part in (sales_reps, other_staff):
+                        for _, rr in df_part.iterrows():
+                            dname = str(rr.get("display_name") or rr.get("username") or "").strip()
+                            uname = str(rr.get("username") or "").strip()
+                            urole = str(rr.get("role") or "").strip()
+                            if dname and dname not in rep_display_by_val:
+                                rep_choices.append(dname)
+                                rep_display_by_val[dname] = f"{dname} ({urole} · {uname})" if uname else f"{dname} ({urole})"
+                    if has_sales_rep_users:
+                        st.caption("Active Sales Representatives: " + ", ".join(
+                            str(rr.get("display_name") or rr.get("username")) for _, rr in sales_reps.iterrows()
+                        ))
+                    else:
+                        st.caption("No users have the `Sales Representative` role yet (showing active Managers/Admins; you can also add Sales Reps in Settings → User Management).")
+            except Exception as exc:
+                st.caption(f"Could not load user roster: {exc}")
+
             if not assignments.empty and "assigned_rep" in assignments.columns:
                 for prev_rep in sorted(
                     {str(v or "").strip() for v in assignments["assigned_rep"].tolist() if str(v or "").strip()}
@@ -124,14 +137,24 @@ def render_field_visits_tab(
                 rep_choices.append(cur_rep_val)
                 rep_display_by_val[cur_rep_val] = cur_rep_val
 
+            CUSTOM_REP_SENTINEL = "__CUSTOM_REP__"
+            rep_choices_with_custom = rep_choices + [CUSTOM_REP_SENTINEL]
+            rep_display_by_val[CUSTOM_REP_SENTINEL] = "➕ Enter custom representative name..."
+
             with st.form("customer_assignment_form"):
                 a1, a2, a3 = st.columns(3)
-                arep = a1.selectbox(
+                arep_sel = a1.selectbox(
                     "Assigned sales representative",
-                    rep_choices,
-                    index=rep_choices.index(cur_rep_val) if cur_rep_val in rep_choices else 0,
+                    rep_choices_with_custom,
+                    index=rep_choices_with_custom.index(cur_rep_val) if cur_rep_val in rep_choices_with_custom else 0,
                     format_func=lambda v: rep_display_by_val.get(v, v),
                 )
+                arep_custom = a1.text_input(
+                    "Custom rep name (if selected above)",
+                    value="",
+                    placeholder="Type name if not in list",
+                )
+                arep = arep_custom.strip() if arep_sel == CUSTOM_REP_SENTINEL else arep_sel
                 aterr = a2.text_input(
                     "Territory / route",
                     value=str(cur_a.get("territory", "") or loc_map.get(acust, "")),
