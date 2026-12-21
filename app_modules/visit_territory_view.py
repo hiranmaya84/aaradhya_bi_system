@@ -94,26 +94,28 @@ def render_field_visits_tab(
             has_sales_rep_users = False
             try:
                 udf = list_users(con)
-                active_u = udf[udf["is_active"].astype(int) == 1] if not udf.empty else udf
-                if not active_u.empty:
-                    # Put Sales Representatives first, then Manager / Administrator / Super Admin
-                    sales_reps = active_u[active_u["role"] == "Sales Representative"]
+                non_mr = udf[udf["role"].astype(str).str.strip().str.upper() != "MR"] if not udf.empty else udf
+                if not non_mr.empty:
+                    sales_reps = non_mr[non_mr["role"] == "Sales Representative"]
                     has_sales_rep_users = not sales_reps.empty
-                    other_staff = active_u[active_u["role"].isin(["Manager", "Administrator", "Super Admin"])]
-                    for df_part in (sales_reps, other_staff):
+                    other_users = non_mr[non_mr["role"] != "Sales Representative"]
+                    for df_part in (sales_reps, other_users):
                         for _, rr in df_part.iterrows():
                             dname = str(rr.get("display_name") or rr.get("username") or "").strip()
                             uname = str(rr.get("username") or "").strip()
                             urole = str(rr.get("role") or "").strip()
+                            inactive_tag = "" if int(rr.get("is_active") or 0) == 1 else " · Inactive"
                             if dname and dname not in rep_display_by_val:
                                 rep_choices.append(dname)
-                                rep_display_by_val[dname] = f"{dname} ({urole} · {uname})" if uname else f"{dname} ({urole})"
+                                rep_display_by_val[dname] = (
+                                    f"{dname} ({urole} · {uname}{inactive_tag})"
+                                    if uname
+                                    else f"{dname} ({urole}{inactive_tag})"
+                                )
                     if has_sales_rep_users:
                         st.caption("Active Sales Representatives: " + ", ".join(
                             str(rr.get("display_name") or rr.get("username")) for _, rr in sales_reps.iterrows()
                         ))
-                    else:
-                        st.caption("No users have the `Sales Representative` role yet (showing active Managers/Admins; you can also add Sales Reps in Settings → User Management).")
             except Exception as exc:
                 st.caption(f"Could not load user roster: {exc}")
 
