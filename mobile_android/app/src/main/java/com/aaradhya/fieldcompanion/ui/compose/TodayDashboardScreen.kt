@@ -25,15 +25,22 @@ import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.AddBusiness
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Inventory2
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.TrendingUp
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import com.aaradhya.fieldcompanion.data.MobileDbHelper
 import com.aaradhya.fieldcompanion.model.BootstrapPack
 import com.aaradhya.fieldcompanion.model.CatalogSkuItem
+import com.aaradhya.fieldcompanion.model.ChemistItem
 import com.aaradhya.fieldcompanion.model.TodayVisitSummaryItem
 import com.aaradhya.fieldcompanion.ui.theme.AaradhyaPalette
 import kotlin.math.min
@@ -75,6 +83,8 @@ fun TodayDashboardScreen(
     onOpenServerSheet: () -> Unit
 ) {
     var showCatalogDialog by remember { mutableStateOf(false) }
+    var activeDrilldown by remember { mutableStateOf<String?>(null) }
+    var selectedAreaFilter by remember { mutableStateOf<String?>(null) }
     val summary = pack?.associateSummary
     val ms = summary?.milestones
     val monthlyPct = (ms?.monthlyPct ?: summary?.targetAchievementPct ?: 0.0).toFloat()
@@ -84,6 +94,28 @@ fun TodayDashboardScreen(
     val expiryCount = pack?.expiryBatches?.count { it.expiryBucket == "0-30 days" } ?: 0
     val openTasks = (pack?.openFollowups?.size ?: 0) + (pack?.assignedActions?.size ?: 0)
 
+    val allCustomers = pack?.customers ?: emptyList()
+    val todayStr = summary?.todayDate?.takeIf { it.isNotBlank() } ?: ""
+    val visitCodes = remember(todayItems, allCustomers, todayStr) {
+        val s = linkedSetOf<String>()
+        todayItems.forEach { if (it.customerCode.isNotBlank()) s.add(it.customerCode) }
+        allCustomers.forEach { c ->
+            if (c.nextVisitDate.isNotBlank() && (todayStr.isBlank() || c.nextVisitDate <= todayStr)) {
+                s.add(c.code)
+            }
+        }
+        s
+    }
+    val areaGroups = remember(allCustomers) {
+        allCustomers.groupBy { c ->
+            c.area.ifBlank { c.territory.ifBlank { c.city.ifBlank { "General" } } }
+        }.toSortedMap()
+    }
+    val totalDueAll = remember(allCustomers) { allCustomers.sumOf { it.verifiedOverdue ?: 0.0 } }
+    val totalDueCount = remember(allCustomers) { allCustomers.count { (it.verifiedOverdue ?: 0.0) > 0.0 } }
+    val mustCollect90 = remember(allCustomers) { allCustomers.sumOf { it.bucket90Plus ?: it.creditGuard.d90Plus } }
+    val mustCollect90Count = remember(allCustomers) { allCustomers.count { (it.bucket90Plus ?: it.creditGuard.d90Plus) > 0.0 } }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -91,6 +123,67 @@ fun TodayDashboardScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Sales Today Command Cards (Area List, Parties to Visit, Total Due, Must Collect >90d)
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Today's Sales & Collection",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    KpiTile(
+                        title = "Area List",
+                        value = "${areaGroups.size} Areas",
+                        subtitle = areaGroups.keys.take(2).joinToString(", ").ifBlank { "Tap to view" },
+                        icon = Icons.Rounded.LocationOn,
+                        accent = AaradhyaPalette.Cobalt,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            selectedAreaFilter = null
+                            activeDrilldown = "areas"
+                        }
+                    )
+                    KpiTile(
+                        title = "Parties to Visit",
+                        value = "${visitCodes.size}",
+                        subtitle = "${todayItems.count { it.status.equals("Completed", true) }} visited today",
+                        icon = Icons.Rounded.Storefront,
+                        accent = AaradhyaPalette.Teal,
+                        modifier = Modifier.weight(1f),
+                        onClick = { activeDrilldown = "visits" }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    KpiTile(
+                        title = "Total Due to Collect",
+                        value = MobileDbHelper.formatInr(totalDueAll),
+                        subtitle = "$totalDueCount parties due",
+                        icon = Icons.Rounded.Payments,
+                        accent = AaradhyaPalette.Warn,
+                        modifier = Modifier.weight(1f),
+                        onClick = { activeDrilldown = "total_due" }
+                    )
+                    KpiTile(
+                        title = "Must Collect (>90d)",
+                        value = MobileDbHelper.formatInr(mustCollect90),
+                        subtitle = "$mustCollect90Count critical >90d",
+                        icon = Icons.Rounded.WarningAmber,
+                        accent = AaradhyaPalette.Bad,
+                        modifier = Modifier.weight(1f),
+                        onClick = { activeDrilldown = "due_90" }
+                    )
+                }
+            }
+        }
+
         // Hero Target Card
         item {
             Surface(
@@ -349,6 +442,23 @@ fun TodayDashboardScreen(
             onDismiss = { showCatalogDialog = false }
         )
     }
+
+    if (activeDrilldown != null) {
+        TodayDrilldownDialog(
+            mode = activeDrilldown!!,
+            areaGroups = areaGroups,
+            selectedArea = selectedAreaFilter,
+            onSelectArea = { selectedAreaFilter = it },
+            allCustomers = allCustomers,
+            todayItems = todayItems,
+            visitCodes = visitCodes,
+            onStartVisit = { code ->
+                activeDrilldown = null
+                onStartVisitForChemist(code)
+            },
+            onDismiss = { activeDrilldown = null }
+        )
+    }
 }
 
 @Composable
@@ -544,6 +654,210 @@ private fun RouteStopCard(
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = if (isDone) AaradhyaPalette.Ok else MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TodayDrilldownDialog(
+    mode: String,
+    areaGroups: Map<String, List<ChemistItem>>,
+    selectedArea: String?,
+    onSelectArea: (String?) -> Unit,
+    allCustomers: List<ChemistItem>,
+    todayItems: List<TodayVisitSummaryItem>,
+    visitCodes: Set<String>,
+    onStartVisit: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val title = when (mode) {
+        "areas" -> if (selectedArea != null) "Area: $selectedArea" else "Area List (${areaGroups.size})"
+        "visits" -> "Parties to Visit (${visitCodes.size})"
+        "total_due" -> "Total Due to Collect"
+        else -> "Must Collect Due (>90 Days)"
+    }
+    val custByCode = remember(allCustomers) { allCustomers.associateBy { it.code } }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, fontWeight = FontWeight.Bold) },
+        text = {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(420.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                when (mode) {
+                    "areas" -> {
+                        if (selectedArea == null) {
+                            items(areaGroups.entries.toList(), key = { it.key }) { (areaName, list) ->
+                                val dueSum = list.sumOf { it.verifiedOverdue ?: 0.0 }
+                                val due90 = list.sumOf { it.bucket90Plus ?: it.creditGuard.d90Plus }
+                                val toVisit = list.count { it.code in visitCodes }
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onSelectArea(areaName) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                                ) {
+                                    Column(Modifier.padding(12.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(areaName, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                                            Text("${list.size} parties", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                        }
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            "Visit: $toVisit • Due: ${MobileDbHelper.formatInr(dueSum)} • >90d: ${MobileDbHelper.formatInr(due90)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (due90 > 0) AaradhyaPalette.Bad else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            item {
+                                TextButton(onClick = { onSelectArea(null) }) {
+                                    Text("← Back to all areas")
+                                }
+                            }
+                            val areaList = (areaGroups[selectedArea] ?: emptyList())
+                                .sortedByDescending { it.verifiedOverdue ?: 0.0 }
+                            items(areaList, key = { it.code }) { c ->
+                                DrilldownPartyRow(
+                                    name = c.customerName,
+                                    subtitle = "${c.code} • ${c.segment} • Next: ${c.nextVisitDate.ifBlank { "-" }}",
+                                    primaryAmt = MobileDbHelper.formatInr(c.verifiedOverdue ?: 0.0),
+                                    secondaryAmt = ">90d: ${MobileDbHelper.formatInr(c.bucket90Plus ?: c.creditGuard.d90Plus)}",
+                                    isCritical = (c.bucket90Plus ?: c.creditGuard.d90Plus) > 0.0,
+                                    onAction = { onStartVisit(c.code) }
+                                )
+                            }
+                        }
+                    }
+
+                    "visits" -> {
+                        val rows = visitCodes.mapNotNull { code ->
+                            val c = custByCode[code]
+                            val t = todayItems.firstOrNull { it.customerCode == code }
+                            if (c == null && t == null) null else Triple(code, c, t)
+                        }
+                        if (rows.isEmpty()) {
+                            item { Text("No scheduled visits for today.", style = MaterialTheme.typography.bodyMedium) }
+                        } else {
+                            items(rows, key = { it.first }) { (code, c, t) ->
+                                val name = c?.customerName ?: t?.customerName ?: code
+                                val area = c?.area?.ifBlank { c.territory } ?: "-"
+                                val due = c?.verifiedOverdue ?: 0.0
+                                val st = t?.status ?: "Due"
+                                DrilldownPartyRow(
+                                    name = name,
+                                    subtitle = "$code • $area • Status: $st",
+                                    primaryAmt = MobileDbHelper.formatInr(due),
+                                    secondaryAmt = c?.nextVisitDate?.takeIf { it.isNotBlank() }?.let { "Beat: $it" } ?: "",
+                                    isCritical = (c?.bucket90Plus ?: 0.0) > 0.0,
+                                    onAction = { onStartVisit(code) }
+                                )
+                            }
+                        }
+                    }
+
+                    "total_due" -> {
+                        val dueList = allCustomers
+                            .filter { (it.verifiedOverdue ?: 0.0) > 0.0 }
+                            .sortedByDescending { it.verifiedOverdue ?: 0.0 }
+                        if (dueList.isEmpty()) {
+                            item { Text("No overdue parties found.", style = MaterialTheme.typography.bodyMedium) }
+                        } else {
+                            items(dueList, key = { it.code }) { c ->
+                                val d90 = c.bucket90Plus ?: c.creditGuard.d90Plus
+                                DrilldownPartyRow(
+                                    name = c.customerName,
+                                    subtitle = "${c.code} • ${c.area.ifBlank { c.territory.ifBlank { "-" } }} • ${c.assignedRep.ifBlank { "Unassigned" }}",
+                                    primaryAmt = MobileDbHelper.formatInr(c.verifiedOverdue ?: 0.0),
+                                    secondaryAmt = if (d90 > 0) ">90d: ${MobileDbHelper.formatInr(d90)}" else c.financialRiskBand,
+                                    isCritical = d90 > 0.0,
+                                    onAction = { onStartVisit(c.code) }
+                                )
+                            }
+                        }
+                    }
+
+                    else -> {
+                        val d90List = allCustomers
+                            .filter { (it.bucket90Plus ?: it.creditGuard.d90Plus) > 0.0 }
+                            .sortedByDescending { it.bucket90Plus ?: it.creditGuard.d90Plus }
+                        if (d90List.isEmpty()) {
+                            item { Text("No >90 days overdue parties.", style = MaterialTheme.typography.bodyMedium) }
+                        } else {
+                            items(d90List, key = { it.code }) { c ->
+                                val d90 = c.bucket90Plus ?: c.creditGuard.d90Plus
+                                DrilldownPartyRow(
+                                    name = c.customerName,
+                                    subtitle = "${c.code} • ${c.area.ifBlank { c.territory.ifBlank { "-" } }} • Total: ${MobileDbHelper.formatInr(c.verifiedOverdue ?: 0.0)}",
+                                    primaryAmt = MobileDbHelper.formatInr(d90),
+                                    secondaryAmt = "MUST COLLECT (>90d)",
+                                    isCritical = true,
+                                    onAction = { onStartVisit(c.code) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
+}
+
+@Composable
+private fun DrilldownPartyRow(
+    name: String,
+    subtitle: String,
+    primaryAmt: String,
+    secondaryAmt: String,
+    isCritical: Boolean,
+    onAction: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onAction),
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Row(
+            modifier = Modifier.padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(name, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+            }
+            Spacer(Modifier.width(8.dp))
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    primaryAmt,
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (isCritical) AaradhyaPalette.Bad else MaterialTheme.colorScheme.primary
+                )
+                if (secondaryAmt.isNotBlank()) {
+                    Text(
+                        secondaryAmt,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isCritical) AaradhyaPalette.Bad else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
