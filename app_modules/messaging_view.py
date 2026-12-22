@@ -431,24 +431,78 @@ def render_messaging_campaigns_section(
         tdf = load_message_templates(con)
         st.dataframe(tdf, width="stretch", hide_index=True)
         if can_manage and not is_rep:
-            with st.form("upsert_msg_template_form"):
-                st.markdown("**Create or update segment-specific template**")
+            edit_choices: list[int] = [0] + (tdf["template_id"].astype(int).tolist() if not tdf.empty else [])
+            edit_labels: dict[int, str] = {0: "➕ Create New Template"}
+            if not tdf.empty:
+                for _, tr in tdf.iterrows():
+                    tid_int = int(tr["template_id"])
+                    edit_labels[tid_int] = f"✏️ #{tid_int} · {tr['name']} ({tr['campaign_type']} / {tr['target_segment']})"
+
+            sel_tpl_id = st.selectbox(
+                "Select template to edit or create new",
+                edit_choices,
+                format_func=lambda tid: edit_labels.get(tid, str(tid)),
+                key="tpl_edit_selector",
+            )
+            sel_row = (
+                tdf[tdf["template_id"].astype(int) == int(sel_tpl_id)].iloc[0].to_dict()
+                if sel_tpl_id != 0 and not tdf.empty
+                else {}
+            )
+
+            camp_opts = list(CAMPAIGN_TYPES)
+            cur_camp = str(sel_row.get("campaign_type") or camp_opts[0])
+            if cur_camp and cur_camp not in camp_opts:
+                camp_opts.append(cur_camp)
+
+            seg_opts = list(SEGMENT_OPTIONS)
+            cur_seg = str(sel_row.get("target_segment") or "ALL")
+            if cur_seg and cur_seg not in seg_opts:
+                seg_opts.append(cur_seg)
+
+            with st.form(f"upsert_msg_template_form_{sel_tpl_id}"):
+                st.markdown(
+                    f"**Editing: {sel_row.get('name')}**"
+                    if sel_tpl_id != 0
+                    else "**Create new segment-specific template**"
+                )
                 st.caption(
                     "Available placeholders (`{...}` or `{{...}}`): `{{party_name}}`, `{{rep_name}}`, `{{visit_date}}`, "
                     "`{{overdue_amount}}`, `{{bill_count}}`, `{{oldest_bill_days}}`, `{{valid_till}}`, "
                     "`{{product_name}}`, `{{offer_details}}`, `{{days_since_last_order}}`, `{{top_skus}}`, `{{total_outstanding}}`"
                 )
                 t1, t2, t3 = st.columns(3)
-                t_name = t1.text_input("Template name", placeholder="e.g. Offer Scheme · Champions")
-                t_camp = t2.selectbox("Campaign type", list(CAMPAIGN_TYPES), key="tpl_camp_type")
-                t_seg = t3.selectbox("Target customer segment", list(SEGMENT_OPTIONS), key="tpl_target_seg")
+                t_name = t1.text_input(
+                    "Template name",
+                    value=str(sel_row.get("name") or ""),
+                    placeholder="e.g. Offer Scheme · Champions",
+                )
+                t_camp = t2.selectbox(
+                    "Campaign type",
+                    camp_opts,
+                    index=camp_opts.index(cur_camp) if cur_camp in camp_opts else 0,
+                    key=f"tpl_camp_type_{sel_tpl_id}",
+                )
+                t_seg = t3.selectbox(
+                    "Target customer segment",
+                    seg_opts,
+                    index=seg_opts.index(cur_seg) if cur_seg in seg_opts else 0,
+                    key=f"tpl_target_seg_{sel_tpl_id}",
+                )
                 t_body = st.text_area(
                     "Message body",
-                    height=140,
-                    placeholder="Namaste {customer_name}, exclusive {segment} offer: {scheme_details}...",
+                    value=str(sel_row.get("message_body") or ""),
+                    height=160,
+                    placeholder="Namaste {{party_name}} Ji, exclusive {{offer_details}}...",
                 )
-                t_active = st.checkbox("Template active", value=True)
-                if st.form_submit_button("Save segment template", type="primary"):
+                t_active = st.checkbox(
+                    "Template active",
+                    value=bool(int(sel_row.get("is_active", 1))) if sel_row else True,
+                )
+                if st.form_submit_button(
+                    "Update template" if sel_tpl_id != 0 else "Save segment template",
+                    type="primary",
+                ):
                     try:
                         upsert_message_template(
                             con,
@@ -465,16 +519,10 @@ def render_messaging_campaigns_section(
                     except Exception as exc:
                         st.error(str(exc))
 
-            if not tdf.empty:
-                del_id = st.selectbox(
-                    "Delete template",
-                    tdf["template_id"].tolist(),
-                    format_func=lambda tid: f"#{tid} · {tdf.loc[tdf['template_id'].eq(tid), 'name'].iloc[0]}",
-                    key="tpl_del_id",
-                )
-                if st.button("Delete selected template"):
-                    delete_message_template(con, template_id=int(del_id), acting_user_id=user_id)
-                    st.session_state["msg_saved_banner"] = f"Deleted template #{del_id}."
+            if sel_tpl_id != 0:
+                if st.button(f"Delete '{sel_row.get('name')}'", key=f"btn_del_tpl_{sel_tpl_id}"):
+                    delete_message_template(con, template_id=int(sel_tpl_id), acting_user_id=user_id)
+                    st.session_state["msg_saved_banner"] = f"Deleted template #{sel_tpl_id}."
                     st.rerun()
 
     with tabs[3]:
