@@ -14,6 +14,11 @@ from core.database import (
     load_invoices,
     load_product_master,
 )
+from exports.customer_profile_export import (
+    build_customer_profile_bundle,
+    build_customer_profile_excel,
+    build_customer_profile_pdf,
+)
 from core.formatting import format_inr
 from core.ledger_reconciliation import load_customer_receivables, load_ledger_imports
 from core.sales_calculations import (
@@ -130,6 +135,34 @@ def render_customer_intelligence_tab(
     m3.metric("Avg invoice", format_inr(row.avg_bill))
     m4.metric("Product breadth", f"{int(row.product_breadth):,}")
     m5.metric("Lifecycle / segment", f"{row.lifecycle_stage} · {row.segment}")
+
+    lines_df_prof = load_invoice_lines(con, key) if (con is not None and key is not None) else pd.DataFrame()
+    prods_df_prof = load_product_master(con, key) if (con is not None and key is not None) else pd.DataFrame()
+    prof_bundle = build_customer_profile_bundle(
+        con,
+        snapshot_key=key,
+        customer_row=row,
+        inv_df=invdf,
+        lines_df=lines_df_prof,
+        prods_df=prods_df_prof,
+    )
+    dl1, dl2 = st.columns(2)
+    dl1.download_button(
+        "Download Customer Profile (PDF)",
+        data=build_customer_profile_pdf(prof_bundle),
+        file_name=f"customer_profile_{sel_cust}.pdf",
+        mime="application/pdf",
+        width="stretch",
+        key=f"dl_cust_prof_pdf_{sel_cust}",
+    )
+    dl2.download_button(
+        "Download Customer Profile (Excel)",
+        data=build_customer_profile_excel(prof_bundle),
+        file_name=f"customer_profile_{sel_cust}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        width="stretch",
+        key=f"dl_cust_prof_xlsx_{sel_cust}",
+    )
 
     if not invdf.empty:
         cinv = invdf[invdf["customer_code"] == sel_cust].copy()
