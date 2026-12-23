@@ -75,6 +75,22 @@ object FieldOpsCalculator {
         val amtNext = if (tier < 20) kotlin.math.max(0.0, ((tier + 1) * lac) - sales) else 0.0
         return tier to amtNext
     }
+
+    fun normalizeWhatsappPhone(raw: String, defaultCountry: String = "91"): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.lowercase() in setOf("nan", "none", "null")) return ""
+        val noDotZero = trimmed.replace(Regex("\\.0+$"), "")
+        var digits = noDotZero.replace(Regex("\\D+"), "")
+        if (digits.isEmpty()) return ""
+        if (digits.length == 11 && digits.endsWith("0") && digits[0] in setOf('6', '7', '8', '9')) {
+            digits = digits.dropLast(1)
+        }
+        return when {
+            digits.length == 10 -> "$defaultCountry$digits"
+            digits.length == 11 && digits.startsWith("0") -> "$defaultCountry${digits.drop(1)}"
+            else -> digits
+        }
+    }
 }
 
 data class ChemistItem(

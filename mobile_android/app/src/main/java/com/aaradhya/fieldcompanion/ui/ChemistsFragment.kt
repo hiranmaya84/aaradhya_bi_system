@@ -663,7 +663,7 @@ class ChemistsFragment : Fragment() {
         }
         if (shareWhatsapp) {
             val slip = "*Order Confirmation - Aaradhya Pharmaceuticals*\nParty: ${item.customerName}\nDate: ${LocalDate.now()}\n$linesTxt*Est. Net Value:* ${MobileDbHelper.formatInr(net)}"
-            val norm = item.whatsappNumber.replace(Regex("\\D+"), "").let { if (it.length == 10) "91$it" else it }
+            val norm = com.aaradhya.fieldcompanion.model.FieldOpsCalculator.normalizeWhatsappPhone(item.whatsappNumber)
             val url = if (norm.isNotBlank()) "https://wa.me/$norm?text=${URLEncoder.encode(slip, "UTF-8")}" else "https://wa.me/?text=${URLEncoder.encode(slip, "UTF-8")}"
             try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) {}
         }

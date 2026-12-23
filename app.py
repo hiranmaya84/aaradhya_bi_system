@@ -259,7 +259,7 @@ elif selected_section == "Customer Intelligence":
         "Reorder cadence & churn risk",
         "Growth ranking",
         "Accounting & receivables reconciliation",
-        "Credit & receivables ageing (ledger)",
+        "Historical customer preferences",
         "Customer Rewards (₹1L–₹20L)",
     ]
     if is_admin:
@@ -280,7 +280,7 @@ elif selected_section == "Customer Intelligence":
             CON, ARCHIVE_DIR, selected, cust, current_user=current_user
         )
     with sub[4]:
-        render_receivables_ageing_tab(CON)
+        render_product_preferences_tab(CON, key, cust)
     with sub[5]:
         render_customer_rewards_tab(CON, cust, current_user=current_user, snapshot_key=key)
     if is_admin:
@@ -294,7 +294,6 @@ elif selected_section == "Product Intelligence":
         [
             "Product analysis & matrix",
             "Basket affinity, stability & cross-sell",
-            "Historical customer preferences",
         ]
     )
     with sub[0]:
@@ -303,8 +302,6 @@ elif selected_section == "Product Intelligence":
         )
     with sub[1]:
         render_basket_cross_sell_tab(CON, ARCHIVE_DIR, selected, key, cust)
-    with sub[2]:
-        render_product_preferences_tab(CON, key, cust)
 
 elif selected_section == "Inventory Intelligence":
     render_inventory_intelligence_tab(
@@ -351,9 +348,6 @@ elif selected_section == "Action Centre":
 
 elif selected_section == "Messaging & Campaigns":
     render_messaging_campaigns_section(CON, key, cust, CFG, current_user=current_user)
-
-elif selected_section == "Mobile Field App":
-    render_mobile_field_section(CON, key, current_user, CFG)
 
 elif selected_section == "Reports & Alerts":
     render_reports_and_alerts_section(

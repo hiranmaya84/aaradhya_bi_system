@@ -231,7 +231,7 @@ class VisitFragment : Fragment() {
         if ((activity as? MainActivity)?.isDeviceOnline() == true) repo.syncNow()
 
         if (shareWhatsapp) {
-            val waNum = item.whatsappNumber.filter { it.isDigit() }
+            val waNum = com.aaradhya.fieldcompanion.model.FieldOpsCalculator.normalizeWhatsappPhone(item.whatsappNumber)
             val msg = "Order Summary for ${item.customerName}:\n$linesTxt\nNet Est: ${MobileDbHelper.formatInr(net)}"
             val uri = if (waNum.isNotBlank()) {
                 Uri.parse("https://wa.me/$waNum?text=${URLEncoder.encode(msg, "UTF-8")}")

@@ -245,58 +245,6 @@ fun TodayDashboardScreen(
             }
         }
 
-        // 2x2 Actionable KPI Grid
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    KpiTile(
-                        title = "Today's Route",
-                        value = "${summary?.todayCompleted ?: 0}/${summary?.todayAssignedTotal ?: 0}",
-                        subtitle = "${summary?.todayOverdueTickets ?: 0} overdue",
-                        icon = Icons.Rounded.Schedule,
-                        accent = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f),
-                        onClick = { onStartVisitForChemist("") }
-                    )
-                    KpiTile(
-                        title = "Productive Visits",
-                        value = "${summary?.productiveVisitsCount ?: 0}",
-                        subtitle = "${summary?.visitSuccessPct ?: 0.0}% conversion",
-                        icon = Icons.AutoMirrored.Rounded.TrendingUp,
-                        accent = AaradhyaPalette.Teal,
-                        modifier = Modifier.weight(1f),
-                        onClick = onOpenChemists
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    KpiTile(
-                        title = "Open Tasks",
-                        value = "$openTasks",
-                        subtitle = "$expiryCount critical expiry",
-                        icon = Icons.Rounded.Inventory2,
-                        accent = if (openTasks > 0) AaradhyaPalette.Warn else AaradhyaPalette.Ok,
-                        modifier = Modifier.weight(1f),
-                        onClick = onOpenTasks
-                    )
-                    KpiTile(
-                        title = "Sync & Outbox",
-                        value = "$outboxCount queued",
-                        subtitle = if (isSyncing) "Syncing..." else (pack?.cutoffDate?.let { "Cutoff $it" } ?: "Tap to sync"),
-                        icon = Icons.Rounded.Sync,
-                        accent = if (outboxCount > 0) AaradhyaPalette.Warn else AaradhyaPalette.Ok,
-                        modifier = Modifier.weight(1f),
-                        onClick = onOpenServerSheet
-                    )
-                }
-            }
-        }
-
         // Quick Action Row
         item {
             Row(

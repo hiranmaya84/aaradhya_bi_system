@@ -69,7 +69,9 @@ def render_field_visits_tab(
     user_id = int(current_user["user_id"])
     can_manage = has_permission(current_user.get("role"), "manage_field_visits")
 
-    st.subheader("Sales team visit planner, follow-ups & activity")
+    h1, h2 = st.columns([3, 1], vertical_alignment="center")
+    h1.subheader("Sales team visit planner, follow-ups & activity")
+    h2.link_button("Download Android APK", "/mobile/download/apk", use_container_width=True)
     st.caption(
         "Plan territory visits, record standardised outcomes, manage follow-up closures, and view representative activity. "
         "Entries are operational records, not inferred from Marg transactions."

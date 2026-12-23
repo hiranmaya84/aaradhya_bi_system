@@ -156,7 +156,6 @@ def render_inventory_intelligence_tab(
             "Movement ledger",
             "Company purchase & sale",
             "Company product catalog",
-            "Product photos",
             "Live Ops (>90d Dead Stock)",
         ]
     )
@@ -303,11 +302,10 @@ def render_inventory_intelligence_tab(
             archive_dir=archive_dir,
             key_prefix="inv_cat",
         )
+        with st.expander("Upload / manage product photos", expanded=False):
+            _render_product_photos_tab(con, prods, actor=actor, role=str(current_user.get("role", "")))
 
     with tabs[7]:
-        _render_product_photos_tab(con, prods, actor=actor, role=str(current_user.get("role", "")))
-
-    with tabs[8]:
         _render_live_ops_dead_stock_tab(con, selected, archive_dir=archive_dir, actor=actor, role=str(current_user.get("role", "")))
 
 

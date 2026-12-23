@@ -134,18 +134,11 @@ def render_audit_history_tab(
     can_upload = has_permission(current_user.get("role"), "upload_snapshot")
 
     with st.container(border=True):
-        st.subheader(":material/history: Historical Financial Year Snapshots (Growth & Prediction)")
+        st.subheader(":material/history: Import Historical Financial Year Snapshots")
         st.caption(
             "Upload old Financial Year Marg ERP9 export ZIPs (e.g. FY23-24, FY24-25, FY25-26) to build multi-year "
             "YoY growth benchmarks and seasonal revenue predictions in Sales Intelligence."
         )
-        if not snaps.empty:
-            fy_cols = [
-                c
-                for c in ["financial_year", "cutoff_date", "period_start", "period_end", "source_file", "status"]
-                if c in snaps.columns
-            ]
-            st.dataframe(snaps[fy_cols], width="stretch", height=200, hide_index=True)
 
         if can_upload:
             h1, h2 = st.columns([2.2, 1.2], vertical_alignment="bottom")

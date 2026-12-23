@@ -66,6 +66,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.aaradhya.fieldcompanion.data.MobileDbHelper
+import com.aaradhya.fieldcompanion.model.FieldOpsCalculator
 import com.aaradhya.fieldcompanion.model.MessagingAudienceItem
 import com.aaradhya.fieldcompanion.model.MessagingAudienceResult
 import com.aaradhya.fieldcompanion.model.MessagingOverview
@@ -75,14 +77,6 @@ import com.aaradhya.fieldcompanion.model.WahaStatusInfo
 import com.aaradhya.fieldcompanion.sync.SyncRepository
 import com.aaradhya.fieldcompanion.ui.theme.AaradhyaPalette
 import java.net.URLEncoder
-import java.text.NumberFormat
-import java.util.Locale
-
-private fun formatInrCompact(amount: Double): String {
-    val fmt = NumberFormat.getNumberInstance(Locale("en", "IN"))
-    fmt.maximumFractionDigits = 0
-    return "₹${fmt.format(amount)}"
-}
 
 @Composable
 fun WhatsAppHubScreen(
@@ -441,7 +435,7 @@ fun WhatsAppHubScreen(
                                             "${aud?.withPhone ?: 0}",
                                             Modifier.weight(1f).clickable { filterOnlyMissingPhone = !filterOnlyMissingPhone }
                                         )
-                                        KpiMiniCard("Overdue", formatInrCompact(aud?.overdueSum ?: 0.0), Modifier.weight(1f))
+                                        KpiMiniCard("Overdue", MobileDbHelper.formatInr(aud?.overdueSum ?: 0.0), Modifier.weight(1f))
                                     }
                                 }
 
@@ -481,7 +475,7 @@ fun WhatsAppHubScreen(
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                                 Text(
-                                                    formatInrCompact(st.overdueAmount),
+                                                    MobileDbHelper.formatInr(st.overdueAmount),
                                                     color = if (st.overdueAmount > 0) AaradhyaPalette.Bad else AaradhyaPalette.Ok,
                                                     fontWeight = FontWeight.Bold,
                                                     style = MaterialTheme.typography.labelLarge
@@ -869,7 +863,7 @@ fun WhatsAppHubScreen(
             text = {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     Text(
-                        "${st.area} • ${st.segment} • Overdue ${formatInrCompact(st.overdueAmount)}",
+                        "${st.area} • ${st.segment} • Overdue ${MobileDbHelper.formatInr(st.overdueAmount)}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -903,8 +897,7 @@ fun WhatsAppHubScreen(
                     }
                     TextButton(
                         onClick = {
-                            val clean = phoneDraft.filter { it.isDigit() }
-                            val cc = if (clean.length == 10) "91$clean" else clean
+                            val cc = FieldOpsCalculator.normalizeWhatsappPhone(phoneDraft)
                             val enc = URLEncoder.encode(st.renderedMessage, "UTF-8")
                             val url = "https://wa.me/$cc?text=$enc"
                             try {

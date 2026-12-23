@@ -694,60 +694,88 @@ def run_saturday_management_digest(
         for p in str(settings.get("whatsapp_recipients") or "").split(",")
         if p.strip()
     ]
+    from core.messaging_engine import (
+        dispatch_aarawacrm_batch,
+        dispatch_waha_batch,
+        dispatch_webhook_batch,
+    )
+
     wcfg = load_messaging_webhook_settings(con)
     wa_links: list[str] = []
     wa_dispatched = 0
-    if wa_phones:
-        for ph in wa_phones:
-            if not ph:
-                continue
+    valid_phones = [ph for ph in wa_phones if ph]
+    if valid_phones:
+        for ph in valid_phones:
             wa_links.append(build_whatsapp_link(ph, digest_text))
-            status_val = "Queued"
-            err_val = ""
-            if wcfg.get("webhook_enabled") and str(wcfg.get("webhook_url") or "").strip():
-                import urllib.request
-
-                payload = json.dumps(
-                    {
-                        "customer_code": "MGMT",
-                        "customer_name": "Management",
-                        "recipient_phone": ph,
-                        "segment": "Management",
-                        "campaign_type": "Saturday Status Report",
-                        "template_name": "Saturday Evening Status Digest",
-                        "message_text": digest_text,
-                        "channel": "WhatsApp",
-                    },
-                    ensure_ascii=False,
-                ).encode("utf-8")
-                hdrs = {"Content-Type": "application/json"}
-                if str(wcfg.get("auth_token") or "").strip():
-                    hdrs["Authorization"] = f"Bearer {str(wcfg['auth_token']).strip()}"
-                try:
-                    req = urllib.request.Request(str(wcfg["webhook_url"]).strip(), data=payload, headers=hdrs, method="POST")
-                    with urllib.request.urlopen(req, timeout=8) as resp:
-                        status_val = "Sent" if int(getattr(resp, "status", 200)) < 400 else "Failed"
-                except Exception as exc:
-                    status_val = "Failed"
-                    err_val = str(exc)
-                    _LOGGER.warning("Saturday digest webhook dispatch failed for %s: %s", ph, exc)
-            record_message_dispatch(
+        mgmt_df = pd.DataFrame(
+            [
+                {
+                    "customer_code": "MGMT",
+                    "customer_name": "Management",
+                    "whatsapp_number": ph,
+                    "segment": "Management",
+                    "campaign_type": "Saturday Status Report",
+                    "template_name": "Saturday Evening Management Status Report",
+                    "rendered_message": digest_text,
+                }
+                for ph in valid_phones
+            ]
+        )
+        gw_mode = str(wcfg.get("gateway_mode") or "waha")
+        if wcfg.get("webhook_enabled") and gw_mode == "waha" and str(wcfg.get("waha_base_url") or "").strip():
+            dres = dispatch_waha_batch(
                 con,
-                customer_code="MGMT",
-                customer_name="Management",
-                recipient_phone=ph,
-                segment="Management",
-                campaign_type="Saturday Status Report",
-                template_name="Saturday Evening Management Status Report",
-                message_text=digest_text,
-                channel="Saturday Scheduler",
-                status=status_val,
-                dispatched_by=actor,
+                mgmt_df,
+                base_url=str(wcfg["waha_base_url"]),
+                api_key=str(wcfg.get("waha_api_key") or ""),
+                session=str(wcfg.get("waha_session") or "default"),
+                default_country_code=str(wcfg.get("default_country_code") or "91"),
+                channel="Saturday Scheduler WAHA",
+                actor=actor,
                 snapshot_key=key,
-                client_uuid=f"sat-digest-{week_key}-{ph}",
-                error_message=err_val,
             )
-            wa_dispatched += 1
+            wa_dispatched = int(dres.get("sent", 0))
+        elif wcfg.get("webhook_enabled") and gw_mode == "aarawacrm" and str(wcfg.get("aarawacrm_base_url") or "").strip():
+            dres = dispatch_aarawacrm_batch(
+                con,
+                mgmt_df,
+                base_url=str(wcfg["aarawacrm_base_url"]),
+                api_key=str(wcfg.get("aarawacrm_api_key") or ""),
+                default_country_code=str(wcfg.get("default_country_code") or "91"),
+                channel="Saturday Scheduler AaraWACRM",
+                actor=actor,
+                snapshot_key=key,
+            )
+            wa_dispatched = int(dres.get("sent", 0))
+        elif wcfg.get("webhook_enabled") and str(wcfg.get("webhook_url") or "").strip():
+            dres = dispatch_webhook_batch(
+                con,
+                mgmt_df,
+                webhook_url=str(wcfg["webhook_url"]),
+                auth_token=str(wcfg.get("auth_token") or ""),
+                channel="Saturday Scheduler Webhook",
+                actor=actor,
+                snapshot_key=key,
+            )
+            wa_dispatched = int(dres.get("sent", 0))
+        else:
+            for ph in valid_phones:
+                record_message_dispatch(
+                    con,
+                    customer_code="MGMT",
+                    customer_name="Management",
+                    recipient_phone=ph,
+                    segment="Management",
+                    campaign_type="Saturday Status Report",
+                    template_name="Saturday Evening Management Status Report",
+                    message_text=digest_text,
+                    channel="Saturday Scheduler",
+                    status="Queued",
+                    dispatched_by=actor,
+                    snapshot_key=key,
+                    client_uuid=f"sat-digest-{week_key}-{ph}",
+                )
+                wa_dispatched += 1
     else:
         wa_links.append(build_whatsapp_link("", digest_text))
 

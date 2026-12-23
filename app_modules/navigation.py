@@ -39,7 +39,6 @@ _SECTION_ICONS: dict[str, str] = {
     "Sales Team & Territory": ":material/route:  ",
     "Action Centre": ":material/checklist:  ",
     "Messaging & Campaigns": ":material/campaign:  ",
-    "Mobile Field App": ":material/smartphone:  ",
     "Reports & Alerts": ":material/assessment:  ",
     "Data & Audit Centre": ":material/fact_check:  ",
     "Settings & Administration": ":material/settings:  ",
@@ -298,16 +297,11 @@ def resolve_user_and_navigation(con, *, db_path: object | None = None) -> tuple[
                     else ["Management Dashboard", "Action Centre"]
                 ):
                     st.session_state["main_nav_section"] = target_sec
-        default_idx = 0
-        if (
-            str(st.query_params.get("mode", "")).strip().lower() == "mobile"
-            and "Mobile Field App" in allowed
-        ):
-            default_idx = allowed.index("Mobile Field App")
+        web_allowed = [s for s in allowed if s != "Mobile Field App"] or list(allowed)
         selected_section = st.radio(
             "Go to module",
-            allowed,
-            index=default_idx,
+            web_allowed,
+            index=0,
             key="main_nav_section",
             label_visibility="collapsed",
         )
