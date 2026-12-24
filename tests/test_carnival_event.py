@@ -46,7 +46,7 @@ def test_carnival_offers_respect_10pct_profit_floor_and_export_pdf(tmp_path) -> 
         inv_df=pd.DataFrame(),
         lines_df=lines_df,
         catalog_df=catalog_df,
-        respect_protected_brands=False,
+        respect_protected_brands=True,
     )
 
     fast_df = bundle["tables"]["Fast-Moving Items (5% Off)"]

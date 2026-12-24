@@ -136,7 +136,7 @@ def build_customer_carnival_offers(
                 pname = str(fr.get("product_name") or pc).strip()
                 cinfo = cat_map.get(pc, {})
                 comp = str(cinfo.get("company") or "").strip()
-                if respect_protected_brands and not is_product_scheme_eligible(pc, comp, elig_cfg):
+                if respect_protected_brands and not is_product_scheme_eligible(comp, pc, pname, elig_cfg):
                     continue
                 qty = float(fr.get("TotalQty") or 0.0)
                 amt = float(fr.get("TotalAmt") or 0.0)
@@ -181,7 +181,8 @@ def build_customer_carnival_offers(
             if not pc or pc in fast_codes:
                 continue
             comp = str(sr.get("company") or "").strip()
-            if respect_protected_brands and not is_product_scheme_eligible(pc, comp, elig_cfg):
+            pname = str(sr.get("product_name") or pc)
+            if respect_protected_brands and not is_product_scheme_eligible(comp, pc, pname, elig_cfg):
                 continue
             sale_p = float(sr.get("_ptr") or 0.0)
             purch_p = float(sr.get("_prate") or 0.0)
@@ -195,7 +196,7 @@ def build_customer_carnival_offers(
                 high_stock_rows.append(
                     {
                         "Product Code": pc,
-                        "Product Name": str(sr.get("product_name") or pc),
+                        "Product Name": pname,
                         "Company": comp or "-",
                         "Stock Qty": round(float(sr["_bal"]), 1),
                         "Sale Price (INR)": round(sale_p, 2),
