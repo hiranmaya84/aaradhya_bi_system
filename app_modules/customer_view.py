@@ -702,6 +702,7 @@ def render_carnival_event_tab(
         CARNIVAL_WINDOW_LABEL,
         build_carnival_offer_pdf,
         build_customer_carnival_offers,
+        run_carnival_event_one_click,
     )
     from core.inventory_intelligence import load_company_product_catalog
     from core.messaging_engine import dispatch_waha_batch, load_messaging_webhook_settings
@@ -727,6 +728,43 @@ def render_carnival_event_tab(
     fast_disc = c2.number_input("Fast-moving disc %", min_value=0.0, max_value=25.0, value=5.0, step=0.5, key="carnival_fast_disc")
     high_disc = c3.number_input("High-stock disc %", min_value=0.0, max_value=25.0, value=10.0, step=0.5, key="carnival_high_disc")
     min_prof = c4.number_input("Min profit %", min_value=5.0, max_value=30.0, value=10.0, step=0.5, key="carnival_min_prof")
+
+    can_launch = bool(current_user and has_permission(current_user.get("role"), "manage_field_visits"))
+    if can_launch:
+        with st.container(border=True):
+            st.markdown("**Single-Click Carnival Event Launch (All Customers)**")
+            l1, l2, l3 = st.columns([1.4, 1.4, 1.6], vertical_alignment="center")
+            chk_wa = l1.checkbox("Send personalized offers via WhatsApp (WAHA)", value=True, key="carnival_1c_wa")
+            chk_tasks = l2.checkbox("Assign Carnival tasks to Sales Reps", value=True, key="carnival_1c_tasks")
+            if l3.button("Launch Carnival Event (1-Click All Customers)", type="primary", width="stretch", key="btn_carnival_1click"):
+                with st.spinner("Generating customer-specific Carnival offers & launching..."):
+                    launch_res = run_carnival_event_one_click(
+                        con,
+                        snapshot_key=key,
+                        cust_df=cust,
+                        archive_dir=archive_dir,
+                        min_profit_pct=float(min_prof),
+                        fast_disc_pct=float(fast_disc),
+                        high_stock_disc_pct=float(high_disc),
+                        dispatch_whatsapp=chk_wa,
+                        create_rep_tasks=chk_tasks,
+                        actor=str((current_user or {}).get("username") or "admin"),
+                    )
+                st.session_state["carnival_launch_res"] = launch_res
+
+        if "carnival_launch_res" in st.session_state:
+            lres = st.session_state["carnival_launch_res"]
+            st.success(
+                f"Carnival Event Launched! Customers matched: **{lres['customers_matched']}** | "
+                f"WhatsApp Sent: **{lres['whatsapp_sent']}**, Queued: **{lres['whatsapp_queued']}**, "
+                f"Failed: **{lres['whatsapp_failed']}**, No Phone: **{lres['skipped_no_phone']}** | "
+                f"Rep Tasks Created: **{lres['tasks_created']}**"
+            )
+            sdf = lres.get("summary_df")
+            if sdf is not None and not sdf.empty:
+                with st.expander(f"All Customers Carnival Offer Summary ({len(sdf)} customers)", expanded=False):
+                    st.dataframe(sdf, width="stretch", hide_index=True)
+                    csv_download(sdf, "carnival_event_all_customers.csv", "Download All Customers Carnival CSV")
 
     inv_df = load_invoices(con, key)
     lines_df = load_invoice_lines(con, key)

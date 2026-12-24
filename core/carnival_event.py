@@ -382,3 +382,201 @@ def build_carnival_whatsapp_message(bundle: dict[str, Any]) -> str:
 def build_carnival_offer_pdf(bundle: dict[str, Any]) -> bytes:
     """Render customer-specific Carnival Event offers into a shareable A4 PDF."""
     return build_report_pdf_bytes(bundle, max_rows_per_table=25)
+
+
+def run_carnival_event_one_click(
+    con: sqlite3.Connection,
+    *,
+    snapshot_key: str,
+    cust_df: pd.DataFrame,
+    archive_dir: Any = None,
+    min_profit_pct: float = 10.0,
+    fast_disc_pct: float = 5.0,
+    high_stock_disc_pct: float = 10.0,
+    dispatch_whatsapp: bool = True,
+    create_rep_tasks: bool = True,
+    respect_protected_brands: bool = True,
+    actor: str = "admin",
+) -> dict[str, Any]:
+    """Launch the Carnival Event (25 Dec - 31 Dec) across all customers in a single click."""
+    from core.action_engine import record_action_if_missing
+    from core.messaging_engine import (
+        dispatch_aarawacrm_batch,
+        dispatch_waha_batch,
+        dispatch_webhook_batch,
+        load_messaging_webhook_settings,
+        record_message_dispatch,
+    )
+
+    if cust_df is None or cust_df.empty:
+        return {
+            "customers_matched": 0,
+            "tasks_created": 0,
+            "whatsapp_sent": 0,
+            "whatsapp_queued": 0,
+            "whatsapp_failed": 0,
+            "skipped_no_phone": 0,
+            "summary_df": pd.DataFrame(),
+        }
+
+    inv_df = load_invoices(con, snapshot_key)
+    lines_df = load_invoice_lines(con, snapshot_key)
+    cat_df = load_company_product_catalog(con, snapshot_key, archive_dir=archive_dir)
+
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    year_str = datetime.now().strftime("%Y")
+    summary_rows: list[dict[str, Any]] = []
+    send_rows: list[dict[str, Any]] = []
+    tasks_created = 0
+
+    for _, crow in cust_df.iterrows():
+        bundle = build_customer_carnival_offers(
+            con,
+            snapshot_key=snapshot_key,
+            customer_row=crow,
+            inv_df=inv_df,
+            lines_df=lines_df,
+            catalog_df=cat_df,
+            archive_dir=archive_dir,
+            min_profit_pct=min_profit_pct,
+            fast_disc_pct=fast_disc_pct,
+            high_stock_disc_pct=high_stock_disc_pct,
+            respect_protected_brands=respect_protected_brands,
+        )
+        fast_df = bundle["tables"]["Fast-Moving Items (5% Off)"]
+        high_df = bundle["tables"]["High-Stock Push Items (10% Off)"]
+        if fast_df.empty and high_df.empty:
+            continue
+
+        ccode = bundle["customer_code"]
+        cname = bundle["customer_name"]
+        rep = bundle.get("assigned_rep") or ""
+        rep_clean = "" if rep == "-" else rep
+        wa_num = bundle.get("whatsapp_number") or ""
+
+        if create_rep_tasks:
+            aid = record_action_if_missing(
+                con,
+                dedup_key=f"Carnival{year_str}::{ccode}",
+                snapshot_key=snapshot_key,
+                customer_code=ccode,
+                customer_name=cname,
+                action_category="Carnival Event (25-31 Dec)",
+                reason=f"Fast-moving {len(fast_df)} SKUs (5% off) + High-stock {len(high_df)} SKUs (10% off) | Rs. 30,000 order -> Rs. 3,000 gift",
+                priority="High",
+                suggested_action=f"Pitch Carnival offer & Rs. 30,000 gift milestone ({CARNIVAL_GIFT_URL})",
+                assigned_to=rep_clean,
+                due_date=today_str,
+                notes=bundle["whatsapp_message"][:400],
+                actor=actor,
+            )
+            if aid is not None:
+                tasks_created += 1
+
+        send_rows.append(
+            {
+                "customer_code": ccode,
+                "customer_name": cname,
+                "whatsapp_number": wa_num,
+                "segment": str(crow.get("segment") or ""),
+                "campaign_type": "Carnival Event Offer",
+                "template_name": "Christmas-NewYear Carnival",
+                "rendered_message": bundle["whatsapp_message"],
+            }
+        )
+        summary_rows.append(
+            {
+                "Customer Code": ccode,
+                "Customer Name": cname,
+                "Area": str(crow.get("area") or crow.get("city") or "-"),
+                "Assigned Rep": rep_clean or "Unassigned",
+                "WhatsApp": wa_num or "Missing",
+                "Fast-Moving (5%)": len(fast_df),
+                "High-Stock (10%)": len(high_df),
+                "Gift Target": "Rs. 30,000 -> Rs. 3,000 Gift",
+            }
+        )
+
+    wa_sent = 0
+    wa_queued = 0
+    wa_failed = 0
+    wa_skipped = 0
+
+    if dispatch_whatsapp and send_rows:
+        send_df = pd.DataFrame(send_rows)
+        wcfg = load_messaging_webhook_settings(con)
+        gw_mode = str(wcfg.get("gateway_mode") or "waha")
+        if wcfg.get("webhook_enabled") and gw_mode == "waha" and str(wcfg.get("waha_base_url") or "").strip():
+            res = dispatch_waha_batch(
+                con,
+                send_df,
+                base_url=str(wcfg["waha_base_url"]),
+                api_key=str(wcfg.get("waha_api_key") or ""),
+                session=str(wcfg.get("waha_session") or "default"),
+                default_country_code=str(wcfg.get("default_country_code") or "91"),
+                channel="Carnival 1-Click WAHA",
+                actor=actor,
+                snapshot_key=snapshot_key,
+            )
+            wa_sent = int(res.get("sent", 0))
+            wa_failed = int(res.get("failed", 0))
+            wa_skipped = int(res.get("skipped_no_phone", 0))
+        elif wcfg.get("webhook_enabled") and gw_mode == "aarawacrm" and str(wcfg.get("aarawacrm_base_url") or "").strip():
+            res = dispatch_aarawacrm_batch(
+                con,
+                send_df,
+                base_url=str(wcfg["aarawacrm_base_url"]),
+                api_key=str(wcfg.get("aarawacrm_api_key") or ""),
+                default_country_code=str(wcfg.get("default_country_code") or "91"),
+                channel="Carnival 1-Click AaraWACRM",
+                actor=actor,
+                snapshot_key=snapshot_key,
+            )
+            wa_sent = int(res.get("sent", 0))
+            wa_failed = int(res.get("failed", 0))
+            wa_skipped = int(res.get("skipped_no_phone", 0))
+        elif wcfg.get("webhook_enabled") and str(wcfg.get("webhook_url") or "").strip():
+            res = dispatch_webhook_batch(
+                con,
+                send_df,
+                webhook_url=str(wcfg["webhook_url"]),
+                auth_token=str(wcfg.get("auth_token") or ""),
+                channel="Carnival 1-Click Webhook",
+                actor=actor,
+                snapshot_key=snapshot_key,
+            )
+            wa_sent = int(res.get("sent", 0))
+            wa_failed = int(res.get("failed", 0))
+            wa_skipped = int(res.get("skipped_no_phone", 0))
+        else:
+            for sr in send_rows:
+                if not sr["whatsapp_number"]:
+                    wa_skipped += 1
+                    continue
+                record_message_dispatch(
+                    con,
+                    customer_code=sr["customer_code"],
+                    customer_name=sr["customer_name"],
+                    recipient_phone=sr["whatsapp_number"],
+                    segment=sr["segment"],
+                    campaign_type=sr["campaign_type"],
+                    template_name=sr["template_name"],
+                    message_text=sr["rendered_message"],
+                    channel="Carnival 1-Click Queue",
+                    status="Queued",
+                    dispatched_by=actor,
+                    snapshot_key=snapshot_key,
+                    client_uuid=f"carnival-{year_str}-{sr['customer_code']}",
+                )
+                wa_queued += 1
+
+    con.commit()
+    return {
+        "customers_matched": len(summary_rows),
+        "tasks_created": tasks_created,
+        "whatsapp_sent": wa_sent,
+        "whatsapp_queued": wa_queued,
+        "whatsapp_failed": wa_failed,
+        "skipped_no_phone": wa_skipped,
+        "summary_df": pd.DataFrame(summary_rows),
+    }

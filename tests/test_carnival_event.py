@@ -8,6 +8,7 @@ from core.carnival_event import (
     CARNIVAL_GIFT_URL,
     build_carnival_offer_pdf,
     build_customer_carnival_offers,
+    run_carnival_event_one_click,
 )
 from core.database import init_db
 
@@ -80,3 +81,33 @@ def test_carnival_offers_respect_10pct_profit_floor_and_export_pdf(tmp_path) -> 
 
     pdf_bytes = build_carnival_offer_pdf(bundle)
     assert pdf_bytes.startswith(b"%PDF")
+
+
+def test_carnival_one_click_launch_creates_tasks_and_queues_whatsapp(tmp_path) -> None:
+    con = init_db(tmp_path / "carnival_1c.sqlite")
+    con.execute(
+        "INSERT INTO customer_assignments(customer_code, assigned_rep, territory, whatsapp_number, updated_at) VALUES (?, ?, ?, ?, ?)",
+        ("C101", "Tushar", "Diptipur", "9876543210", "2026-12-24"),
+    )
+    con.execute(
+        "INSERT INTO product_commercial_catalog(snapshot_key, product_code, product_name, packing, unit, mrp, rate_ptr, prate, gcode, balance_qty) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ("snap1", "P3", "HIGH STOCK C", "1x10", "TAB", 120.0, 100.0, 75.0, "SUN", 500.0),
+    )
+    con.commit()
+
+    cust_df = pd.DataFrame(
+        [{"code": "C101", "customer_name": "Solonika Medical Store", "area": "Diptipur", "segment": "Growth customer"}]
+    )
+    res = run_carnival_event_one_click(
+        con,
+        snapshot_key="snap1",
+        cust_df=cust_df,
+        dispatch_whatsapp=True,
+        create_rep_tasks=True,
+        respect_protected_brands=False,
+        actor="admin1",
+    )
+    assert res["customers_matched"] == 1
+    assert res["tasks_created"] == 1
+    assert res["whatsapp_queued"] == 1
+    assert not res["summary_df"].empty
