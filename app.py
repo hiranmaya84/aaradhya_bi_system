@@ -272,7 +272,7 @@ elif selected_section == "Customer Intelligence":
             cust, con=CON, key=key, cutoff_date=selected.cutoff_date, cfg=CFG
         )
     with sub[1]:
-        render_carnival_event_tab(CON, key, cust, current_user=current_user)
+        render_carnival_event_tab(CON, key, cust, archive_dir=ARCHIVE_DIR, current_user=current_user)
     with sub[2]:
         render_reorder_cadence_tab(
             CON, key, cust, cutoff_date=selected.cutoff_date, cfg=CFG

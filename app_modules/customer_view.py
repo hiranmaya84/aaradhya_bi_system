@@ -692,6 +692,7 @@ def render_carnival_event_tab(
     key: str,
     cust: pd.DataFrame,
     *,
+    archive_dir=None,
     current_user: dict | None = None,
 ) -> None:
     """Render Christmas-to-New-Year Carnival Event (Dec 25 - Dec 31) customer-specific offers & shareable PDF."""
@@ -729,7 +730,7 @@ def render_carnival_event_tab(
 
     inv_df = load_invoices(con, key)
     lines_df = load_invoice_lines(con, key)
-    cat_df = load_company_product_catalog(con, key)
+    cat_df = load_company_product_catalog(con, key, archive_dir=archive_dir)
     cust_row = cust[cust["code"] == sel_code].iloc[0]
 
     bundle = build_customer_carnival_offers(
@@ -739,6 +740,7 @@ def render_carnival_event_tab(
         inv_df=inv_df,
         lines_df=lines_df,
         catalog_df=cat_df,
+        archive_dir=archive_dir,
         min_profit_pct=float(min_prof),
         fast_disc_pct=float(fast_disc),
         high_stock_disc_pct=float(high_disc),

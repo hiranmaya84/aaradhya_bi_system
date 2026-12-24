@@ -64,6 +64,7 @@ def build_customer_carnival_offers(
     inv_df: pd.DataFrame | None = None,
     lines_df: pd.DataFrame | None = None,
     catalog_df: pd.DataFrame | None = None,
+    archive_dir: Any = None,
     min_profit_pct: float = 10.0,
     fast_disc_pct: float = 5.0,
     high_stock_disc_pct: float = 10.0,
@@ -82,7 +83,7 @@ def build_customer_carnival_offers(
     if lines_df is None and con is not None and snapshot_key:
         lines_df = load_invoice_lines(con, snapshot_key)
     if catalog_df is None and con is not None and snapshot_key:
-        catalog_df = load_company_product_catalog(con, snapshot_key)
+        catalog_df = load_company_product_catalog(con, snapshot_key, archive_dir=archive_dir)
 
     elig_cfg = (
         get_scheme_eligibility_config(con)
