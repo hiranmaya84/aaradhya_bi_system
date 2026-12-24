@@ -12,6 +12,7 @@ from app_modules.customer_view import (
     render_customer_profit_tab,
     render_customer_rewards_tab,
     render_growth_ranking_tab,
+    render_carnival_event_tab,
     render_product_preferences_tab,
     render_receivables_ageing_tab,
     render_reorder_cadence_tab,
@@ -256,6 +257,7 @@ elif selected_section == "Customer Intelligence":
     is_admin = str(current_user.get("role") or "") in ("Administrator", "Super Admin")
     cust_tab_labels = [
         "Customer intelligence & lifecycle",
+        "Carnival Event (Dec 25–31)",
         "Reorder cadence & churn risk",
         "Growth ranking",
         "Accounting & receivables reconciliation",
@@ -270,21 +272,23 @@ elif selected_section == "Customer Intelligence":
             cust, con=CON, key=key, cutoff_date=selected.cutoff_date, cfg=CFG
         )
     with sub[1]:
+        render_carnival_event_tab(CON, key, cust, current_user=current_user)
+    with sub[2]:
         render_reorder_cadence_tab(
             CON, key, cust, cutoff_date=selected.cutoff_date, cfg=CFG
         )
-    with sub[2]:
-        render_growth_ranking_tab(cust)
     with sub[3]:
+        render_growth_ranking_tab(cust)
+    with sub[4]:
         render_financial_reconciliation_dashboard(
             CON, ARCHIVE_DIR, selected, cust, current_user=current_user
         )
-    with sub[4]:
-        render_product_preferences_tab(CON, key, cust)
     with sub[5]:
+        render_product_preferences_tab(CON, key, cust)
+    with sub[6]:
         render_customer_rewards_tab(CON, cust, current_user=current_user, snapshot_key=key)
     if is_admin:
-        with sub[6]:
+        with sub[7]:
             render_customer_profit_tab(
                 CON, ARCHIVE_DIR, selected, cust, current_user=current_user
             )

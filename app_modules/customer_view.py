@@ -686,3 +686,131 @@ def render_customer_profit_tab(
         hide_index=True,
     )
 
+
+def render_carnival_event_tab(
+    con,
+    key: str,
+    cust: pd.DataFrame,
+    *,
+    current_user: dict | None = None,
+) -> None:
+    """Render Christmas-to-New-Year Carnival Event (Dec 25 - Dec 31) customer-specific offers & shareable PDF."""
+    from core.auth import has_permission
+    from core.carnival_event import (
+        CARNIVAL_GIFT_URL,
+        CARNIVAL_WINDOW_LABEL,
+        build_carnival_offer_pdf,
+        build_customer_carnival_offers,
+    )
+    from core.inventory_intelligence import load_company_product_catalog
+    from core.messaging_engine import dispatch_waha_batch, load_messaging_webhook_settings
+
+    st.subheader(":material/celebration: Christmas to New Year Carnival Event (25 Dec – 31 Dec)")
+    st.info(
+        f"**Grand Carnival Gift:** On a total order of **₹30,000+** within **{CARNIVAL_WINDOW_LABEL}**, "
+        f"the customer gets **any gift worth ₹3,000** from {CARNIVAL_GIFT_URL}. "
+        "All discounts enforce a **minimum 10% profit margin** over purchase price (`PRATE`)."
+    )
+
+    if cust is None or cust.empty:
+        st.info("Upload a Marg snapshot first to generate customer-specific Carnival offers.")
+        return
+
+    c1, c2, c3, c4 = st.columns([2, 1, 1, 1])
+    sel_code = c1.selectbox(
+        "Select customer",
+        cust.sort_values("customer_name")["code"].tolist(),
+        format_func=lambda x: f"{x} · {cust.loc[cust['code'].eq(x), 'customer_name'].iloc[0]}",
+        key="carnival_cust_sel",
+    )
+    fast_disc = c2.number_input("Fast-moving disc %", min_value=0.0, max_value=25.0, value=5.0, step=0.5, key="carnival_fast_disc")
+    high_disc = c3.number_input("High-stock disc %", min_value=0.0, max_value=25.0, value=10.0, step=0.5, key="carnival_high_disc")
+    min_prof = c4.number_input("Min profit %", min_value=5.0, max_value=30.0, value=10.0, step=0.5, key="carnival_min_prof")
+
+    inv_df = load_invoices(con, key)
+    lines_df = load_invoice_lines(con, key)
+    cat_df = load_company_product_catalog(con, key)
+    cust_row = cust[cust["code"] == sel_code].iloc[0]
+
+    bundle = build_customer_carnival_offers(
+        con,
+        snapshot_key=key,
+        customer_row=cust_row,
+        inv_df=inv_df,
+        lines_df=lines_df,
+        catalog_df=cat_df,
+        min_profit_pct=float(min_prof),
+        fast_disc_pct=float(fast_disc),
+        high_stock_disc_pct=float(high_disc),
+    )
+
+    fast_df = bundle["tables"]["Fast-Moving Items (5% Off)"]
+    high_df = bundle["tables"]["High-Stock Push Items (10% Off)"]
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Fast-moving offers (5%)", len(fast_df))
+    k2.metric("High-stock push (10%)", len(high_df))
+    k3.metric("Carnival order target", "₹30,000")
+    k4.metric("Gift worth", "₹3,000")
+
+    b1, b2, b3 = st.columns(3)
+    b1.download_button(
+        "Download Customer Offer Document (PDF)",
+        data=build_carnival_offer_pdf(bundle),
+        file_name=f"carnival_offers_{sel_code}.pdf",
+        mime="application/pdf",
+        type="primary",
+        width="stretch",
+        key=f"dl_carnival_pdf_{sel_code}",
+    )
+    b2.link_button("Open in WhatsApp", bundle["whatsapp_url"], use_container_width=True)
+
+    can_send = bool(current_user and has_permission(current_user.get("role"), "manage_field_visits"))
+    wcfg = load_messaging_webhook_settings(con)
+    if can_send and wcfg.get("webhook_enabled") and str(wcfg.get("gateway_mode") or "") == "waha" and bundle.get("whatsapp_number"):
+        if b3.button("Send Offer via WAHA", width="stretch", key=f"send_carnival_waha_{sel_code}"):
+            send_df = pd.DataFrame(
+                [
+                    {
+                        "customer_code": sel_code,
+                        "customer_name": bundle["customer_name"],
+                        "whatsapp_number": bundle["whatsapp_number"],
+                        "segment": str(cust_row.get("segment") or ""),
+                        "campaign_type": "Carnival Event Offer",
+                        "template_name": "Christmas-NewYear Carnival",
+                        "rendered_message": bundle["whatsapp_message"],
+                    }
+                ]
+            )
+            res = dispatch_waha_batch(
+                con,
+                send_df,
+                base_url=str(wcfg.get("waha_base_url") or ""),
+                api_key=str(wcfg.get("waha_api_key") or ""),
+                session=str(wcfg.get("waha_session") or "default"),
+                actor=str(current_user.get("username") or "admin"),
+                snapshot_key=key,
+            )
+            if res.get("sent", 0) > 0:
+                st.success(f"Sent Carnival Offer to {bundle['customer_name']} via WhatsApp (WAHA)!")
+            else:
+                st.error(f"Could not send via WAHA (sent={res.get('sent')}, failed={res.get('failed')}).")
+    else:
+        b3.link_button("Browse Gift Store (₹3,000)", CARNIVAL_GIFT_URL, use_container_width=True)
+
+    st.markdown(f"**1. Customer Fast-Moving Items — Flat {fast_disc:g}% Discount (Min {min_prof:g}% Profit)**")
+    if fast_df.empty:
+        st.info("No fast-moving items met the minimum 10% profit floor after 5% discount.")
+    else:
+        st.dataframe(fast_df, width="stretch", hide_index=True)
+
+    st.markdown(f"**2. High-Stock Push Items — Flat {high_disc:g}% Discount (Min {min_prof:g}% Profit)**")
+    if high_df.empty:
+        st.info("No additional high-stock items met the minimum 10% profit floor after 10% discount.")
+    else:
+        st.dataframe(high_df, width="stretch", hide_index=True)
+
+    with st.expander("Preview shareable WhatsApp message"):
+        st.text_area("Carnival WhatsApp message", value=bundle["whatsapp_message"], height=220, key=f"carnival_wa_txt_{sel_code}")
+
+
