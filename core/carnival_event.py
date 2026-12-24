@@ -118,9 +118,12 @@ def build_customer_carnival_offers(
     if lines_df is not None and not lines_df.empty and "customer_code" in lines_df.columns:
         clines = lines_df[lines_df["customer_code"].astype(str).str.strip() == ccode].copy()
         if not clines.empty:
-            qty_col = "qty" if "qty" in clines.columns else ("quantity" if "quantity" in clines.columns else None)
+            qty_col = next(
+                (c for c in ("qty", "quantity", "billed_qty", "sold_qty") if c in clines.columns),
+                None,
+            )
             clines["_amt"] = pd.to_numeric(clines.get("line_amount"), errors="coerce").fillna(0.0)
-            clines["_qty"] = pd.to_numeric(clines[qty_col], errors="coerce").fillna(0.0) if qty_col else 1.0
+            clines["_qty"] = pd.to_numeric(clines[qty_col], errors="coerce").fillna(0.0) if qty_col else 0.0
             agg = (
                 clines.groupby(["product_code", "product_name"], as_index=False)
                 .agg(
@@ -128,7 +131,7 @@ def build_customer_carnival_offers(
                     TotalQty=("_qty", "sum"),
                     TotalAmt=("_amt", "sum"),
                 )
-                .sort_values(["Orders", "TotalQty", "TotalAmt"], ascending=False)
+                .sort_values(["Orders", "TotalAmt"], ascending=False)
                 .head(20)
             )
             for _, fr in agg.iterrows():
@@ -140,9 +143,14 @@ def build_customer_carnival_offers(
                     continue
                 qty = float(fr.get("TotalQty") or 0.0)
                 amt = float(fr.get("TotalAmt") or 0.0)
-                cust_sale_price = round(amt / qty, 2) if (qty > 0.0 and amt > 0.0) else float(cinfo.get("rate_ptr") or 0.0)
-                if cust_sale_price <= 0.0:
-                    cust_sale_price = float(cinfo.get("rate_ptr") or 0.0)
+                unit_ptr = float(cinfo.get("rate_ptr") or 0.0)
+                # Always use single-item unit sale price: catalog rate_ptr first, or amt/qty only when real qty > 0
+                if unit_ptr > 0.0:
+                    cust_sale_price = round(unit_ptr, 2)
+                elif qty_col is not None and qty > 0.0 and amt > 0.0:
+                    cust_sale_price = round(amt / qty, 2)
+                else:
+                    cust_sale_price = 0.0
                 purchase_price = float(cinfo.get("prate") or 0.0)
                 ev = _evaluate_discount_offer(
                     sale_price=cust_sale_price,
@@ -158,7 +166,7 @@ def build_customer_carnival_offers(
                             "Product Name": pname,
                             "Company": comp or "-",
                             "Orders": int(fr.get("Orders") or 0),
-                            "Qty Bought": round(qty, 1),
+                            "Total Billed (INR)": round(amt, 2),
                             "Sale Price (INR)": round(cust_sale_price, 2),
                             "Purchase Price (INR)": round(purchase_price, 2),
                             "Discount %": ev["offer_disc_pct"],

@@ -22,10 +22,9 @@ def test_carnival_offers_respect_10pct_profit_floor_and_export_pdf(tmp_path) -> 
     }
     lines_df = pd.DataFrame(
         [
-            # Fast-moving P1: sale_price = 100, prate = 80 -> 5% off = 95 -> profit = (95-80)/80 = 18.75% >= 10% (ELIGIBLE)
-            {"customer_code": "C101", "invoice_key": "I1", "product_code": "P1", "product_name": "FAST MED A", "qty": 10, "line_amount": 1000.0},
-            # Fast-moving P2: sale_price = 100, prate = 90 -> 5% off = 95 -> profit = (95-90)/90 = 5.56% < 10% (BLOCKED)
-            {"customer_code": "C101", "invoice_key": "I2", "product_code": "P2", "product_name": "LOW MARGIN B", "qty": 10, "line_amount": 1000.0},
+            # Real invoice_lines has no qty column; line_amount=1000 is total for multiple units, while unit rate_ptr=100
+            {"customer_code": "C101", "invoice_key": "I1", "product_code": "P1", "product_name": "FAST MED A", "line_amount": 1000.0},
+            {"customer_code": "C101", "invoice_key": "I2", "product_code": "P2", "product_name": "LOW MARGIN B", "line_amount": 1000.0},
         ]
     )
     catalog_df = pd.DataFrame(
