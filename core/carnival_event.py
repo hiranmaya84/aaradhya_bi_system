@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import sqlite3
+import zipfile
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
@@ -19,6 +23,76 @@ CARNIVAL_GIFT_URL = "https://aaradhyacreations.in/"
 CARNIVAL_WINDOW_LABEL = "25 Dec – 31 Dec (7 Carnival Days)"
 CARNIVAL_ORDER_TARGET = 30000.0
 CARNIVAL_GIFT_WORTH = 3000.0
+
+
+def _load_customer_previous_unit_rates(
+    con: sqlite3.Connection | None,
+    *,
+    snapshot_key: str | None,
+    customer_code: str,
+    archive_dir: Any = None,
+) -> dict[str, float]:
+    """Read the most recent unit sale rate (RATE or AMMMOUNT/QTY) sold previously to `customer_code` from archived dis.csv."""
+    if con is None or not snapshot_key or not archive_dir:
+        return {}
+    arch_path = Path(archive_dir)
+    if not arch_path.exists():
+        return {}
+    try:
+        srow = con.execute(
+            "SELECT source_file FROM snapshots WHERE snapshot_key=?",
+            (snapshot_key,),
+        ).fetchone()
+        src_file = str(srow[0] or "").strip() if srow else ""
+    except Exception:
+        src_file = ""
+
+    zips = sorted(arch_path.glob(f"*{src_file}")) if src_file else []
+    if not zips:
+        zips = sorted(arch_path.glob("*.zip"))
+    if not zips:
+        return {}
+
+    target_cc = customer_code.strip().upper()
+    rates_by_prod: dict[str, tuple[str, float]] = {}
+    try:
+        with zipfile.ZipFile(zips[-1]) as zf:
+            dis_candidates = [
+                n for n in zf.namelist() if n.lower().endswith("/dis.csv") or n.lower() == "dis.csv"
+            ]
+            if not dis_candidates:
+                return {}
+            raw = zf.read(dis_candidates[0]).decode("utf-8", "replace")
+            for row in csv.DictReader(io.StringIO(raw)):
+                codep = str(row.get("CODEP") or "").strip().upper()
+                if codep != target_cc:
+                    continue
+                pcode = str(row.get("CODE") or "").strip().upper()
+                if not pcode:
+                    continue
+                try:
+                    rate_val = float(str(row.get("RATE") or "0").replace(",", "").strip() or 0.0)
+                except Exception:
+                    rate_val = 0.0
+                if rate_val <= 0.0:
+                    try:
+                        qty_v = float(str(row.get("QTY") or "0").replace(",", "").strip() or 0.0)
+                        amt_v = float(str(row.get("AMMMOUNT") or "0").replace(",", "").strip() or 0.0)
+                        if qty_v > 0.0 and amt_v > 0.0:
+                            rate_val = amt_v / qty_v
+                    except Exception:
+                        rate_val = 0.0
+                if rate_val <= 0.0:
+                    continue
+                dt_raw = str(row.get("DATE") or "").strip()
+                parts = dt_raw.split("-")
+                dt_iso = f"{parts[2]}-{parts[1]}-{parts[0]}" if len(parts) == 3 and len(parts[2]) == 4 else dt_raw
+                prev = rates_by_prod.get(pcode)
+                if prev is None or dt_iso >= prev[0]:
+                    rates_by_prod[pcode] = (dt_iso, round(rate_val, 2))
+    except Exception:
+        return {}
+    return {pc: val for pc, (_, val) in rates_by_prod.items()}
 
 
 def _evaluate_discount_offer(
@@ -113,6 +187,13 @@ def build_customer_carnival_offers(
             if pc:
                 cat_map[pc] = cr.to_dict()
 
+    prev_unit_rates = _load_customer_previous_unit_rates(
+        con,
+        snapshot_key=snapshot_key,
+        customer_code=ccode,
+        archive_dir=archive_dir,
+    )
+
     # 1. Customer's Fast-Moving Items + customer's actual sale price
     fast_rows: list[dict[str, Any]] = []
     fast_codes: set[str] = set()
@@ -144,12 +225,15 @@ def build_customer_carnival_offers(
                     continue
                 qty = float(fr.get("TotalQty") or 0.0)
                 amt = float(fr.get("TotalAmt") or 0.0)
+                prev_rate = float(prev_unit_rates.get(pc.upper()) or 0.0)
                 unit_ptr = float(cinfo.get("rate_ptr") or 0.0)
-                # Always use single-item unit sale price: catalog rate_ptr first, or amt/qty only when real qty > 0
-                if unit_ptr > 0.0:
-                    cust_sale_price = round(unit_ptr, 2)
+                # Sale Price based on the rate sold previously to this customer (fallback to amt/qty or catalog rate_ptr)
+                if prev_rate > 0.0:
+                    cust_sale_price = round(prev_rate, 2)
                 elif qty_col is not None and qty > 0.0 and amt > 0.0:
                     cust_sale_price = round(amt / qty, 2)
+                elif unit_ptr > 0.0:
+                    cust_sale_price = round(unit_ptr, 2)
                 else:
                     cust_sale_price = 0.0
                 purchase_price = float(cinfo.get("prate") or 0.0)
@@ -161,18 +245,15 @@ def build_customer_carnival_offers(
                 )
                 if ev["eligible"]:
                     fast_codes.add(pc)
+                    avail_stock = round(float(cinfo.get("balance_qty") or 0.0), 1)
                     fast_rows.append(
                         {
-                            "Product Code": pc,
                             "Product Name": pname,
                             "Company": comp or "-",
-                            "Orders": int(fr.get("Orders") or 0),
-                            "Total Billed (INR)": round(amt, 2),
+                            "Available Stock": avail_stock,
                             "Sale Price (INR)": round(cust_sale_price, 2),
-                            "Purchase Price (INR)": round(purchase_price, 2),
                             "Discount %": ev["offer_disc_pct"],
                             "Carnival Price (INR)": ev["offer_price"],
-                            "Profit % After Disc": ev["profit_pct"],
                         }
                     )
 
@@ -193,7 +274,8 @@ def build_customer_carnival_offers(
             pname = str(sr.get("product_name") or pc)
             if respect_protected_brands and not is_product_scheme_eligible(comp, pc, pname, elig_cfg):
                 continue
-            sale_p = float(sr.get("_ptr") or 0.0)
+            prev_rate = float(prev_unit_rates.get(pc.upper()) or 0.0)
+            sale_p = round(prev_rate, 2) if prev_rate > 0.0 else float(sr.get("_ptr") or 0.0)
             purch_p = float(sr.get("_prate") or 0.0)
             ev = _evaluate_discount_offer(
                 sale_price=sale_p,
@@ -204,15 +286,12 @@ def build_customer_carnival_offers(
             if ev["eligible"]:
                 high_stock_rows.append(
                     {
-                        "Product Code": pc,
                         "Product Name": pname,
                         "Company": comp or "-",
                         "Stock Qty": round(float(sr["_bal"]), 1),
                         "Sale Price (INR)": round(sale_p, 2),
-                        "Purchase Price (INR)": round(purch_p, 2),
                         "Discount %": ev["offer_disc_pct"],
                         "Carnival Price (INR)": ev["offer_price"],
-                        "Profit % After Disc": ev["profit_pct"],
                     }
                 )
             if len(high_stock_rows) >= 20:

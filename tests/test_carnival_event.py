@@ -51,13 +51,28 @@ def test_carnival_offers_respect_10pct_profit_floor_and_export_pdf(tmp_path) -> 
     fast_df = bundle["tables"]["Fast-Moving Items (5% Off)"]
     high_df = bundle["tables"]["High-Stock Push Items (10% Off)"]
 
-    assert fast_df["Product Code"].tolist() == ["P1"]
+    assert fast_df["Product Name"].tolist() == ["FAST MED A"]
+    assert list(fast_df.columns) == [
+        "Product Name",
+        "Company",
+        "Available Stock",
+        "Sale Price (INR)",
+        "Discount %",
+        "Carnival Price (INR)",
+    ]
+    assert float(fast_df.iloc[0]["Available Stock"]) == 200.0
     assert float(fast_df.iloc[0]["Carnival Price (INR)"]) == 95.0
-    assert float(fast_df.iloc[0]["Profit % After Disc"]) >= 10.0
 
-    assert high_df["Product Code"].tolist() == ["P3"]
+    assert high_df["Product Name"].tolist() == ["HIGH STOCK C"]
+    assert list(high_df.columns) == [
+        "Product Name",
+        "Company",
+        "Stock Qty",
+        "Sale Price (INR)",
+        "Discount %",
+        "Carnival Price (INR)",
+    ]
     assert float(high_df.iloc[0]["Carnival Price (INR)"]) == 90.0
-    assert float(high_df.iloc[0]["Profit % After Disc"]) >= 10.0
 
     assert CARNIVAL_GIFT_URL in bundle["whatsapp_message"]
     assert "30,000" in bundle["whatsapp_message"]
