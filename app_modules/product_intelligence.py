@@ -273,3 +273,81 @@ def render_basket_cross_sell_tab(
             st.dataframe(gaps_df, width="stretch", height=320, alt="Cross-sell discussion leads")
             csv_download(gaps_df, "aaradhya_cross_sell_leads.csv", "Download cross-sell leads CSV")
 
+
+def render_first_aid_kits_tab(con, archive_dir, selected, key: str, cust: pd.DataFrame) -> None:
+    """Render 4 tiered First Aid Box concepts with live stock, pricing, PDF brochure & WhatsApp pitch."""
+    from core.first_aid_kits import (
+        FIRST_AID_KIT_PRESETS,
+        build_first_aid_kit_pdf,
+        build_first_aid_kit_quote,
+    )
+    from core.inventory_intelligence import load_company_product_catalog
+
+    st.subheader(":material/medical_services: First Aid Box & Combo Kit Builder")
+    st.caption(
+        "4 ready-to-pack First Aid Box concepts built from your live inventory (`PRATE`, `RATEA`, `MRP`, and current stock). "
+        "Adjust box/pouch packaging cost or download a shareable PDF & WhatsApp pitch."
+    )
+
+    cat_df = load_company_product_catalog(con, key, archive_dir=archive_dir)
+    if cat_df.empty:
+        st.info("Upload a Marg snapshot with product catalog first.")
+        return
+
+    preset_keys = list(FIRST_AID_KIT_PRESETS.keys())
+    c1, c2 = st.columns([2, 1])
+    sel_preset = c1.selectbox(
+        "Select First Aid Kit concept",
+        preset_keys,
+        format_func=lambda k: FIRST_AID_KIT_PRESETS[k]["name"],
+        key="fak_preset_sel",
+    )
+    default_box = float(FIRST_AID_KIT_PRESETS[sel_preset]["default_box_cost"])
+    box_cost = c2.number_input(
+        "Box / pouch packaging cost (₹)",
+        min_value=0.0,
+        max_value=1000.0,
+        value=default_box,
+        step=5.0,
+        key=f"fak_box_cost_{sel_preset}",
+    )
+
+    quote = build_first_aid_kit_quote(
+        con,
+        snapshot_key=key,
+        preset_key=sel_preset,
+        box_packaging_cost=float(box_cost),
+        catalog_df=cat_df,
+        archive_dir=archive_dir,
+    )
+    df = quote["tables"]["Kit Contents & Pricing"]
+
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric("Items in kit", len(df))
+    k2.metric("Buildable kits", f"{quote['max_buildable_kits']:,}")
+    k3.metric("Cost (incl. box)", f"₹{quote['total_cost']:,.2f}")
+    k4.metric("Wholesale price", f"₹{quote['suggested_wholesale']:,.2f}")
+    k5.metric("Margin %", f"{quote['profit_pct']:.1f}%")
+
+    if quote["max_buildable_kits"] <= 2:
+        st.warning(
+            f"Only **{quote['max_buildable_kits']}** complete kit(s) can be packed from current stock "
+            "(check low-stock items highlighted in the table below before taking bulk orders)."
+        )
+
+    b1, b2 = st.columns(2)
+    b1.download_button(
+        "Download Kit Brochure / Quote (PDF)",
+        data=build_first_aid_kit_pdf(quote),
+        file_name=f"first_aid_kit_{sel_preset}.pdf",
+        mime="application/pdf",
+        type="primary",
+        width="stretch",
+        key=f"dl_fak_pdf_{sel_preset}",
+    )
+    b2.link_button("Share Pitch on WhatsApp", quote["whatsapp_url"], use_container_width=True)
+
+    st.dataframe(df, width="stretch", hide_index=True)
+    with st.expander("Preview WhatsApp pitch"):
+        st.text_area("WhatsApp message", value=quote["whatsapp_message"], height=220, key=f"fak_wa_{sel_preset}")
+
