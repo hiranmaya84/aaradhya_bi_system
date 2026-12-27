@@ -380,7 +380,7 @@ def render_product_composition_tab(
         st.info("No product master records stored for this snapshot.")
         return
 
-    can_manage = has_permission(current_user, "manage_field_visits")
+    can_manage = has_permission(str(current_user.get("role", "")), "manage_field_visits")
     user_id = int(current_user["id"])
 
     comp_s = products_df["composition"].fillna("").astype(str).str.strip()
