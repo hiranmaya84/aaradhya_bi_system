@@ -7,11 +7,13 @@ import zipfile
 
 import pandas as pd
 
+from core.database import init_db
 from core.supplier_rate_comparison import (
     build_sample_upload_template_excel,
     compare_suppliers_for_items,
     export_supplier_comparison_excel,
     export_supplier_comparison_pdf,
+    load_supplier_purchase_rate_history,
     parse_uploaded_item_document,
 )
 
@@ -109,3 +111,42 @@ def test_compare_suppliers_ranks_lowest_rate_and_exports() -> None:
     xlsx_bytes = export_supplier_comparison_excel(res, source_label="test.xlsx")
     with zipfile.ZipFile(io.BytesIO(xlsx_bytes)) as zf:
         assert "xl/workbook.xml" in zf.namelist()
+
+
+def test_load_supplier_purchase_rate_history_from_snapshot_zip(tmp_path) -> None:
+    import hashlib
+
+    con = init_db(tmp_path / "pur_hist.sqlite")
+    archive_dir = tmp_path / "snapshots"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+
+    zip_path = archive_dir / "test_snap.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("pro.csv", "CODE,NAME,PRATE\nP1,LIVINAC P TAB,40\n")
+        zf.writestr("mdis.csv", "TYPE,CODEP,VCN,VOUCHER,DATE\nP,SUP1,V1,P100,2026-11-10\n")
+        zf.writestr(
+            "dis.csv",
+            "CODEP,VCN,VOUCHER,DATE,CODE,QTY,FREE,RATE,LPRATE,DISC1,DISC2,AMMMOUNT\n"
+            "SUP1,V1,P100,2026-11-10,P1,10,2,48,40,0,0,480\n",
+        )
+        zf.writestr("acm.csv", "CODE,NAME\nSUP1,J.S. DISTRIBUTORS\n")
+        zf.writestr("order.csv", "CODE,NAME\n")
+
+    sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+    con.execute(
+        """
+        INSERT INTO snapshots (snapshot_key, source_file, sha256, uploaded_at, cutoff_date, status, financial_year)
+        VALUES ('snap_1', 'test_snap.zip', ?, '2026-11-10T00:00:00', '2026-11-10', 'Validated', 'FY26-27')
+        """,
+        (sha,),
+    )
+    con.execute(
+        "INSERT INTO customers (snapshot_key, code, customer_name) VALUES ('snap_1', 'SUP1', 'J.S. DISTRIBUTORS')"
+    )
+    con.commit()
+
+    hist = load_supplier_purchase_rate_history(con, archive_dir, "snap_1", all_snapshots=True)
+    assert len(hist) == 1
+    assert hist.iloc[0]["product_code"] == "P1"
+    assert float(hist.iloc[0]["net_rate"]) == 40.0
+    assert hist.iloc[0]["supplier_name"] == "J.S. DISTRIBUTORS"

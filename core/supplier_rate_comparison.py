@@ -238,15 +238,16 @@ def load_supplier_purchase_rate_history(
 ) -> pd.DataFrame:
     """Load deduplicated supplier purchase invoice rates across the selected or all archived snapshots."""
     snaps_df = load_snapshots(con)
-    snap_keys: list[str] = []
-    if all_snapshots and not snaps_df.empty and "snapshot_key" in snaps_df.columns:
-        snap_keys = snaps_df["snapshot_key"].dropna().astype(str).tolist()
-    elif snapshot_key:
-        snap_keys = [str(snapshot_key)]
+    if snaps_df.empty:
+        return pd.DataFrame()
+    if not all_snapshots and snapshot_key and "snapshot_key" in snaps_df.columns:
+        snaps_df = snaps_df[snaps_df["snapshot_key"].astype(str) == str(snapshot_key)].copy()
 
     frames: list[pd.DataFrame] = []
-    for sk in snap_keys:
-        zbytes = load_snapshot_zip_bytes(con, archive_dir, sk)
+    for _, srow in snaps_df.iterrows():
+        src_file = str(srow.get("source_file") or "")
+        sha = str(srow.get("sha256") or "")
+        zbytes = load_snapshot_zip_bytes(archive_dir, src_file, sha)
         if not zbytes:
             continue
         try:
@@ -266,7 +267,29 @@ def load_supplier_purchase_rate_history(
     )
 
     sup_map = _build_supplier_name_map(con, snapshot_key, archive_dir=archive_dir)
-    all_pur["supplier_name"] = all_pur["supplier_code"].map(sup_map).fillna(all_pur["supplier_code"])
+    if not sup_map:
+        sup_map = {}
+    # Also fallback to acm.csv inside the archived ZIPs if any supplier_code is still missing
+    missing_sups = set(all_pur["supplier_code"].unique()) - set(sup_map.keys())
+    if missing_sups and archive_dir is not None and Path(archive_dir).exists():
+        for _, srow in snaps_df.iterrows():
+            zb = load_snapshot_zip_bytes(archive_dir, str(srow.get("source_file") or ""), str(srow.get("sha256") or ""))
+            if not zb:
+                continue
+            try:
+                disc = discover_marg_zip_schema(zb, cfg=cfg)
+                acm = disc.get("tables", {}).get("acm", pd.DataFrame())
+                if not acm.empty and "CODE" in acm.columns and "NAME" in acm.columns:
+                    for sc, sn in zip(norm(acm["CODE"]), acm["NAME"].fillna("").astype(str).str.strip()):
+                        if sc and sn and sc not in sup_map:
+                            sup_map[sc] = sn
+            except Exception:
+                continue
+    sup_mapped = all_pur["supplier_code"].map(sup_map).astype("object")
+    all_pur["supplier_name"] = sup_mapped.where(
+        sup_mapped.notna() & (sup_mapped.astype(str).str.strip() != ""),
+        all_pur["supplier_code"],
+    )
 
     # Enrich missing product names from inventory_products
     try:
