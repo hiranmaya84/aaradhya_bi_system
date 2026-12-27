@@ -319,6 +319,28 @@ def render_inventory_intelligence_tab(
         )
 
 
+@st.cache_data(ttl=600, show_spinner=False)
+def _cached_supplier_purchase_rate_history(
+    db_path_str: str,
+    archive_dir_str: str,
+    snapshot_key: str,
+    all_snapshots: bool,
+) -> pd.DataFrame:
+    from core.database import init_db
+    from core.supplier_rate_comparison import load_supplier_purchase_rate_history
+
+    c = init_db(Path(db_path_str))
+    try:
+        return load_supplier_purchase_rate_history(
+            c,
+            Path(archive_dir_str),
+            snapshot_key,
+            all_snapshots=all_snapshots,
+        )
+    finally:
+        c.close()
+
+
 def _render_supplier_rate_comparison_tab(
     con,
     *,
@@ -383,13 +405,26 @@ def _render_supplier_rate_comparison_tab(
         return
 
     with st.spinner("Scanning purchase invoices across snapshots and comparing supplier rates..."):
-        pur_hist = load_supplier_purchase_rate_history(
-            con,
-            archive_dir,
-            str(selected.snapshot_key),
-            cfg=cfg,
-            all_snapshots=all_snaps,
-        )
+        db_file = ""
+        try:
+            db_file = str(con.execute("PRAGMA database_list").fetchone()[2] or "")
+        except Exception:
+            db_file = ""
+        if db_file:
+            pur_hist = _cached_supplier_purchase_rate_history(
+                db_file,
+                str(archive_dir),
+                str(selected.snapshot_key),
+                bool(all_snaps),
+            )
+        else:
+            pur_hist = load_supplier_purchase_rate_history(
+                con,
+                archive_dir,
+                str(selected.snapshot_key),
+                cfg=cfg,
+                all_snapshots=all_snaps,
+            )
         result = compare_suppliers_for_items(req_df, pur_hist, prods_df=prods)
 
     k = result["kpis"]

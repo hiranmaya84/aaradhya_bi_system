@@ -15,13 +15,12 @@ import pandas as pd
 from core.inventory_intelligence import (
     _build_supplier_name_map,
     _link_dis_to_mdis,
-    discover_marg_zip_schema,
     load_inventory_products,
     norm,
     num,
     parse_dates,
 )
-from core.database import load_snapshot_zip_bytes, load_snapshots
+from core.database import load_snapshots
 from exports.customer_profile_export import build_customer_profile_excel, build_customer_profile_pdf
 
 
@@ -78,7 +77,7 @@ def parse_uploaded_item_document(
                 (
                     cols_lower[k]
                     for k in (
-                        "item name", "item_name", "item", "product name", "product_name",
+                        "items", "item name", "item_name", "item", "product name", "product_name",
                         "product", "medicine", "medicine name", "particulars", "description", "name",
                     )
                     if k in cols_lower
@@ -164,23 +163,57 @@ def parse_uploaded_item_document(
     return pd.DataFrame(rows)
 
 
+def _read_zip_csv_cols(zf: zipfile.ZipFile, target_name: str, wanted_cols: set[str]) -> pd.DataFrame:
+    """Fast-read only needed columns of a CSV inside a Marg ZIP."""
+    matches = [n for n in zf.namelist() if n.lower().endswith("/" + target_name) or n.lower() == target_name]
+    if not matches:
+        return pd.DataFrame()
+    raw = zf.read(matches[0])
+    for enc in ("utf-8-sig", "cp1252", "latin1"):
+        try:
+            return pd.read_csv(
+                io.BytesIO(raw),
+                dtype=str,
+                encoding=enc,
+                usecols=lambda c: str(c).strip().upper() in wanted_cols,
+            )
+        except Exception:
+            continue
+    return pd.DataFrame()
+
+
 def _extract_purchase_lines_from_zip(
     zip_bytes: bytes,
     *,
     cfg: dict | None = None,
 ) -> pd.DataFrame:
-    """Extract purchase invoice lines (TYPE='P') with supplier, rate, disc, and free qty from a Marg ZIP."""
-    disc = discover_marg_zip_schema(zip_bytes, cfg=cfg)
-    if disc.get("missing_required"):
-        return pd.DataFrame()
-    tables = disc["tables"]
-    mdis = tables.get("mdis", pd.DataFrame())
-    dis = tables.get("dis", pd.DataFrame())
-    pro = tables.get("pro", pd.DataFrame())
-    if mdis.empty or dis.empty:
-        return pd.DataFrame()
+    """Fast-extract purchase invoice lines (TYPE='P') with supplier, rate, disc, and free qty from a Marg ZIP."""
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+        mdis = _read_zip_csv_cols(zf, "mdis.csv", {"TYPE", "CODEP", "VCN", "VOUCHER", "DATE"})
+        if mdis.empty or "TYPE" not in mdis.columns:
+            return pd.DataFrame()
+        mdis_p = mdis[norm(mdis["TYPE"]) == "P"].copy()
+        if mdis_p.empty:
+            return pd.DataFrame()
 
-    linked = _link_dis_to_mdis(mdis, dis)
+        dis = _read_zip_csv_cols(
+            zf,
+            "dis.csv",
+            {"CODEP", "VCN", "VOUCHER", "DATE", "CODE", "QTY", "FREE", "RATE", "LPRATE", "DISC1", "DISC2", "AMMMOUNT"},
+        )
+        if dis.empty:
+            return pd.DataFrame()
+
+        # Pre-filter dis to only vouchers present in mdis_p to avoid merging 100k+ sales rows
+        p_vouchers = set(norm(mdis_p["VOUCHER"])) - {""}
+        if p_vouchers and "VOUCHER" in dis.columns:
+            dis = dis[norm(dis["VOUCHER"]).isin(p_vouchers)].copy()
+        if dis.empty:
+            return pd.DataFrame()
+
+        pro = _read_zip_csv_cols(zf, "pro.csv", {"CODE", "NAME"})
+
+    linked = _link_dis_to_mdis(mdis_p, dis)
     linked["PROD_CODE"] = norm(linked["CODE"]) if "CODE" in linked.columns else ""
     pur = linked[(linked["PROD_CODE"] != "") & (linked["PROD_CODE"] != "0") & (linked["TX_TYPE"] == "P")].copy()
     if pur.empty:
@@ -243,11 +276,25 @@ def load_supplier_purchase_rate_history(
     if not all_snapshots and snapshot_key and "snapshot_key" in snaps_df.columns:
         snaps_df = snaps_df[snaps_df["snapshot_key"].astype(str) == str(snapshot_key)].copy()
 
+    # Build sha256 -> zip_bytes map in a single pass over archive_dir (avoids O(N^2) hashing)
+    needed_shas = set(snaps_df["sha256"].dropna().astype(str).tolist()) if "sha256" in snaps_df.columns else set()
+    sha_to_bytes: dict[str, bytes] = {}
+    if archive_dir is not None and Path(archive_dir).exists() and needed_shas:
+        import hashlib
+
+        for zpath in sorted(Path(archive_dir).glob("*.zip")):
+            try:
+                raw = zpath.read_bytes()
+                h = hashlib.sha256(raw).hexdigest()
+                if h in needed_shas and h not in sha_to_bytes:
+                    sha_to_bytes[h] = raw
+            except Exception:
+                continue
+
     frames: list[pd.DataFrame] = []
     for _, srow in snaps_df.iterrows():
-        src_file = str(srow.get("source_file") or "")
         sha = str(srow.get("sha256") or "")
-        zbytes = load_snapshot_zip_bytes(archive_dir, src_file, sha)
+        zbytes = sha_to_bytes.get(sha)
         if not zbytes:
             continue
         try:
@@ -269,16 +316,12 @@ def load_supplier_purchase_rate_history(
     sup_map = _build_supplier_name_map(con, snapshot_key, archive_dir=archive_dir)
     if not sup_map:
         sup_map = {}
-    # Also fallback to acm.csv inside the archived ZIPs if any supplier_code is still missing
     missing_sups = set(all_pur["supplier_code"].unique()) - set(sup_map.keys())
-    if missing_sups and archive_dir is not None and Path(archive_dir).exists():
-        for _, srow in snaps_df.iterrows():
-            zb = load_snapshot_zip_bytes(archive_dir, str(srow.get("source_file") or ""), str(srow.get("sha256") or ""))
-            if not zb:
-                continue
+    if missing_sups:
+        for zbytes in sha_to_bytes.values():
             try:
-                disc = discover_marg_zip_schema(zb, cfg=cfg)
-                acm = disc.get("tables", {}).get("acm", pd.DataFrame())
+                with zipfile.ZipFile(io.BytesIO(zbytes)) as zf:
+                    acm = _read_zip_csv_cols(zf, "acm.csv", {"CODE", "NAME"})
                 if not acm.empty and "CODE" in acm.columns and "NAME" in acm.columns:
                     for sc, sn in zip(norm(acm["CODE"]), acm["NAME"].fillna("").astype(str).str.strip()):
                         if sc and sn and sc not in sup_map:
