@@ -157,6 +157,7 @@ def render_inventory_intelligence_tab(
             "Company purchase & sale",
             "Company product catalog",
             "Live Ops (>90d Dead Stock)",
+            "Supplier rate comparison",
         ]
     )
 
@@ -307,6 +308,134 @@ def render_inventory_intelligence_tab(
 
     with tabs[7]:
         _render_live_ops_dead_stock_tab(con, selected, archive_dir=archive_dir, actor=actor, role=str(current_user.get("role", "")))
+
+    with tabs[8]:
+        _render_supplier_rate_comparison_tab(
+            con,
+            archive_dir=archive_dir,
+            selected=selected,
+            cfg=cfg,
+            prods=prods,
+        )
+
+
+def _render_supplier_rate_comparison_tab(
+    con,
+    *,
+    archive_dir: Path,
+    selected,
+    cfg: dict,
+    prods: pd.DataFrame,
+) -> None:
+    """Upload an item list document, compare rates across historical purchase invoices, and recommend suppliers."""
+    from core.supplier_rate_comparison import (
+        build_sample_upload_template_excel,
+        compare_suppliers_for_items,
+        export_supplier_comparison_excel,
+        export_supplier_comparison_pdf,
+        load_supplier_purchase_rate_history,
+        parse_uploaded_item_document,
+    )
+
+    st.markdown("#### :material/compare_arrows: Purchase Advisor — Supplier Rate Comparison")
+    st.caption(
+        "Upload an Excel, CSV, or TXT document with items you want to purchase (or paste a list below). "
+        "The system checks all historical purchase invoices (`dis.csv` + `mdis.csv`, net landed rate `LPRATE` after free qty & discounts) "
+        "and recommends the best supplier for each item."
+    )
+
+    c_up, c_opts = st.columns([2, 1])
+    with c_up:
+        uploaded = st.file_uploader(
+            "Upload Item List Document (.xlsx, .xls, .csv, .txt)",
+            type=["xlsx", "xls", "csv", "txt"],
+            key="sup_cmp_uploader",
+        )
+    with c_opts:
+        all_snaps = st.checkbox(
+            "Compare across all archived snapshots",
+            value=True,
+            key="sup_cmp_all_snaps",
+        )
+        st.download_button(
+            "Download Sample Template (.xlsx)",
+            data=build_sample_upload_template_excel(),
+            file_name="purchase_items_template.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            width="stretch",
+            key="sup_cmp_sample_dl",
+        )
+
+    pasted = st.text_area(
+        "Or paste item names (one per line, optional `Item Name, Qty, Quoted Rate`)",
+        height=100,
+        placeholder="LIVINAC P TAB, 100\nLIVINAC SP TAB, 50\nPAN-D CAP, 200",
+        key="sup_cmp_paste",
+    )
+
+    req_df = parse_uploaded_item_document(
+        uploaded.getvalue() if uploaded is not None else None,
+        uploaded.name if uploaded is not None else "",
+        pasted_text=pasted,
+    )
+    if req_df.empty:
+        st.info("Upload an item list document or paste item names above to compare supplier purchase rates.")
+        return
+
+    with st.spinner("Scanning purchase invoices across snapshots and comparing supplier rates..."):
+        pur_hist = load_supplier_purchase_rate_history(
+            con,
+            archive_dir,
+            str(selected.snapshot_key),
+            cfg=cfg,
+            all_snapshots=all_snaps,
+        )
+        result = compare_suppliers_for_items(req_df, pur_hist, prods_df=prods)
+
+    k = result["kpis"]
+    m1, m2, m3, m4, m5 = st.columns(5)
+    m1.metric("Items Uploaded", f"{k['items_uploaded']:,}")
+    m2.metric("Matched in Purchases", f"{k['items_matched']:,}")
+    m3.metric("Recommended Suppliers", f"{k['suppliers_recommended']:,}")
+    m4.metric("Est. Order Value", format_inr(k["total_est_value"]))
+    m5.metric("Savings vs 2nd Best", format_inr(k["total_savings_vs_2nd"]))
+
+    source_lbl = uploaded.name if uploaded is not None else "Pasted List"
+    dl1, dl2 = st.columns(2)
+    dl1.download_button(
+        "Download Purchase Recommendation (PDF)",
+        data=export_supplier_comparison_pdf(result, source_label=source_lbl),
+        file_name="supplier_rate_comparison.pdf",
+        mime="application/pdf",
+        width="stretch",
+        key="sup_cmp_dl_pdf",
+    )
+    dl2.download_button(
+        "Download Purchase Recommendation (Excel)",
+        data=export_supplier_comparison_excel(result, source_label=source_lbl),
+        file_name="supplier_rate_comparison.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        width="stretch",
+        key="sup_cmp_dl_xlsx",
+    )
+
+    st.markdown("##### Recommended Purchase Plan (Best Supplier per Item)")
+    if not result["recommendations"].empty:
+        st.dataframe(result["recommendations"], width="stretch", hide_index=True)
+    else:
+        st.warning("None of the uploaded items matched any historical purchase invoices.")
+
+    if not result["supplier_summary"].empty:
+        st.markdown("##### Consolidated Order by Recommended Supplier (From Whom to Purchase)")
+        st.dataframe(result["supplier_summary"], width="stretch", hide_index=True)
+
+    if not result["comparisons"].empty:
+        st.markdown("##### Detailed Supplier Rate Comparison (All Purchase Invoices)")
+        st.dataframe(result["comparisons"], width="stretch", hide_index=True)
+
+    if not result["unmatched"].empty:
+        with st.expander(f"Unmatched Items ({len(result['unmatched'])})", expanded=False):
+            st.dataframe(result["unmatched"], width="stretch", hide_index=True)
 
 
 def _render_live_ops_dead_stock_tab(con, selected, *, archive_dir: Path | None = None, actor: str = "", role: str = "") -> None:
