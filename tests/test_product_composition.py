@@ -1,0 +1,89 @@
+"""Tests for Product Composition resolution, storage, and bulk import/export."""
+
+from __future__ import annotations
+
+import io
+import zipfile
+
+import pandas as pd
+
+from core.auth import create_first_admin
+from core.database import init_db, load_product_master
+from core.product_composition import (
+    auto_populate_compositions,
+    export_compositions_excel,
+    import_compositions_file,
+    infer_composition_from_name,
+    save_product_composition,
+)
+
+
+def test_infer_composition_from_name() -> None:
+    assert "Hydroquinone" in infer_composition_from_name("SKINSHINE CREAM")
+    assert "Aceclofenac" in infer_composition_from_name("LIVINAC P TAB")
+    assert "Telmisartan" in infer_composition_from_name("TELMIBLESS AMH TAB")
+    assert "Paracetamol" in infer_composition_from_name("DOLO 650MG TAB")
+    assert "Azithromycin" in infer_composition_from_name("AZITHRAL 500 TAB")
+
+
+def test_composition_migration_populate_save_and_import_export(tmp_path) -> None:
+    con = init_db(tmp_path / "comp.sqlite")
+    admin_id = int(
+        create_first_admin(
+            con,
+            username="admin",
+            display_name="Admin",
+            password="Password123!",
+            password_confirmation="Password123!",
+        )
+    )
+    con.execute(
+        """
+        INSERT INTO snapshots (snapshot_key, source_file, sha256, uploaded_at, cutoff_date, status, financial_year)
+        VALUES ('snap_1', 's.zip', 'sha1', '2026-12-01T00:00:00', '2026-12-01', 'Validated', 'FY26-27')
+        """
+    )
+    con.executemany(
+        """
+        INSERT INTO products (snapshot_key, code, product_name, category, therapeutic_category, brand, manufacturer, product_form, strength, pack_size)
+        VALUES (?, ?, ?, '', '', '', '', '', '', '')
+        """,
+        [
+            ("snap_1", "P1", "LIVINAC P TAB"),
+            ("snap_1", "P2", "SKINSHINE CREAM"),
+            ("snap_1", "P3", "CUSTOM UNKNOWN HERB"),
+        ],
+    )
+    con.commit()
+
+    stats = auto_populate_compositions(con, "snap_1", use_online=False, acting_user_id=admin_id)
+    assert stats["total_products"] == 3
+    assert stats["newly_populated"] == 2
+    assert stats["still_missing"] == 1
+
+    pm = load_product_master(con, "snap_1")
+    assert "Aceclofenac" in pm.loc[pm["code"] == "P1", "composition"].iloc[0]
+    assert "Hydroquinone" in pm.loc[pm["code"] == "P2", "composition"].iloc[0]
+    assert pm.loc[pm["code"] == "P3", "composition"].iloc[0] == ""
+
+    # Single edit
+    save_product_composition(
+        con,
+        snapshot_key="snap_1",
+        product_code="P3",
+        composition="Ashwagandha + Shatavari",
+        acting_user_id=admin_id,
+    )
+    pm2 = load_product_master(con, "snap_1")
+    assert pm2.loc[pm2["code"] == "P3", "composition"].iloc[0] == "Ashwagandha + Shatavari"
+
+    # Excel export & bulk import
+    xlsx = export_compositions_excel(pm2)
+    with zipfile.ZipFile(io.BytesIO(xlsx)) as zf:
+        assert "xl/workbook.xml" in zf.namelist()
+
+    csv_bytes = b"Product Code,Composition\nP3,Ashwagandha 500mg + Shatavari 250mg\n"
+    imp = import_compositions_file(con, csv_bytes, "comps.csv", snapshot_key="snap_1", acting_user_id=admin_id)
+    assert imp["updated"] == 1
+    pm3 = load_product_master(con, "snap_1")
+    assert pm3.loc[pm3["code"] == "P3", "composition"].iloc[0] == "Ashwagandha 500mg + Shatavari 250mg"

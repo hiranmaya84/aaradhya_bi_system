@@ -454,7 +454,8 @@ def load_product_master(con: sqlite3.Connection, key: str) -> pd.DataFrame:
                COALESCE(NULLIF(o.manufacturer, ''), p.manufacturer) AS manufacturer,
                COALESCE(NULLIF(o.product_form, ''), p.product_form) AS product_form,
                COALESCE(NULLIF(o.strength, ''), p.strength) AS strength,
-               COALESCE(NULLIF(o.pack_size, ''), p.pack_size) AS pack_size
+               COALESCE(NULLIF(o.pack_size, ''), p.pack_size) AS pack_size,
+               COALESCE(NULLIF(o.composition, ''), p.composition) AS composition
            FROM products p
            LEFT JOIN product_catalog_overrides o ON o.product_code = p.code
            WHERE p.snapshot_key = ?
@@ -476,6 +477,7 @@ def save_product_master_mapping(
     product_form: str = "",
     strength: str = "",
     pack_size: str = "",
+    composition: str = "",
     acting_user_id: int | None = None,
 ) -> None:
     """Persist approved manual product master metadata (requires manage_field_visits permission)."""
@@ -483,8 +485,8 @@ def save_product_master_mapping(
     now = datetime.now().isoformat(timespec="seconds")
     con.execute(
         """INSERT INTO product_catalog_overrides
-           (product_code, category, therapeutic_category, brand, manufacturer, product_form, strength, pack_size, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           (product_code, category, therapeutic_category, brand, manufacturer, product_form, strength, pack_size, composition, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(product_code) DO UPDATE SET
                category=excluded.category,
                therapeutic_category=excluded.therapeutic_category,
@@ -493,6 +495,7 @@ def save_product_master_mapping(
                product_form=excluded.product_form,
                strength=excluded.strength,
                pack_size=excluded.pack_size,
+               composition=excluded.composition,
                updated_at=excluded.updated_at""",
         (
             product_code,
@@ -503,12 +506,13 @@ def save_product_master_mapping(
             product_form.strip(),
             strength.strip(),
             pack_size.strip(),
+            composition.strip(),
             now,
         ),
     )
     con.execute(
         """UPDATE products
-           SET category=?, therapeutic_category=?, brand=?, manufacturer=?, product_form=?, strength=?, pack_size=?
+           SET category=?, therapeutic_category=?, brand=?, manufacturer=?, product_form=?, strength=?, pack_size=?, composition=?
            WHERE snapshot_key=? AND code=?""",
         (
             category.strip(),
@@ -518,6 +522,7 @@ def save_product_master_mapping(
             product_form.strip(),
             strength.strip(),
             pack_size.strip(),
+            composition.strip(),
             snapshot_key,
             product_code,
         ),

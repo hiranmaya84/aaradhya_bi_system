@@ -33,6 +33,7 @@ from app_modules.navigation import resolve_user_and_navigation
 from app_modules.product_intelligence import (
     render_basket_cross_sell_tab,
     render_first_aid_kits_tab,
+    render_product_composition_tab,
     render_product_intelligence_tab,
 )
 from app_modules.reports import render_reports_and_alerts_section
@@ -305,6 +306,7 @@ elif selected_section == "Product Intelligence":
             "Product analysis & matrix",
             "Basket affinity, stability & cross-sell",
             "First Aid Kits & Bundles",
+            "Product Compositions",
         ]
     )
     with sub[0]:
@@ -315,6 +317,8 @@ elif selected_section == "Product Intelligence":
         render_basket_cross_sell_tab(CON, ARCHIVE_DIR, selected, key, cust)
     with sub[2]:
         render_first_aid_kits_tab(CON, ARCHIVE_DIR, selected, key, cust)
+    with sub[3]:
+        render_product_composition_tab(CON, ARCHIVE_DIR, selected, key, current_user=current_user)
 
 elif selected_section == "Inventory Intelligence":
     render_inventory_intelligence_tab(

@@ -1533,6 +1533,14 @@ def _migration_29_v31_live_ops_dead_stock(con: sqlite3.Connection) -> None:
     con.execute("CREATE INDEX IF NOT EXISTS idx_live_ops_items_plan ON live_ops_plan_items(plan_id)")
 
 
+def _migration_30_v31_product_composition(con: sqlite3.Connection) -> None:
+    """Add composition column to products and product_catalog_overrides."""
+    for tbl in ("products", "product_catalog_overrides"):
+        cols = {r[1] for r in con.execute(f"PRAGMA table_info({tbl})").fetchall()}
+        if "composition" not in cols:
+            con.execute(f"ALTER TABLE {tbl} ADD COLUMN composition TEXT NOT NULL DEFAULT ''")
+
+
 MIGRATIONS: list[tuple[int, str, callable]] = [
     (1, "v1.5 baseline tables and query indexes", _migration_1_v15_baseline_indexes),
     (2, "v1.6 phase 2 normalized master/lines and audit tables", _migration_2_v16_phase2_tables),
@@ -1563,6 +1571,7 @@ MIGRATIONS: list[tuple[int, str, callable]] = [
     (27, "v3.1 product photos table", _migration_27_v31_product_photos),
     (28, "v3.1 scheme eligibility config", _migration_28_v31_scheme_eligibility),
     (29, "v3.1 live ops dead stock liquidation plans", _migration_29_v31_live_ops_dead_stock),
+    (30, "v3.1 product composition column", _migration_30_v31_product_composition),
 ]
 
 

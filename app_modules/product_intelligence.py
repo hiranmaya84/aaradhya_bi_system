@@ -185,6 +185,7 @@ def render_product_intelligence_tab(
                 pform = c5.text_input("Product form", value=str(cur.get("product_form", "") or ""))
                 strength = c6.text_input("Strength", value=str(cur.get("strength", "") or ""))
                 pack = c7.text_input("Pack size", value=str(cur.get("pack_size", "") or ""))
+                comp_val = st.text_input("Composition (Salt / Generic Formula)", value=str(cur.get("composition", "") or ""))
                 if st.form_submit_button("Save approved product attributes", type="primary"):
                     try:
                         save_product_master_mapping(
@@ -198,6 +199,7 @@ def render_product_intelligence_tab(
                             product_form=pform,
                             strength=strength,
                             pack_size=pack,
+                            composition=comp_val,
                             acting_user_id=user_id,
                         )
                         st.success(f"Saved approved attributes for {sel_p}.")
@@ -350,4 +352,156 @@ def render_first_aid_kits_tab(con, archive_dir, selected, key: str, cust: pd.Dat
     st.dataframe(df, width="stretch", hide_index=True)
     with st.expander("Preview WhatsApp pitch"):
         st.text_area("WhatsApp message", value=quote["whatsapp_message"], height=220, key=f"fak_wa_{sel_preset}")
+
+
+def render_product_composition_tab(
+    con,
+    archive_dir: Path,
+    selected,
+    key: str,
+    *,
+    current_user: dict,
+) -> None:
+    """Render Product Composition (Salt / Generic Formula) repository, auto-resolver, and bulk import/export."""
+    from core.product_composition import (
+        auto_populate_compositions,
+        export_compositions_excel,
+        import_compositions_file,
+        save_product_composition,
+    )
+
+    st.subheader(":material/medication: Product Compositions (Salt / Generic Repository)")
+    st.caption(
+        "View, auto-fetch, search by salt/molecule, and store compositions for every product in your catalog."
+    )
+
+    products_df = load_product_master(con, key)
+    if products_df.empty:
+        st.info("No product master records stored for this snapshot.")
+        return
+
+    can_manage = has_permission(con, current_user, "manage_field_visits")
+    user_id = int(current_user["id"])
+
+    comp_s = products_df["composition"].fillna("").astype(str).str.strip()
+    total_p = len(products_df)
+    with_comp = int((comp_s != "").sum())
+    missing_comp = total_p - with_comp
+    cov_pct = (with_comp / total_p * 100.0) if total_p else 0.0
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Total Products", f"{total_p:,}")
+    k2.metric("With Composition", f"{with_comp:,}")
+    k3.metric("Missing Composition", f"{missing_comp:,}")
+    k4.metric("Coverage", f"{cov_pct:.1f}%")
+
+    if can_manage:
+        st.markdown("##### Auto-Fetch & Store Compositions")
+        c_opt1, c_opt2, c_opt3, c_btn = st.columns([2, 1, 1, 1.4])
+        use_online = c_opt1.checkbox(
+            "Also query OpenFDA / RxNorm online for unmatched products",
+            value=False,
+            key="comp_use_online",
+        )
+        max_online = int(
+            c_opt2.number_input("Max online lookups/run", min_value=5, max_value=250, value=40, step=10, key="comp_max_online")
+        )
+        overwrite = c_opt3.checkbox("Overwrite existing", value=False, key="comp_overwrite")
+        if c_btn.button("Get & Store Compositions", type="primary", width="stretch", key="comp_auto_btn"):
+            with st.spinner("Resolving and storing compositions..."):
+                stats = auto_populate_compositions(
+                    con,
+                    key,
+                    use_online=use_online,
+                    max_online=max_online,
+                    overwrite=overwrite,
+                    acting_user_id=user_id,
+                )
+            st.success(
+                f"Done: {stats['newly_populated']:,} newly stored, "
+                f"{stats['already_had']:,} already had compositions, "
+                f"{stats['still_missing']:,} still missing."
+            )
+            st.rerun()
+
+    st.markdown("##### Browse & Search Products by Name or Composition")
+    f1, f2 = st.columns([2, 1])
+    q_search = f1.text_input("Search product name, code, or composition (e.g. Aceclofenac, Pantoprazole)", key="comp_search_q")
+    status_filter = f2.selectbox("Filter", ["All Products", "With Composition", "Missing Composition"], key="comp_filter_sel")
+
+    view = products_df.copy()
+    if status_filter == "With Composition":
+        view = view[view["composition"].fillna("").astype(str).str.strip() != ""]
+    elif status_filter == "Missing Composition":
+        view = view[view["composition"].fillna("").astype(str).str.strip() == ""]
+
+    if q_search.strip():
+        ql = q_search.strip().lower()
+        mask = (
+            view["code"].fillna("").astype(str).str.lower().str.contains(ql, regex=False)
+            | view["product_name"].fillna("").astype(str).str.lower().str.contains(ql, regex=False)
+            | view["composition"].fillna("").astype(str).str.lower().str.contains(ql, regex=False)
+            | view["manufacturer"].fillna("").astype(str).str.lower().str.contains(ql, regex=False)
+        )
+        view = view[mask]
+
+    disp_cols = [c for c in ["code", "product_name", "composition", "manufacturer", "category", "therapeutic_category", "pack_size"] if c in view.columns]
+    st.dataframe(view[disp_cols], width="stretch", hide_index=True)
+
+    c_dl, c_up = st.columns(2)
+    c_dl.download_button(
+        "Download Product Compositions (Excel)",
+        data=export_compositions_excel(view),
+        file_name=f"product_compositions_{key}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        width="stretch",
+        key="comp_dl_xlsx",
+    )
+
+    if can_manage:
+        with c_up:
+            up_file = st.file_uploader(
+                "Bulk Upload Compositions (.xlsx / .csv with Product Code & Composition)",
+                type=["xlsx", "xls", "csv"],
+                key="comp_bulk_upload",
+            )
+            if up_file is not None and st.button("Import Uploaded Compositions", key="comp_import_btn"):
+                try:
+                    imp_stats = import_compositions_file(
+                        con,
+                        up_file.getvalue(),
+                        up_file.name,
+                        snapshot_key=key,
+                        acting_user_id=user_id,
+                    )
+                    st.success(f"Imported compositions: {imp_stats['updated']:,} updated, {imp_stats['skipped']:,} skipped.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(str(exc))
+
+        st.markdown("##### Edit Single Product Composition")
+        p_codes = products_df["code"].tolist()
+        p_lookup = products_df.set_index("code").to_dict("index")
+        sel_p = st.selectbox(
+            "Select product",
+            p_codes,
+            format_func=lambda c: f"{c} · {p_lookup[c]['product_name']}",
+            key="comp_single_sel",
+        )
+        cur_comp = str(p_lookup[sel_p].get("composition") or "")
+        with st.form("comp_single_form"):
+            new_comp = st.text_input("Composition (Salt / Generic Formula)", value=cur_comp)
+            if st.form_submit_button("Save Composition", type="primary"):
+                try:
+                    save_product_composition(
+                        con,
+                        snapshot_key=key,
+                        product_code=sel_p,
+                        composition=new_comp,
+                        acting_user_id=user_id,
+                    )
+                    st.success(f"Saved composition for {sel_p}.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(str(exc))
 
