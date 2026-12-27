@@ -11,9 +11,12 @@ from core.auth import create_first_admin
 from core.database import init_db, load_product_master
 from core.product_composition import (
     auto_populate_compositions,
+    export_composition_items_excel,
+    export_composition_items_pdf,
     export_compositions_excel,
     import_compositions_file,
     infer_composition_from_name,
+    load_composition_wise_item_list,
     save_product_composition,
 )
 
@@ -95,3 +98,24 @@ def test_composition_migration_populate_save_and_import_export(tmp_path) -> None
     assert imp2["unmatched"] == 1
     pm4 = load_product_master(con, "snap_1")
     assert pm4.loc[pm4["code"] == "P3", "composition"].iloc[0] == "Ashwagandha 600mg Extract"
+
+    # Composition-wise item list with MRP, Company, and Rates
+    pd.DataFrame(
+        [
+            {"snapshot_key": "snap_1", "product_code": "P1", "packing": "10'S", "mrp": 110.0, "rate_ptr": 78.5, "prate": 55.0, "balance_qty": 40.0},
+            {"snapshot_key": "snap_1", "product_code": "P2", "packing": "15GM", "mrp": 149.0, "rate_ptr": 105.0, "prate": 72.0, "balance_qty": 25.0},
+        ]
+    ).to_sql("product_commercial_catalog", con, if_exists="replace", index=False)
+
+    comp_list = load_composition_wise_item_list(con, "snap_1")
+    assert len(comp_list) == 3
+    p1_row = comp_list[comp_list["Product Code"] == "P1"].iloc[0]
+    assert float(p1_row["MRP (INR)"]) == 110.0
+    assert float(p1_row["PTR / Sale Rate (INR)"]) == 78.5
+    assert float(p1_row["Purchase Rate (INR)"]) == 55.0
+    assert float(p1_row["Stock Qty"]) == 40.0
+    assert p1_row["Pack"] == "10'S"
+
+    assert export_composition_items_pdf(comp_list).startswith(b"%PDF")
+    with zipfile.ZipFile(io.BytesIO(export_composition_items_excel(comp_list))) as zf:
+        assert "xl/workbook.xml" in zf.namelist()

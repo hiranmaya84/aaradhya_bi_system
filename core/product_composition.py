@@ -377,3 +377,140 @@ def import_compositions_file(
 
     con.commit()
     return {"updated": updated, "skipped": skipped, "unmatched": unmatched}
+
+
+def load_composition_wise_item_list(
+    con: sqlite3.Connection,
+    snapshot_key: str,
+    *,
+    archive_dir: Path | None = None,
+) -> pd.DataFrame:
+    """Return composition-wise item list with Company, Pack, MRP, PTR/Sale Rate, Purchase Rate (PRATE), and Stock Qty."""
+    from core.sales_calculations import load_product_company_map
+
+    pm = load_product_master(con, snapshot_key)
+    if pm.empty:
+        return pd.DataFrame(
+            columns=[
+                "Composition", "Product Code", "Product Name", "Company",
+                "Pack", "MRP (INR)", "PTR / Sale Rate (INR)", "Purchase Rate (INR)", "Stock Qty",
+            ]
+        )
+
+    cat_df = pd.DataFrame()
+    try:
+        cat_df = pd.read_sql_query(
+            """SELECT product_code, packing, mrp, rate_ptr, prate, balance_qty
+               FROM product_commercial_catalog
+               WHERE snapshot_key = ?""",
+            con,
+            params=(snapshot_key,),
+        )
+    except Exception:
+        pass
+
+    inv_df = pd.DataFrame()
+    try:
+        inv_df = pd.read_sql_query(
+            """SELECT product_code, closing_qty
+               FROM inventory_products
+               WHERE snapshot_key = ?""",
+            con,
+            params=(snapshot_key,),
+        )
+    except Exception:
+        pass
+
+    df = pm[["code", "product_name", "composition", "manufacturer", "pack_size"]].copy()
+    df["product_code"] = df["code"].astype(str).str.strip()
+
+    if not cat_df.empty:
+        cat_df["product_code"] = cat_df["product_code"].astype(str).str.strip()
+        df = df.merge(cat_df.drop_duplicates(subset=["product_code"]), on="product_code", how="left")
+    else:
+        df["packing"] = ""
+        df["mrp"] = 0.0
+        df["rate_ptr"] = 0.0
+        df["prate"] = 0.0
+        df["balance_qty"] = float("nan")
+
+    if not inv_df.empty:
+        inv_df["product_code"] = inv_df["product_code"].astype(str).str.strip()
+        df = df.merge(inv_df.drop_duplicates(subset=["product_code"]), on="product_code", how="left")
+    else:
+        df["closing_qty"] = 0.0
+
+    comp_map = load_product_company_map(con, archive_dir=archive_dir)
+    companies: list[str] = []
+    for pc, mfr in zip(df["product_code"], df["manufacturer"].fillna("").astype(str)):
+        c_pair = comp_map.get(pc.upper())
+        if c_pair and c_pair[1]:
+            companies.append(str(c_pair[1]).strip())
+        elif mfr.strip():
+            companies.append(mfr.strip())
+        else:
+            companies.append("Unassigned")
+
+    pack_s = df["packing"].fillna("").astype(str).str.strip()
+    pack_fb = df["pack_size"].fillna("").astype(str).str.strip()
+    eff_pack = pack_s.where(pack_s != "", pack_fb)
+
+    stock_s = pd.to_numeric(df["balance_qty"], errors="coerce")
+    closing_s = pd.to_numeric(df["closing_qty"], errors="coerce").fillna(0.0)
+    eff_stock = stock_s.where(stock_s.notna(), closing_s).round(2)
+
+    out = pd.DataFrame(
+        {
+            "Composition": df["composition"].fillna("").astype(str).str.strip(),
+            "Product Code": df["product_code"],
+            "Product Name": df["product_name"].fillna("").astype(str).str.strip(),
+            "Company": companies,
+            "Pack": eff_pack,
+            "MRP (INR)": pd.to_numeric(df["mrp"], errors="coerce").fillna(0.0).round(2),
+            "PTR / Sale Rate (INR)": pd.to_numeric(df["rate_ptr"], errors="coerce").fillna(0.0).round(2),
+            "Purchase Rate (INR)": pd.to_numeric(df["prate"], errors="coerce").fillna(0.0).round(2),
+            "Stock Qty": eff_stock,
+        }
+    )
+    out["_has_comp"] = out["Composition"].ne("").astype(int)
+    out = out.sort_values(
+        ["_has_comp", "Composition", "PTR / Sale Rate (INR)", "Product Name"],
+        ascending=[False, True, True, True],
+    ).drop(columns=["_has_comp"]).reset_index(drop=True)
+    return out
+
+
+def export_composition_items_excel(df: pd.DataFrame, *, title_label: str = "All Compositions") -> bytes:
+    """Export composition-wise item list (with MRP, Company, and Rates) to Excel."""
+    from exports.customer_profile_export import build_customer_profile_excel
+
+    bundle = {
+        "header_title": "AARADHYA PHARMACEUTICALS - COMPOSITION-WISE ITEM LIST",
+        "title": f"Composition-wise Item List ({title_label})",
+        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "summary_metrics": {
+            "Total Items": str(len(df)),
+            "Distinct Compositions": str(int(df[df["Composition"].astype(str).str.strip() != ""]["Composition"].nunique())) if not df.empty else "0",
+            "Distinct Companies": str(int(df["Company"].nunique())) if not df.empty else "0",
+        },
+        "tables": {"Composition-wise Items": df},
+    }
+    return build_customer_profile_excel(bundle)
+
+
+def export_composition_items_pdf(df: pd.DataFrame, *, title_label: str = "All Compositions") -> bytes:
+    """Export composition-wise item list (with MRP, Company, and Rates) to PDF."""
+    from exports.customer_profile_export import build_customer_profile_pdf
+
+    bundle = {
+        "header_title": "AARADHYA PHARMACEUTICALS - COMPOSITION-WISE ITEM LIST",
+        "title": f"Composition-wise Item List ({title_label})",
+        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "summary_metrics": {
+            "Total Items": str(len(df)),
+            "Distinct Compositions": str(int(df[df["Composition"].astype(str).str.strip() != ""]["Composition"].nunique())) if not df.empty else "0",
+            "Distinct Companies": str(int(df["Company"].nunique())) if not df.empty else "0",
+        },
+        "tables": {"Composition-wise Items": df},
+    }
+    return build_customer_profile_pdf(bundle)

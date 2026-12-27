@@ -365,8 +365,11 @@ def render_product_composition_tab(
     """Render Product Composition (Salt / Generic Formula) repository, auto-resolver, and bulk import/export."""
     from core.product_composition import (
         auto_populate_compositions,
+        export_composition_items_excel,
+        export_composition_items_pdf,
         export_compositions_excel,
         import_compositions_file,
+        load_composition_wise_item_list,
         save_product_composition,
     )
 
@@ -425,42 +428,69 @@ def render_product_composition_tab(
             )
             st.rerun()
 
-    st.markdown("##### Browse & Search Products by Name or Composition")
-    f1, f2 = st.columns([2, 1])
-    q_search = f1.text_input("Search product name, code, or composition (e.g. Aceclofenac, Pantoprazole)", key="comp_search_q")
-    status_filter = f2.selectbox("Filter", ["All Products", "With Composition", "Missing Composition"], key="comp_filter_sel")
+    st.markdown("##### Composition-wise Item List (MRP, Company & Rates)")
+    comp_items_df = load_composition_wise_item_list(con, key, archive_dir=archive_dir)
+    distinct_comps = sorted(
+        {c for c in comp_items_df["Composition"].fillna("").astype(str).str.strip().tolist() if c}
+    )
 
-    view = products_df.copy()
+    f1, f2, f3 = st.columns([1.4, 1.4, 1.0])
+    sel_comp = f1.selectbox(
+        "Filter by Composition",
+        ["All Compositions"] + distinct_comps,
+        key="comp_sel_filter",
+    )
+    q_search = f2.text_input("Search product, company, code, or composition", key="comp_search_q")
+    status_filter = f3.selectbox("Status", ["All Products", "With Composition", "Missing Composition"], key="comp_filter_sel")
+
+    view = comp_items_df.copy()
+    if sel_comp != "All Compositions":
+        view = view[view["Composition"] == sel_comp]
     if status_filter == "With Composition":
-        view = view[view["composition"].fillna("").astype(str).str.strip() != ""]
+        view = view[view["Composition"].astype(str).str.strip() != ""]
     elif status_filter == "Missing Composition":
-        view = view[view["composition"].fillna("").astype(str).str.strip() == ""]
+        view = view[view["Composition"].astype(str).str.strip() == ""]
 
     if q_search.strip():
         ql = q_search.strip().lower()
         mask = (
-            view["code"].fillna("").astype(str).str.lower().str.contains(ql, regex=False)
-            | view["product_name"].fillna("").astype(str).str.lower().str.contains(ql, regex=False)
-            | view["composition"].fillna("").astype(str).str.lower().str.contains(ql, regex=False)
-            | view["manufacturer"].fillna("").astype(str).str.lower().str.contains(ql, regex=False)
+            view["Product Code"].fillna("").astype(str).str.lower().str.contains(ql, regex=False)
+            | view["Product Name"].fillna("").astype(str).str.lower().str.contains(ql, regex=False)
+            | view["Composition"].fillna("").astype(str).str.lower().str.contains(ql, regex=False)
+            | view["Company"].fillna("").astype(str).str.lower().str.contains(ql, regex=False)
         )
         view = view[mask]
 
-    disp_cols = [c for c in ["code", "product_name", "composition", "manufacturer", "category", "therapeutic_category", "pack_size"] if c in view.columns]
-    st.dataframe(view[disp_cols], width="stretch", hide_index=True)
+    st.dataframe(view, width="stretch", hide_index=True)
 
-    c_dl, c_up = st.columns(2)
-    c_dl.download_button(
-        "Download Product Compositions (Excel)",
-        data=export_compositions_excel(view),
-        file_name=f"product_compositions_{key}.xlsx",
+    d1, d2, d3 = st.columns(3)
+    d1.download_button(
+        "Download Composition Item List (Excel)",
+        data=export_composition_items_excel(view, title_label=sel_comp),
+        file_name=f"composition_wise_items_{key}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        width="stretch",
+        key="comp_items_dl_xlsx",
+    )
+    d2.download_button(
+        "Download Composition Item List (PDF)",
+        data=export_composition_items_pdf(view, title_label=sel_comp),
+        file_name=f"composition_wise_items_{key}.pdf",
+        mime="application/pdf",
+        width="stretch",
+        key="comp_items_dl_pdf",
+    )
+    d3.download_button(
+        "Download Bulk Edit Template (Excel)",
+        data=export_compositions_excel(products_df),
+        file_name=f"product_compositions_template_{key}.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         width="stretch",
         key="comp_dl_xlsx",
     )
 
     if can_manage:
-        with c_up:
+        with st.expander("Bulk Upload Compositions (.xlsx / .csv)", expanded=False):
             up_file = st.file_uploader(
                 "Bulk Upload Compositions (.xlsx / .csv with Product Code or Product Name & Composition)",
                 type=["xlsx", "xls", "csv"],
