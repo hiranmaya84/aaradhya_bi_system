@@ -96,13 +96,13 @@ def test_customer_fy_ledger_products_companies_and_area_seasonal_exports(tmp_pat
     # Invoices across two FYs and multiple seasons, plus another customer in same area
     pd.DataFrame(
         [
-            {"snapshot_key": "snap_25", "invoice_key": "INV-25-1", "invoice_no": "INV-25-1", "invoice_date": "2025-05-10", "customer_code": "C101", "customer_name": "Solonika Medical Store", "final_amount": 12000.0},
-            {"snapshot_key": "snap_25", "invoice_key": "INV-25-2", "invoice_no": "INV-25-2", "invoice_date": "2025-08-14", "customer_code": "C101", "customer_name": "Solonika Medical Store", "final_amount": 8000.0},
-            {"snapshot_key": "snap_26", "invoice_key": "INV-26-1", "invoice_no": "INV-26-1", "invoice_date": "2026-12-05", "customer_code": "C101", "customer_name": "Solonika Medical Store", "final_amount": 15000.0},
-            {"snapshot_key": "snap_26", "invoice_key": "INV-26-2", "invoice_no": "INV-26-2", "invoice_date": "2026-11-20", "customer_code": "C102", "customer_name": "Diptipur Pharmacy", "final_amount": 9000.0},
-            {"snapshot_key": "snap_26", "invoice_key": "INV-26-3", "invoice_no": "INV-26-3", "invoice_date": "2026-04-12", "customer_code": "C102", "customer_name": "Diptipur Pharmacy", "final_amount": 6000.0},
+            {"snapshot_key": "snap_25", "invoice_key": "INV-25-1", "invoice_date": "2025-05-10", "customer_code": "C101", "final_amount": 12000.0},
+            {"snapshot_key": "snap_25", "invoice_key": "INV-25-2", "invoice_date": "2025-08-14", "customer_code": "C101", "final_amount": 8000.0},
+            {"snapshot_key": "snap_26", "invoice_key": "INV-26-1", "invoice_date": "2026-12-05", "customer_code": "C101", "final_amount": 15000.0},
+            {"snapshot_key": "snap_26", "invoice_key": "INV-26-2", "invoice_date": "2026-11-20", "customer_code": "C102", "final_amount": 9000.0},
+            {"snapshot_key": "snap_26", "invoice_key": "INV-26-3", "invoice_date": "2026-04-12", "customer_code": "C102", "final_amount": 6000.0},
         ]
-    ).to_sql("invoices", con, if_exists="replace", index=False)
+    ).to_sql("invoice_sales", con, if_exists="replace", index=False)
     pd.DataFrame(
         [
             {"snapshot_key": "snap_25", "invoice_key": "INV-25-1", "invoice_date": "2025-05-10", "customer_code": "C101", "product_code": "P1", "product_name": "LIVINAC P TAB", "qty": 10, "line_amount": 12000.0},

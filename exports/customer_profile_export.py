@@ -255,7 +255,7 @@ def list_customer_financial_years(con: sqlite3.Connection | None, customer_code:
         except Exception:
             pass
         try:
-            q = "SELECT DISTINCT substr(invoice_date, 1, 7) FROM invoices"
+            q = "SELECT DISTINCT substr(invoice_date, 1, 7) FROM invoice_sales"
             params: tuple[Any, ...] = ()
             if customer_code:
                 q += " WHERE customer_code = ?"
@@ -295,14 +295,17 @@ def build_customer_fy_ledger_bundle(
     fy_sel = str(financial_year or "All Time").strip()
 
     # 1. Invoices across all snapshots (deduplicated by invoice_key)
-    inv_df = pd.read_sql_query(
-        """SELECT invoice_key, invoice_date, invoice_no, final_amount, snapshot_key
-           FROM invoices
-           WHERE customer_code = ?
-           ORDER BY invoice_date DESC""",
-        con,
-        params=(ccode,),
-    )
+    try:
+        inv_df = pd.read_sql_query(
+            """SELECT invoice_key, invoice_date, final_amount, snapshot_key
+               FROM invoice_sales
+               WHERE customer_code = ?
+               ORDER BY invoice_date DESC""",
+            con,
+            params=(ccode,),
+        )
+    except Exception:
+        inv_df = pd.DataFrame(columns=["invoice_key", "invoice_date", "final_amount", "snapshot_key"])
     if not inv_df.empty:
         inv_df = inv_df.drop_duplicates(subset=["invoice_key"], keep="first").copy()
         inv_df["Financial Year"] = inv_df["invoice_date"].astype(str).map(infer_financial_year)
@@ -366,7 +369,7 @@ def build_customer_fy_ledger_bundle(
         {
             "Date": inv_df["invoice_date"].astype(str),
             "FY": inv_df["Financial Year"].astype(str),
-            "Invoice No": inv_df["invoice_no"].astype(str),
+            "Invoice No": inv_df["invoice_key"].astype(str),
             "Amount (INR)": pd.to_numeric(inv_df["final_amount"], errors="coerce").fillna(0.0).round(2),
         }
     ) if not inv_df.empty else pd.DataFrame(columns=["Date", "FY", "Invoice No", "Amount (INR)"])
@@ -408,13 +411,16 @@ def build_customer_fy_products_companies_bundle(
     cname = str(r.get("customer_name") or ccode).strip()
     fy_sel = str(financial_year or "All Time").strip()
 
-    lines_df = pd.read_sql_query(
-        """SELECT invoice_key, invoice_date, product_code, product_name, line_amount
-           FROM invoice_lines
-           WHERE customer_code = ?""",
-        con,
-        params=(ccode,),
-    )
+    try:
+        lines_df = pd.read_sql_query(
+            """SELECT invoice_key, invoice_date, product_code, product_name, line_amount
+               FROM invoice_lines
+               WHERE customer_code = ?""",
+            con,
+            params=(ccode,),
+        )
+    except Exception:
+        lines_df = pd.DataFrame(columns=["invoice_key", "invoice_date", "product_code", "product_name", "line_amount"])
     if not lines_df.empty:
         lines_df = lines_df.drop_duplicates(subset=["invoice_key", "product_code"], keep="first").copy()
         lines_df["FY"] = lines_df["invoice_date"].astype(str).map(infer_financial_year)
@@ -505,13 +511,16 @@ def build_area_seasonal_popular_products_bundle(
             area_codes = sorted(set(matched))
 
     placeholders = ",".join("?" for _ in area_codes)
-    lines_df = pd.read_sql_query(
-        f"""SELECT customer_code, invoice_key, invoice_date, product_code, product_name, line_amount
-            FROM invoice_lines
-            WHERE customer_code IN ({placeholders})""",
-        con,
-        params=tuple(area_codes),
-    )
+    try:
+        lines_df = pd.read_sql_query(
+            f"""SELECT customer_code, invoice_key, invoice_date, product_code, product_name, line_amount
+                FROM invoice_lines
+                WHERE customer_code IN ({placeholders})""",
+            con,
+            params=tuple(area_codes),
+        )
+    except Exception:
+        lines_df = pd.DataFrame(columns=["customer_code", "invoice_key", "invoice_date", "product_code", "product_name", "line_amount"])
     if not lines_df.empty:
         lines_df = lines_df.drop_duplicates(subset=["invoice_key", "product_code"], keep="first").copy()
         lines_df["FY"] = lines_df["invoice_date"].astype(str).map(infer_financial_year)
