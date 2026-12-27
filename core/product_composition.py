@@ -287,7 +287,9 @@ def import_compositions_file(
     snapshot_key: str,
     acting_user_id: int | None = None,
 ) -> dict[str, int]:
-    """Bulk import compositions from an uploaded Excel or CSV file."""
+    """Bulk import compositions from an uploaded Excel or CSV file (matching by Product Code or Product Name)."""
+    import difflib
+
     require_permission(con, acting_user_id, "manage_field_visits")
     ext = Path(filename).suffix.lower()
     if ext in (".xlsx", ".xls"):
@@ -296,36 +298,82 @@ def import_compositions_file(
         df = pd.read_csv(io.BytesIO(file_bytes), dtype=str)
 
     if df.empty:
-        return {"updated": 0, "skipped": 0}
+        return {"updated": 0, "skipped": 0, "unmatched": 0}
 
     cols_l = {str(c).strip().lower(): c for c in df.columns}
-    code_col = next((cols_l[k] for k in ("product code", "product_code", "code") if k in cols_l), None)
+    code_col = next((cols_l[k] for k in ("product code", "product_code", "item code", "item_code", "code") if k in cols_l), None)
+    name_col = next(
+        (
+            cols_l[k]
+            for k in (
+                "product name", "product_name", "item name", "item_name", "items", "item", "product", "name", "medicine"
+            )
+            if k in cols_l
+        ),
+        None,
+    )
     comp_col = next((cols_l[k] for k in ("composition", "salt", "formula", "generic", "ingredients") if k in cols_l), None)
-    if not code_col or not comp_col:
-        raise ValueError("Uploaded file must contain 'Product Code' and 'Composition' columns.")
+    if (not code_col and not name_col) or not comp_col:
+        raise ValueError("Uploaded file must contain 'Composition' and either 'Product Code' or 'Product Name' columns.")
+
+    def _norm_name(val: str) -> str:
+        return re.sub(r"[^A-Z0-9]+", " ", str(val or "").upper()).strip()
+
+    pm = load_product_master(con, snapshot_key)
+    name_to_codes: dict[str, list[str]] = {}
+    if not pm.empty:
+        for pc, pn in zip(pm["code"].astype(str), pm["product_name"].astype(str)):
+            nk = _norm_name(pn)
+            if nk:
+                name_to_codes.setdefault(nk, []).append(pc.strip())
+    all_norm_names = list(name_to_codes.keys())
 
     now = datetime.now().isoformat(timespec="seconds")
     updated = 0
     skipped = 0
+    unmatched = 0
     for _, r in df.iterrows():
-        pcode = str(r.get(code_col) or "").strip()
+        pcode = str(r.get(code_col) or "").strip() if code_col else ""
+        pname = str(r.get(name_col) or "").strip() if name_col else ""
         comp = str(r.get(comp_col) or "").strip()
-        if not pcode or not comp or comp.lower() == "nan":
+        if pcode.lower() == "nan":
+            pcode = ""
+        if pname.lower() == "nan":
+            pname = ""
+        if not comp or comp.lower() == "nan" or (not pcode and not pname):
             skipped += 1
             continue
-        con.execute(
-            """INSERT INTO product_catalog_overrides (product_code, composition, updated_at)
-               VALUES (?, ?, ?)
-               ON CONFLICT(product_code) DO UPDATE SET
-                   composition = excluded.composition,
-                   updated_at = excluded.updated_at""",
-            (pcode, comp, now),
-        )
-        con.execute(
-            "UPDATE products SET composition = ? WHERE snapshot_key = ? AND code = ?",
-            (comp, snapshot_key, pcode),
-        )
-        updated += 1
+
+        target_codes: list[str] = []
+        if pcode:
+            target_codes = [pcode]
+        elif pname:
+            nk = _norm_name(pname)
+            if nk in name_to_codes:
+                target_codes = name_to_codes[nk]
+            elif all_norm_names:
+                close = difflib.get_close_matches(nk, all_norm_names, n=1, cutoff=0.82)
+                if close:
+                    target_codes = name_to_codes[close[0]]
+
+        if not target_codes:
+            unmatched += 1
+            continue
+
+        for tc in target_codes:
+            con.execute(
+                """INSERT INTO product_catalog_overrides (product_code, composition, updated_at)
+                   VALUES (?, ?, ?)
+                   ON CONFLICT(product_code) DO UPDATE SET
+                       composition = excluded.composition,
+                       updated_at = excluded.updated_at""",
+                (tc, comp, now),
+            )
+            con.execute(
+                "UPDATE products SET composition = ? WHERE snapshot_key = ? AND code = ?",
+                (comp, snapshot_key, tc),
+            )
+            updated += 1
 
     con.commit()
-    return {"updated": updated, "skipped": skipped}
+    return {"updated": updated, "skipped": skipped, "unmatched": unmatched}

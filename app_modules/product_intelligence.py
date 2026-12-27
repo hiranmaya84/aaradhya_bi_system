@@ -462,7 +462,7 @@ def render_product_composition_tab(
     if can_manage:
         with c_up:
             up_file = st.file_uploader(
-                "Bulk Upload Compositions (.xlsx / .csv with Product Code & Composition)",
+                "Bulk Upload Compositions (.xlsx / .csv with Product Code or Product Name & Composition)",
                 type=["xlsx", "xls", "csv"],
                 key="comp_bulk_upload",
             )
@@ -475,7 +475,10 @@ def render_product_composition_tab(
                         snapshot_key=key,
                         acting_user_id=user_id,
                     )
-                    st.success(f"Imported compositions: {imp_stats['updated']:,} updated, {imp_stats['skipped']:,} skipped.")
+                    st.success(
+                        f"Imported compositions: {imp_stats['updated']:,} updated, "
+                        f"{imp_stats['skipped']:,} skipped, {imp_stats.get('unmatched', 0):,} unmatched."
+                    )
                     st.rerun()
                 except Exception as exc:
                     st.error(str(exc))

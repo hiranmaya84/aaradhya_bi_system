@@ -87,3 +87,11 @@ def test_composition_migration_populate_save_and_import_export(tmp_path) -> None
     assert imp["updated"] == 1
     pm3 = load_product_master(con, "snap_1")
     assert pm3.loc[pm3["code"] == "P3", "composition"].iloc[0] == "Ashwagandha 500mg + Shatavari 250mg"
+
+    # Bulk import matching by Product Name (without Product Code)
+    csv_by_name = b"Product Name,Composition\nCUSTOM UNKNOWN HERB,Ashwagandha 600mg Extract\nUNKNOWN MED,Some Salt\n"
+    imp2 = import_compositions_file(con, csv_by_name, "comps_name.csv", snapshot_key="snap_1", acting_user_id=admin_id)
+    assert imp2["updated"] == 1
+    assert imp2["unmatched"] == 1
+    pm4 = load_product_master(con, "snap_1")
+    assert pm4.loc[pm4["code"] == "P3", "composition"].iloc[0] == "Ashwagandha 600mg Extract"
