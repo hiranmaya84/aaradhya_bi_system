@@ -28,8 +28,32 @@ def _clean_text(val: Any) -> str:
     return re.sub(r"\s+", " ", str(val or "").strip())
 
 
+_PHARM_ABBREV = {
+    "TABLET": "TAB",
+    "TABLETS": "TAB",
+    "TABS": "TAB",
+    "CAPSULE": "CAP",
+    "CAPSULES": "CAP",
+    "CAPS": "CAP",
+    "SYRUP": "SYP",
+    "SYRUPS": "SYP",
+    "INJECTION": "INJ",
+    "INJECTIONS": "INJ",
+    "OINTMENT": "OINT",
+    "CREAM": "CRM",
+    "DROPS": "DROP",
+    "SUSPENSION": "SUSP",
+    "SACHET": "SACH",
+    "POWDER": "PWD",
+    "SAMPOO": "SHAMPOO",
+}
+
+
 def _norm_key(val: Any) -> str:
-    return re.sub(r"[^A-Z0-9]+", " ", str(val or "").upper()).strip()
+    raw = re.sub(r"[^A-Z0-9]+", " ", str(val or "").upper()).strip()
+    if not raw:
+        return ""
+    return " ".join(_PHARM_ABBREV.get(tok, tok) for tok in raw.split())
 
 
 def build_sample_upload_template_excel() -> bytes:
@@ -211,7 +235,7 @@ def _extract_purchase_lines_from_zip(
         if dis.empty:
             return pd.DataFrame()
 
-        pro = _read_zip_csv_cols(zf, "pro.csv", {"CODE", "NAME"})
+        pro = _read_zip_csv_cols(zf, "pro.csv", {"CODE", "PRODUCT", "NAME"})
 
     linked = _link_dis_to_mdis(mdis_p, dis)
     linked["PROD_CODE"] = norm(linked["CODE"]) if "CODE" in linked.columns else ""
@@ -220,8 +244,11 @@ def _extract_purchase_lines_from_zip(
         return pd.DataFrame()
 
     pro_name_map: dict[str, str] = {}
-    if not pro.empty and "CODE" in pro.columns and "NAME" in pro.columns:
-        for pc, pn in zip(norm(pro["CODE"]), pro["NAME"].fillna("").astype(str).str.strip()):
+    if not pro.empty and "CODE" in pro.columns:
+        prod_col = pro["PRODUCT"].fillna("").astype(str).str.strip() if "PRODUCT" in pro.columns else pd.Series("", index=pro.index)
+        name_col = pro["NAME"].fillna("").astype(str).str.strip() if "NAME" in pro.columns else pd.Series("", index=pro.index)
+        eff_pname = prod_col.where(prod_col != "", name_col)
+        for pc, pn in zip(norm(pro["CODE"]), eff_pname):
             if pc and pn:
                 pro_name_map[pc] = pn
 
@@ -334,14 +361,19 @@ def load_supplier_purchase_rate_history(
         all_pur["supplier_code"],
     )
 
-    # Enrich missing product names from inventory_products
+    # Always prefer human-readable product_name from inventory_products over pro.csv alias
     try:
         ip = load_inventory_products(con, snapshot_key)
         if not ip.empty:
-            name_map = dict(zip(ip["product_code"].astype(str).str.upper(), ip["product_name"].astype(str)))
-            all_pur["product_name"] = all_pur["product_name"].where(
-                all_pur["product_name"].astype(str).str.strip() != "",
-                all_pur["product_code"].map(name_map).fillna(all_pur["product_code"]),
+            name_map = {
+                str(pc).strip().upper(): str(pn).strip()
+                for pc, pn in zip(ip["product_code"], ip["product_name"])
+                if str(pc).strip() and str(pn).strip()
+            }
+            mapped_pn = all_pur["product_code"].map(name_map).astype("object")
+            all_pur["product_name"] = mapped_pn.where(
+                mapped_pn.notna() & (mapped_pn.astype(str).str.strip() != ""),
+                all_pur["product_name"],
             )
     except Exception:
         pass
@@ -352,49 +384,69 @@ def load_supplier_purchase_rate_history(
     return all_pur.reset_index(drop=True)
 
 
+def _prepare_catalog_index(catalog_df: pd.DataFrame) -> list[tuple[str, str, str, set[str]]]:
+    """Precompute fast-lookup tuples (product_code, product_name, product_name_norm, token_set)."""
+    if catalog_df.empty:
+        return []
+    out: list[tuple[str, str, str, set[str]]] = []
+    for pc, pn, pnorm in zip(
+        catalog_df["product_code"].astype(str),
+        catalog_df["product_name"].astype(str),
+        catalog_df["product_name_norm"].astype(str),
+    ):
+        out.append((pc, pn, pnorm, set(pnorm.split())))
+    return out
+
+
 def _match_product(
     item_query: str,
     code_hint: str,
-    catalog_df: pd.DataFrame,
+    cat_index: list[tuple[str, str, str, set[str]]],
+    code_lookup: dict[str, tuple[str, str]],
+    norm_lookup: dict[str, tuple[str, str]],
 ) -> tuple[str | None, str | None, str]:
     """Match an uploaded item query to (product_code, product_name, match_label)."""
-    if catalog_df.empty:
+    if not cat_index:
         return None, None, "Not Found"
 
     q_code = (code_hint or item_query).strip().upper()
-    code_hits = catalog_df[catalog_df["product_code_u"] == q_code]
-    if not code_hits.empty:
-        r = code_hits.iloc[0]
-        return str(r["product_code"]), str(r["product_name"]), "Exact Code"
+    if q_code in code_lookup:
+        pc, pn = code_lookup[q_code]
+        return pc, pn, "Exact Code"
 
     q_norm = _norm_key(item_query)
     if not q_norm:
         return None, None, "Not Found"
 
-    exact_name = catalog_df[catalog_df["product_name_norm"] == q_norm]
-    if not exact_name.empty:
-        r = exact_name.iloc[0]
-        return str(r["product_code"]), str(r["product_name"]), "Exact Name"
+    if q_norm in norm_lookup:
+        pc, pn = norm_lookup[q_norm]
+        return pc, pn, "Exact Name"
 
-    # Substring / token containment check first
     q_tokens = set(q_norm.split())
     best_score = 0.0
-    best_row = None
-    for _, r in catalog_df.iterrows():
-        cand = str(r["product_name_norm"])
+    best_match: tuple[str, str] | None = None
+    sm = difflib.SequenceMatcher(None, q_norm, "")
+
+    for pc, pn, cand, c_tokens in cat_index:
         if not cand:
             continue
-        seq_ratio = difflib.SequenceMatcher(None, q_norm, cand).ratio()
-        c_tokens = set(cand.split())
+        # Fast pre-filter: require at least 1 shared token OR 3-char prefix overlap when query has >1 token
+        if len(q_tokens) > 1 and not (q_tokens & c_tokens) and q_norm[:3] not in cand:
+            continue
         tok_overlap = len(q_tokens & c_tokens) / max(len(q_tokens), 1)
         bonus = 0.15 if (q_norm in cand or cand in q_norm) else 0.0
+        # Upper-bound check using quick_ratio before full .ratio()
+        sm.set_seq2(cand)
+        if 0.55 * sm.quick_ratio() + 0.45 * tok_overlap + bonus <= best_score:
+            continue
+        seq_ratio = sm.ratio()
         score = min(1.0, 0.55 * seq_ratio + 0.45 * tok_overlap + bonus)
         if score > best_score:
             best_score = score
-            best_row = r
+            best_match = (pc, pn)
 
-    if best_row is not None and best_score >= 0.55:
-        return str(best_row["product_code"]), str(best_row["product_name"]), f"Fuzzy ({int(round(best_score * 100))}%)"
+    if best_match is not None and best_score >= 0.55:
+        return best_match[0], best_match[1], f"Fuzzy ({int(round(best_score * 100))}%)"
 
     return None, None, "Not Found"
 
@@ -454,19 +506,29 @@ def compare_suppliers_for_items(
             },
         }
 
-    # Build searchable catalog from purchase history (+ product master fallback for name enrichment)
+    # Build searchable catalog from purchase history (+ product master preference for real product names)
     cat_df = pur_history_df[["product_code", "product_name"]].drop_duplicates(subset=["product_code"]).copy()
     if prods_df is not None and not prods_df.empty and "product_code" in prods_df.columns:
         pm = prods_df[["product_code", "product_name"]].drop_duplicates(subset=["product_code"])
         cat_df = cat_df.merge(pm, on="product_code", how="left", suffixes=("", "_pm"))
-        cat_df["product_name"] = cat_df["product_name"].where(
-            cat_df["product_name"].astype(str).str.strip() != "",
-            cat_df["product_name_pm"].fillna(""),
+        cat_df["product_name"] = cat_df["product_name_pm"].where(
+            cat_df["product_name_pm"].notna() & (cat_df["product_name_pm"].astype(str).str.strip() != ""),
+            cat_df["product_name"],
         )
         cat_df = cat_df[["product_code", "product_name"]]
 
     cat_df["product_code_u"] = cat_df["product_code"].astype(str).str.strip().str.upper()
     cat_df["product_name_norm"] = cat_df["product_name"].map(_norm_key)
+    cat_index = _prepare_catalog_index(cat_df)
+    code_lookup = {
+        cu: (pc, pn)
+        for cu, pc, pn in zip(cat_df["product_code_u"], cat_df["product_code"].astype(str), cat_df["product_name"].astype(str))
+    }
+    norm_lookup = {
+        pnorm: (pc, pn)
+        for pnorm, pc, pn in zip(cat_df["product_name_norm"], cat_df["product_code"].astype(str), cat_df["product_name"].astype(str))
+        if pnorm
+    }
 
     # Aggregate purchase history per (product_code, supplier_code)
     pur_sorted = pur_history_df.sort_values(["invoice_date", "voucher"], ascending=[False, False]).copy()
@@ -501,7 +563,7 @@ def compare_suppliers_for_items(
         req_qty = float(req.get("req_qty") or 1.0)
         q_rate = req.get("quoted_rate")
 
-        pcode, pname, match_lbl = _match_product(q_item, q_hint, cat_df)
+        pcode, pname, match_lbl = _match_product(q_item, q_hint, cat_index, code_lookup, norm_lookup)
         if not pcode:
             unmatched_rows.append(
                 {
