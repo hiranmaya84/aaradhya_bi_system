@@ -270,7 +270,12 @@ elif selected_section == "Customer Intelligence":
     sub = st.tabs(cust_tab_labels)
     with sub[0]:
         render_customer_intelligence_tab(
-            cust, con=CON, key=key, cutoff_date=selected.cutoff_date, cfg=CFG
+            cust,
+            con=CON,
+            key=key,
+            cutoff_date=selected.cutoff_date,
+            cfg=CFG,
+            archive_dir=ARCHIVE_DIR,
         )
     with sub[1]:
         render_carnival_event_tab(CON, key, cust, archive_dir=ARCHIVE_DIR, current_user=current_user)

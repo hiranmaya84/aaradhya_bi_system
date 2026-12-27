@@ -15,9 +15,13 @@ from core.database import (
     load_product_master,
 )
 from exports.customer_profile_export import (
+    build_area_seasonal_popular_products_bundle,
+    build_customer_fy_ledger_bundle,
+    build_customer_fy_products_companies_bundle,
     build_customer_profile_bundle,
     build_customer_profile_excel,
     build_customer_profile_pdf,
+    list_customer_financial_years,
 )
 from core.formatting import format_inr
 from core.ledger_reconciliation import load_customer_receivables, load_ledger_imports
@@ -35,6 +39,7 @@ def render_customer_intelligence_tab(
     key: str | None = None,
     cutoff_date: str | None = None,
     cfg: dict | None = None,
+    archive_dir=None,
 ) -> None:
     """Render searchable customer intelligence, lifecycle stages, deep-dive, and comparison."""
     st.subheader(":material/search: Searchable customer intelligence & lifecycle")
@@ -163,6 +168,90 @@ def render_customer_intelligence_tab(
         width="stretch",
         key=f"dl_cust_prof_xlsx_{sel_cust}",
     )
+
+    if con is not None:
+        st.markdown("#### Financial Year & Seasonal Downloads")
+        fy_opts = list_customer_financial_years(con, customer_code=sel_cust)
+        sel_fy = st.selectbox(
+            "Financial Year",
+            fy_opts,
+            index=0,
+            key=f"cust_dl_fy_{sel_cust}",
+        )
+        fy_slug = str(sel_fy).lower().replace(" ", "_")
+
+        ledger_bundle = build_customer_fy_ledger_bundle(
+            con,
+            customer_row=row,
+            financial_year=sel_fy,
+        )
+        prod_comp_bundle = build_customer_fy_products_companies_bundle(
+            con,
+            customer_row=row,
+            financial_year=sel_fy,
+            archive_dir=archive_dir,
+        )
+        seasonal_bundle = build_area_seasonal_popular_products_bundle(
+            con,
+            customer_row=row,
+            cust_df=cust,
+            financial_year=sel_fy,
+            archive_dir=archive_dir,
+        )
+
+        c_l1, c_l2 = st.columns(2)
+        c_l1.download_button(
+            f"Download Ledger ({sel_fy}) — PDF",
+            data=build_customer_profile_pdf(ledger_bundle),
+            file_name=f"customer_ledger_{sel_cust}_{fy_slug}.pdf",
+            mime="application/pdf",
+            width="stretch",
+            key=f"dl_cust_ledger_pdf_{sel_cust}_{fy_slug}",
+        )
+        c_l2.download_button(
+            f"Download Ledger ({sel_fy}) — Excel",
+            data=build_customer_profile_excel(ledger_bundle),
+            file_name=f"customer_ledger_{sel_cust}_{fy_slug}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            width="stretch",
+            key=f"dl_cust_ledger_xlsx_{sel_cust}_{fy_slug}",
+        )
+
+        c_p1, c_p2 = st.columns(2)
+        c_p1.download_button(
+            f"Download Ordered Products & Companies ({sel_fy}) — PDF",
+            data=build_customer_profile_pdf(prod_comp_bundle),
+            file_name=f"customer_products_companies_{sel_cust}_{fy_slug}.pdf",
+            mime="application/pdf",
+            width="stretch",
+            key=f"dl_cust_prodcomp_pdf_{sel_cust}_{fy_slug}",
+        )
+        c_p2.download_button(
+            f"Download Ordered Products & Companies ({sel_fy}) — Excel",
+            data=build_customer_profile_excel(prod_comp_bundle),
+            file_name=f"customer_products_companies_{sel_cust}_{fy_slug}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            width="stretch",
+            key=f"dl_cust_prodcomp_xlsx_{sel_cust}_{fy_slug}",
+        )
+
+        c_s1, c_s2 = st.columns(2)
+        c_s1.download_button(
+            f"Download Area Seasonal Popular Products ({sel_fy}) — PDF",
+            data=build_customer_profile_pdf(seasonal_bundle),
+            file_name=f"area_seasonal_popular_{sel_cust}_{fy_slug}.pdf",
+            mime="application/pdf",
+            width="stretch",
+            key=f"dl_cust_seasonal_pdf_{sel_cust}_{fy_slug}",
+        )
+        c_s2.download_button(
+            f"Download Area Seasonal Popular Products ({sel_fy}) — Excel",
+            data=build_customer_profile_excel(seasonal_bundle),
+            file_name=f"area_seasonal_popular_{sel_cust}_{fy_slug}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            width="stretch",
+            key=f"dl_cust_seasonal_xlsx_{sel_cust}_{fy_slug}",
+        )
 
     if not invdf.empty:
         cinv = invdf[invdf["customer_code"] == sel_cust].copy()
