@@ -12,6 +12,7 @@ from core.database import init_db, load_product_master
 from core.product_composition import (
     auto_populate_compositions,
     build_composition_brand_comparison_table,
+    canonical_composition_key,
     export_composition_brand_comparison_excel,
     export_composition_brand_comparison_pdf,
     export_composition_items_excel,
@@ -131,3 +132,35 @@ def test_composition_migration_populate_save_and_import_export(tmp_path) -> None
     assert export_composition_brand_comparison_pdf(piv, max_brands=4).startswith(b"%PDF")
     with zipfile.ZipFile(io.BytesIO(export_composition_brand_comparison_excel(piv, max_brands=4))) as zf:
         assert "xl/workbook.xml" in zf.namelist()
+
+
+def test_canonical_composition_key_and_order_independent_grouping() -> None:
+    # Example 1
+    assert canonical_composition_key("Aceclofenac (100 mg) + Paracetamol (325 mg) (10S)") == canonical_composition_key(
+        "Aceclofenac (100mg) + Paracetamol (325mg) (10S)"
+    )
+    # Example 2
+    k2a = canonical_composition_key("Aceclofenac (100mg) + Chlorzoxazone (250mg) + Paracetamol (325mg) (10S)")
+    k2b = canonical_composition_key("Aceclofenac (100mg) + Paracetamol (325mg) + Chlorzoxazone (250mg)(10S)")
+    k2c = canonical_composition_key("Aceclofenac (100mg) + Paracetamol (500mg) + Chlorzoxazone (250mg) (10S)")
+    k2d = canonical_composition_key("Aceclofenac + Paracetamol + Chlorzoxazone (10S)")
+    assert k2a == k2b == k2c == k2d == "Aceclofenac + Chlorzoxazone + Paracetamol"
+    # Example 3
+    k3a = canonical_composition_key("Aceclofenac (100mg) + Paracetamol (325mg) + Serratiopeptidase (10mg)(10S)")
+    k3b = canonical_composition_key("Aceclofenac + Paracetamol + Serratiopeptidase (10'S)")
+    assert k3a == k3b == "Aceclofenac + Paracetamol + Serratiopeptidase"
+
+    # Verify they group into 1 row with Brand 1..4 in build_composition_brand_comparison_table
+    items = pd.DataFrame(
+        [
+            {"Composition": "Aceclofenac (100mg) + Chlorzoxazone (250mg) + Paracetamol (325mg) (10S)", "Product Name": "BRAND A", "Company": "COMP1", "Pack": "10'S", "MRP (INR)": 100.0, "PTR / Sale Rate (INR)": 70.0},
+            {"Composition": "Aceclofenac (100mg) + Paracetamol (325mg) + Chlorzoxazone (250mg)(10S)", "Product Name": "BRAND B", "Company": "COMP2", "Pack": "10'S", "MRP (INR)": 95.0, "PTR / Sale Rate (INR)": 65.0},
+            {"Composition": "Aceclofenac + Paracetamol + Chlorzoxazone (10S)", "Product Name": "BRAND C", "Company": "COMP3", "Pack": "10'S", "MRP (INR)": 90.0, "PTR / Sale Rate (INR)": 60.0},
+        ]
+    )
+    piv = build_composition_brand_comparison_table(items, max_brands=4)
+    assert len(piv) == 1
+    assert "BRAND C" in piv.iloc[0]["Brand 1"]
+    assert "BRAND B" in piv.iloc[0]["Brand 2"]
+    assert "BRAND A" in piv.iloc[0]["Brand 3"]
+    assert "₹60.00" in piv.iloc[0]["Best Price / Lowest Rate"]

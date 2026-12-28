@@ -524,13 +524,46 @@ def _fmt_inr_cell(val: Any) -> str:
         return "—"
 
 
+_PACK_SUFFIX_RE = re.compile(r"\(\s*\d+\s*['’]?\s*(?:S|TABS?|TABLETS?|CAPS?|CAPSULES?)\s*\)|\b\d+\s*['’]?\s*S\b", re.I)
+_STRENGTH_UNIT_RE = re.compile(
+    r"\b\d+(?:\.\d+)?\s*(?:MG|MCG|UG|GM|G|ML|L|%|IU|W/W|W/V|V/V)(?:\s*/\s*\d*\s*(?:ML|GM|G|TAB|CAP))?\b",
+    re.I,
+)
+_NOISE_WORDS_RE = re.compile(
+    r"\b(?:IP|BP|USP|SR|ER|CR|DR|MR|XR|HCL|HYDROCHLORIDE|AQUEOUS|EQ\s*TO)\b",
+    re.I,
+)
+
+
+def canonical_composition_key(composition: str) -> str:
+    """Normalize a composition string into an order-independent, strength/pack-normalized canonical key."""
+    raw = str(composition or "").strip()
+    if not raw:
+        return ""
+    # Strip trailing/embedded pack notations like (10S), (10'S), 10'S
+    cleaned = _PACK_SUFFIX_RE.sub(" ", raw)
+    parts = re.split(r"\s*(?:\+|/|&|,|\band\b)\s*", cleaned, flags=re.I)
+    ing_set: set[str] = set()
+    for part in parts:
+        p = _STRENGTH_UNIT_RE.sub(" ", part)
+        p = _NOISE_WORDS_RE.sub(" ", p)
+        p = re.sub(r"[()\[\]{}]", " ", p)
+        p = re.sub(r"[^A-Za-z0-9\s\-]", " ", p)
+        p = re.sub(r"\s+", " ", p).strip()
+        if p:
+            ing_set.add(p.title())
+    if not ing_set:
+        return raw.strip()
+    return " + ".join(sorted(ing_set))
+
+
 def build_composition_brand_comparison_table(
     comp_items_df: pd.DataFrame,
     *,
     max_brands: int = 4,
     rate_col: str = "PTR / Sale Rate (INR)",
 ) -> pd.DataFrame:
-    """Pivot composition-wise items into 1 row per composition with Brand 1..N (Brand, MRP, Rate) and Best Price."""
+    """Pivot composition-wise items into 1 row per canonical composition with Brand 1..N (Brand, MRP, Rate) and Best Price."""
     cols = ["S.No.", "Composition & Strength"]
     for i in range(1, max_brands + 1):
         cols.extend([f"Brand {i}", f"Brand {i} MRP", f"Brand {i} Rate"])
@@ -543,9 +576,14 @@ def build_composition_brand_comparison_table(
     if df.empty:
         return pd.DataFrame(columns=cols)
 
+    df["_canon_comp"] = df["Composition"].map(canonical_composition_key)
+    df = df[df["_canon_comp"] != ""].copy()
+    if df.empty:
+        return pd.DataFrame(columns=cols)
+
     rows: list[dict[str, Any]] = []
     sno = 1
-    for comp, grp in df.groupby("Composition", sort=True):
+    for canon_comp, grp in df.groupby("_canon_comp", sort=True):
         g = grp.copy()
         g["_rate_num"] = pd.to_numeric(g[rate_col], errors="coerce").fillna(0.0)
         g["_mrp_num"] = pd.to_numeric(g["MRP (INR)"], errors="coerce").fillna(0.0)
@@ -558,7 +596,7 @@ def build_composition_brand_comparison_table(
 
         row_dict: dict[str, Any] = {
             "S.No.": sno,
-            "Composition & Strength": f"{comp}{pack_note}",
+            "Composition & Strength": f"{canon_comp}{pack_note}",
         }
         best_rate = None
         best_brand = ""

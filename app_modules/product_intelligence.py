@@ -366,6 +366,7 @@ def render_product_composition_tab(
     from core.product_composition import (
         auto_populate_compositions,
         build_composition_brand_comparison_table,
+        canonical_composition_key,
         export_composition_brand_comparison_excel,
         export_composition_brand_comparison_pdf,
         export_composition_items_excel,
@@ -433,8 +434,9 @@ def render_product_composition_tab(
 
     st.markdown("##### Composition-wise Item List (MRP, Company & Rates)")
     comp_items_df = load_composition_wise_item_list(con, key, archive_dir=archive_dir)
+    comp_items_df["_canon_comp"] = comp_items_df["Composition"].map(canonical_composition_key)
     distinct_comps = sorted(
-        {c for c in comp_items_df["Composition"].fillna("").astype(str).str.strip().tolist() if c}
+        {c for c in comp_items_df["_canon_comp"].fillna("").astype(str).str.strip().tolist() if c}
     )
 
     f1, f2, f3 = st.columns([1.4, 1.4, 1.0])
@@ -448,7 +450,8 @@ def render_product_composition_tab(
 
     view = comp_items_df.copy()
     if sel_comp != "All Compositions":
-        view = view[view["Composition"] == sel_comp]
+        view = view[view["_canon_comp"] == sel_comp]
+    view = view.drop(columns=["_canon_comp"], errors="ignore")
     if status_filter == "With Composition":
         view = view[view["Composition"].astype(str).str.strip() != ""]
     elif status_filter == "Missing Composition":
