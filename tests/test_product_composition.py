@@ -11,6 +11,9 @@ from core.auth import create_first_admin
 from core.database import init_db, load_product_master
 from core.product_composition import (
     auto_populate_compositions,
+    build_composition_brand_comparison_table,
+    export_composition_brand_comparison_excel,
+    export_composition_brand_comparison_pdf,
     export_composition_items_excel,
     export_composition_items_pdf,
     export_compositions_excel,
@@ -118,4 +121,13 @@ def test_composition_migration_populate_save_and_import_export(tmp_path) -> None
 
     assert export_composition_items_pdf(comp_list).startswith(b"%PDF")
     with zipfile.ZipFile(io.BytesIO(export_composition_items_excel(comp_list))) as zf:
+        assert "xl/workbook.xml" in zf.namelist()
+
+    # Side-by-side multi-brand comparison per composition (1 row per composition)
+    piv = build_composition_brand_comparison_table(comp_list, max_brands=4)
+    assert len(piv) == 3
+    assert "Best Price / Lowest Rate" in piv.columns
+    assert "Brand 4 Rate" in piv.columns
+    assert export_composition_brand_comparison_pdf(piv, max_brands=4).startswith(b"%PDF")
+    with zipfile.ZipFile(io.BytesIO(export_composition_brand_comparison_excel(piv, max_brands=4))) as zf:
         assert "xl/workbook.xml" in zf.namelist()

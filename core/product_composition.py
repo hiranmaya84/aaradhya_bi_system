@@ -514,3 +514,293 @@ def export_composition_items_pdf(df: pd.DataFrame, *, title_label: str = "All Co
         "tables": {"Composition-wise Items": df},
     }
     return build_customer_profile_pdf(bundle)
+
+
+def _fmt_inr_cell(val: Any) -> str:
+    try:
+        v = float(val)
+        return f"₹{v:,.2f}" if v > 0 else "—"
+    except Exception:
+        return "—"
+
+
+def build_composition_brand_comparison_table(
+    comp_items_df: pd.DataFrame,
+    *,
+    max_brands: int = 4,
+    rate_col: str = "PTR / Sale Rate (INR)",
+) -> pd.DataFrame:
+    """Pivot composition-wise items into 1 row per composition with Brand 1..N (Brand, MRP, Rate) and Best Price."""
+    cols = ["S.No.", "Composition & Strength"]
+    for i in range(1, max_brands + 1):
+        cols.extend([f"Brand {i}", f"Brand {i} MRP", f"Brand {i} Rate"])
+    cols.append("Best Price / Lowest Rate")
+
+    if comp_items_df is None or comp_items_df.empty:
+        return pd.DataFrame(columns=cols)
+
+    df = comp_items_df[comp_items_df["Composition"].fillna("").astype(str).str.strip() != ""].copy()
+    if df.empty:
+        return pd.DataFrame(columns=cols)
+
+    rows: list[dict[str, Any]] = []
+    sno = 1
+    for comp, grp in df.groupby("Composition", sort=True):
+        g = grp.copy()
+        g["_rate_num"] = pd.to_numeric(g[rate_col], errors="coerce").fillna(0.0)
+        g["_mrp_num"] = pd.to_numeric(g["MRP (INR)"], errors="coerce").fillna(0.0)
+        g["_pos_rate"] = (g["_rate_num"] > 0).astype(int)
+        # Put items with valid positive rate first (sorted by lowest rate), or alphabetical
+        g = g.sort_values(["_pos_rate", "_rate_num", "Product Name"], ascending=[False, True, True]).reset_index(drop=True)
+
+        packs = [str(p).strip() for p in g["Pack"].dropna().tolist() if str(p).strip()]
+        pack_note = f"\n({packs[0]})" if packs else ""
+
+        row_dict: dict[str, Any] = {
+            "S.No.": sno,
+            "Composition & Strength": f"{comp}{pack_note}",
+        }
+        best_rate = None
+        best_brand = ""
+
+        for i in range(1, max_brands + 1):
+            if i - 1 < len(g):
+                item = g.iloc[i - 1]
+                pname = str(item["Product Name"]).strip()
+                cname = str(item["Company"]).strip()
+                brand_label = f"{pname}\n({cname})" if cname and cname != "Unassigned" else pname
+                mrp_val = float(item["_mrp_num"])
+                rate_val = float(item["_rate_num"])
+                row_dict[f"Brand {i}"] = brand_label
+                row_dict[f"Brand {i} MRP"] = _fmt_inr_cell(mrp_val)
+                row_dict[f"Brand {i} Rate"] = _fmt_inr_cell(rate_val)
+                if rate_val > 0 and (best_rate is None or rate_val < best_rate):
+                    best_rate = rate_val
+                    best_brand = pname
+            else:
+                row_dict[f"Brand {i}"] = "—"
+                row_dict[f"Brand {i} MRP"] = "—"
+                row_dict[f"Brand {i} Rate"] = "—"
+
+        row_dict["Best Price / Lowest Rate"] = (
+            f"₹{best_rate:,.2f}\n({best_brand})" if best_rate is not None else "—"
+        )
+        rows.append(row_dict)
+        sno += 1
+
+    return pd.DataFrame(rows, columns=cols)
+
+
+def export_composition_brand_comparison_excel(
+    pivoted_df: pd.DataFrame,
+    *,
+    max_brands: int = 4,
+    rate_label: str = "Trade Rate (PTR)",
+) -> bytes:
+    """Export the 2-tier grouped Composition-wise Brand Comparison Table to styled Excel."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Brand Comparison"
+
+    total_cols = 2 + max_brands * 3 + 1
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=total_cols)
+    ws.cell(1, 1, f"COMPOSITION-WISE BRAND COMPARISON TABLE ({rate_label})").font = Font(bold=True, size=14, color="FFFFFF")
+    ws.cell(1, 1).fill = PatternFill("solid", fgColor="1E3A8A")
+    ws.cell(1, 1).alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[1].height = 28
+
+    thin = Side(style="thin", color="CBD5E1")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+    group_colors = ["1E3A8A", "0F766E", "475569", "64748B", "3B82F6", "0D9488"]
+    # Row 2: Top grouped headers, Row 3: Sub-headers
+    ws.cell(2, 1, "S.No.")
+    ws.cell(3, 1, "—")
+    ws.cell(2, 2, "Composition & Strength")
+    ws.cell(3, 2, "Active Ingredient (Pack Size)")
+
+    for idx in range(2):
+        for r_i in (2, 3):
+            c = ws.cell(r_i, idx + 1)
+            c.font = Font(bold=True, color="FFFFFF", size=10)
+            c.fill = PatternFill("solid", fgColor="1E3A8A")
+            c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            c.border = border
+
+    col_ptr = 3
+    for b_idx in range(1, max_brands + 1):
+        fg = group_colors[(b_idx - 1) % len(group_colors)]
+        lbl = f"BRAND {b_idx} ({'Primary' if b_idx == 1 else 'Alternative'})"
+        ws.merge_cells(start_row=2, start_column=col_ptr, end_row=2, end_column=col_ptr + 2)
+        top_c = ws.cell(2, col_ptr, lbl)
+        top_c.font = Font(bold=True, color="FFFFFF", size=10)
+        top_c.fill = PatternFill("solid", fgColor=fg)
+        top_c.alignment = Alignment(horizontal="center", vertical="center")
+        for offset, sub_lbl in enumerate(("Brand", "MRP", "Rate")):
+            sc = ws.cell(3, col_ptr + offset, sub_lbl)
+            sc.font = Font(bold=True, color="FFFFFF", size=9)
+            sc.fill = PatternFill("solid", fgColor=fg)
+            sc.alignment = Alignment(horizontal="center", vertical="center")
+            sc.border = border
+            ws.cell(2, col_ptr + offset).border = border
+        col_ptr += 3
+
+    # Best Price column
+    bc2 = ws.cell(2, col_ptr, "Best Price / Lowest Rate")
+    bc3 = ws.cell(3, col_ptr, "Lowest Rate (Brand)")
+    for bc in (bc2, bc3):
+        bc.font = Font(bold=True, color="FFFFFF", size=10)
+        bc.fill = PatternFill("solid", fgColor="0F766E")
+        bc.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        bc.border = border
+
+    ws.row_dimensions[2].height = 24
+    ws.row_dimensions[3].height = 22
+
+    # Data rows
+    for r_offset, (_, row) in enumerate(pivoted_df.iterrows(), start=4):
+        ws.row_dimensions[r_offset].height = 34
+        for c_idx, col_name in enumerate(pivoted_df.columns, start=1):
+            val = str(row[col_name])
+            cell = ws.cell(r_offset, c_idx, val)
+            cell.border = border
+            cell.alignment = Alignment(
+                horizontal="center" if (c_idx == 1 or "MRP" in col_name or "Rate" in col_name or "Best" in col_name) else "left",
+                vertical="center",
+                wrap_text=True,
+            )
+            if c_idx == total_cols:
+                cell.fill = PatternFill("solid", fgColor="DCFCE7")
+                cell.font = Font(bold=True, color="14532D", size=10)
+            elif r_offset % 2 == 1:
+                cell.fill = PatternFill("solid", fgColor="F8FAFC")
+
+    ws.column_dimensions["A"].width = 7
+    ws.column_dimensions["B"].width = 30
+    col_ptr = 3
+    for _ in range(max_brands):
+        ws.column_dimensions[get_column_letter(col_ptr)].width = 22
+        ws.column_dimensions[get_column_letter(col_ptr + 1)].width = 11
+        ws.column_dimensions[get_column_letter(col_ptr + 2)].width = 11
+        col_ptr += 3
+    ws.column_dimensions[get_column_letter(col_ptr)].width = 22
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def export_composition_brand_comparison_pdf(
+    pivoted_df: pd.DataFrame,
+    *,
+    max_brands: int = 4,
+    rate_label: str = "Trade Rate (PTR)",
+) -> bytes:
+    """Export the 2-tier grouped Composition-wise Brand Comparison Table to Landscape A4 PDF."""
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=landscape(A4),
+        leftMargin=18,
+        rightMargin=18,
+        topMargin=18,
+        bottomMargin=18,
+    )
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle(
+        "CompTitle",
+        parent=styles["Heading1"],
+        fontSize=13,
+        leading=16,
+        textColor=colors.HexColor("#1E3A8A"),
+        alignment=1,
+    )
+    sub_style = ParagraphStyle(
+        "CompSub",
+        parent=styles["Normal"],
+        fontSize=8.5,
+        leading=11,
+        textColor=colors.HexColor("#475569"),
+        alignment=1,
+    )
+    cell_style = ParagraphStyle("CompCell", parent=styles["Normal"], fontSize=7, leading=8.5)
+    hdr_style = ParagraphStyle("CompHdr", parent=styles["Normal"], fontSize=7.2, leading=9, textColor=colors.white, alignment=1)
+
+    elements: list[Any] = [
+        Paragraph("COMPOSITION-WISE BRAND COMPARISON TABLE", title_style),
+        Paragraph(f"Side-by-Side Brand Comparison per Composition in a Single Row (MRP vs {rate_label})", sub_style),
+        Spacer(1, 8),
+    ]
+
+    row1 = [Paragraph("<b>S.No.</b>", hdr_style), Paragraph("<b>Composition &amp; Strength</b>", hdr_style)]
+    row2 = [Paragraph("—", hdr_style), Paragraph("Active Ingredient (Pack)", hdr_style)]
+    for b_idx in range(1, max_brands + 1):
+        lbl = f"<b>BRAND {b_idx}</b><br/>({'Primary' if b_idx == 1 else 'Alternative'})"
+        row1.extend([Paragraph(lbl, hdr_style), "", ""])
+        row2.extend([
+            Paragraph("<b>Brand</b>", hdr_style),
+            Paragraph("<b>MRP</b>", hdr_style),
+            Paragraph("<b>Rate</b>", hdr_style),
+        ])
+    row1.append(Paragraph("<b>Best Price /<br/>Lowest Rate</b>", hdr_style))
+    row2.append(Paragraph("Lowest Rate<br/>(Brand)", hdr_style))
+
+    table_data = [row1, row2]
+    for _, r in pivoted_df.iterrows():
+        trow = [
+            Paragraph(f"<b>{r['S.No.']}</b>", cell_style),
+            Paragraph(str(r["Composition & Strength"]).replace("&", "&amp;").replace("\n", "<br/>"), cell_style),
+        ]
+        for b_idx in range(1, max_brands + 1):
+            b_txt = str(r[f"Brand {b_idx}"]).replace("&", "&amp;").replace("\n", "<br/>")
+            m_txt = str(r[f"Brand {b_idx} MRP"]).replace("₹", "Rs.")
+            r_txt = str(r[f"Brand {b_idx} Rate"]).replace("₹", "Rs.")
+            trow.extend([
+                Paragraph(b_txt, cell_style),
+                Paragraph(m_txt, cell_style),
+                Paragraph(f"<b>{r_txt}</b>", cell_style),
+            ])
+        best_txt = str(r["Best Price / Lowest Rate"]).replace("&", "&amp;").replace("₹", "Rs.").replace("\n", "<br/>")
+        trow.append(Paragraph(f"<b>{best_txt}</b>", cell_style))
+        table_data.append(trow)
+
+    # Fit within ~805pt landscape A4 width
+    col_widths = [24, 118]
+    brand_w = (805 - 24 - 118 - 82) / max_brands
+    for _ in range(max_brands):
+        col_widths.extend([brand_w * 0.50, brand_w * 0.25, brand_w * 0.25])
+    col_widths.append(82)
+
+    tbl = Table(table_data, colWidths=col_widths, repeatRows=2)
+    style_cmds: list[Any] = [
+        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("BACKGROUND", (0, 0), (1, 1), colors.HexColor("#1E3A8A")),
+        ("BACKGROUND", (-1, 0), (-1, 1), colors.HexColor("#0F766E")),
+        ("BACKGROUND", (-1, 2), (-1, -1), colors.HexColor("#DCFCE7")),
+        ("ROWBACKGROUNDS", (0, 2), (-2, -1), [colors.white, colors.HexColor("#F8FAFC")]),
+        ("TOPPADDING", (0, 0), (-1, -1), 3),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ("LEFTPADDING", (0, 0), (-1, -1), 3),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+    ]
+    group_hex = ["#1D4ED8", "#0F766E", "#475569", "#64748B"]
+    c_ptr = 2
+    for b_idx in range(max_brands):
+        style_cmds.append(("SPAN", (c_ptr, 0), (c_ptr + 2, 0)))
+        style_cmds.append(("BACKGROUND", (c_ptr, 0), (c_ptr + 2, 1), colors.HexColor(group_hex[b_idx % len(group_hex)])))
+        c_ptr += 3
+
+    tbl.setStyle(TableStyle(style_cmds))
+    elements.append(tbl)
+    doc.build(elements)
+    return buf.getvalue()

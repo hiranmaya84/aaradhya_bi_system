@@ -365,6 +365,9 @@ def render_product_composition_tab(
     """Render Product Composition (Salt / Generic Formula) repository, auto-resolver, and bulk import/export."""
     from core.product_composition import (
         auto_populate_compositions,
+        build_composition_brand_comparison_table,
+        export_composition_brand_comparison_excel,
+        export_composition_brand_comparison_pdf,
         export_composition_items_excel,
         export_composition_items_pdf,
         export_compositions_excel,
@@ -461,7 +464,102 @@ def render_product_composition_tab(
         )
         view = view[mask]
 
-    st.dataframe(view, width="stretch", hide_index=True)
+    st.markdown("##### Composition-Wise Brand Comparison Table (1 Composition per Row)")
+    r_c1, r_c2 = st.columns([1.4, 1.0])
+    rate_choice = r_c1.radio(
+        "Rate Column",
+        ["Trade Rate (PTR)", "Purchase Rate (PRATE)"],
+        horizontal=True,
+        key="comp_rate_choice",
+    )
+    max_brands = int(
+        r_c2.selectbox("Brands per Row", [4, 5, 6], index=0, key="comp_max_brands")
+    )
+    eff_rate_col = "PTR / Sale Rate (INR)" if rate_choice.startswith("Trade") else "Purchase Rate (INR)"
+    pivoted_df = build_composition_brand_comparison_table(
+        view,
+        max_brands=max_brands,
+        rate_col=eff_rate_col,
+    )
+
+    if not pivoted_df.empty:
+        import html as _html
+
+        # Render 2-tier grouped HTML table matching the side-by-side comparison format
+        group_bg = ["#1D4ED8", "#0F766E", "#475569", "#64748B", "#2563EB", "#0D9488"]
+        hdr1 = [
+            "<th style='background:#1E3A8A;color:#fff;padding:8px;border:1px solid #cbd5e1;'>S.No.</th>",
+            "<th style='background:#1E3A8A;color:#fff;padding:8px;border:1px solid #cbd5e1;'>Composition &amp; Strength</th>",
+        ]
+        hdr2 = [
+            "<th style='background:#1E3A8A;color:#fff;padding:6px;border:1px solid #cbd5e1;'>—</th>",
+            "<th style='background:#1E3A8A;color:#fff;padding:6px;border:1px solid #cbd5e1;'>Active Ingredient (Pack Size)</th>",
+        ]
+        for b_i in range(1, max_brands + 1):
+            bg = group_bg[(b_i - 1) % len(group_bg)]
+            sub_lbl = "Primary" if b_i == 1 else "Alternative"
+            hdr1.append(
+                f"<th colspan='3' style='background:{bg};color:#fff;padding:8px;border:1px solid #cbd5e1;text-align:center;'>BRAND {b_i} ({sub_lbl})</th>"
+            )
+            for sc in ("Brand", "MRP", "Rate"):
+                hdr2.append(
+                    f"<th style='background:{bg};color:#fff;padding:6px;border:1px solid #cbd5e1;text-align:center;'>{sc}</th>"
+                )
+        hdr1.append("<th style='background:#0F766E;color:#fff;padding:8px;border:1px solid #cbd5e1;text-align:center;'>Best Price / Lowest Rate</th>")
+        hdr2.append("<th style='background:#0F766E;color:#fff;padding:6px;border:1px solid #cbd5e1;text-align:center;'>Lowest Rate (Brand)</th>")
+
+        body_rows: list[str] = []
+        for idx_r, (_, r) in enumerate(pivoted_df.head(150).iterrows()):
+            row_bg = "#FFFFFF" if idx_r % 2 == 0 else "#F8FAFC"
+            tds = [
+                f"<td style='padding:7px;border:1px solid #cbd5e1;text-align:center;font-weight:700;'>{r['S.No.']}</td>",
+                f"<td style='padding:7px;border:1px solid #cbd5e1;font-weight:600;'>{_html.escape(str(r['Composition & Strength'])).replace(chr(10), '<br/>')}</td>",
+            ]
+            for b_i in range(1, max_brands + 1):
+                b_txt = _html.escape(str(r[f"Brand {b_i}"])).replace("\n", "<br/>")
+                m_txt = _html.escape(str(r[f"Brand {b_i} MRP"]))
+                r_txt = _html.escape(str(r[f"Brand {b_i} Rate"]))
+                tds.append(f"<td style='padding:7px;border:1px solid #cbd5e1;'>{b_txt}</td>")
+                tds.append(f"<td style='padding:7px;border:1px solid #cbd5e1;text-align:center;'>{m_txt}</td>")
+                tds.append(f"<td style='padding:7px;border:1px solid #cbd5e1;text-align:center;font-weight:700;'>{r_txt}</td>")
+            best_txt = _html.escape(str(r["Best Price / Lowest Rate"])).replace("\n", "<br/>")
+            tds.append(
+                f"<td style='padding:7px;border:1px solid #cbd5e1;background:#DCFCE7;color:#14532D;text-align:center;font-weight:700;'>{best_txt}</td>"
+            )
+            body_rows.append(f"<tr style='background:{row_bg};'>{''.join(tds)}</tr>")
+
+        html_tbl = (
+            "<div style='overflow-x:auto;border:1px solid #cbd5e1;border-radius:8px;'>"
+            "<table style='width:100%;border-collapse:collapse;font-size:12px;line-height:1.35;'>"
+            f"<thead><tr>{''.join(hdr1)}</tr><tr>{''.join(hdr2)}</tr></thead>"
+            f"<tbody>{''.join(body_rows)}</tbody></table></div>"
+        )
+        st.markdown(html_tbl, unsafe_allow_html=True)
+        if len(pivoted_df) > 150:
+            st.caption(f"Showing first 150 of {len(pivoted_df):,} compositions in preview; download Excel/PDF for the full table.")
+    else:
+        st.info("No products with stored compositions match the current filter.")
+
+    cdl1, cdl2 = st.columns(2)
+    cdl1.download_button(
+        "Download Brand Comparison Table (Excel)",
+        data=export_composition_brand_comparison_excel(pivoted_df, max_brands=max_brands, rate_label=rate_choice),
+        file_name=f"composition_brand_comparison_{key}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        width="stretch",
+        key="comp_brand_cmp_xlsx",
+    )
+    cdl2.download_button(
+        "Download Brand Comparison Table (PDF)",
+        data=export_composition_brand_comparison_pdf(pivoted_df, max_brands=max_brands, rate_label=rate_choice),
+        file_name=f"composition_brand_comparison_{key}.pdf",
+        mime="application/pdf",
+        width="stretch",
+        key="comp_brand_cmp_pdf",
+    )
+
+    with st.expander("Flat Item List View (1 Item per Row)", expanded=False):
+        st.dataframe(view, width="stretch", hide_index=True)
 
     d1, d2, d3 = st.columns(3)
     d1.download_button(
