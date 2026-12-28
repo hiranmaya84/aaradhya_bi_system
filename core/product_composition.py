@@ -524,23 +524,46 @@ def _fmt_inr_cell(val: Any) -> str:
         return "—"
 
 
-_PACK_SUFFIX_RE = re.compile(r"\(\s*\d+\s*['’]?\s*(?:S|TABS?|TABLETS?|CAPS?|CAPSULES?)\s*\)|\b\d+\s*['’]?\s*S\b", re.I)
+_PACK_SUFFIX_RE = re.compile(
+    r"\(\s*\d+\s*(?:['’]?\s*S|TABS?|TABLETS?|CAPS?|CAPSULES?|ML|GM|G)\s*\)|\b\d+\s*['’]?\s*S\b",
+    re.I,
+)
 _STRENGTH_UNIT_RE = re.compile(
-    r"\b\d+(?:\.\d+)?\s*(?:MG|MCG|UG|GM|G|ML|L|%|IU|W/W|W/V|V/V)(?:\s*/\s*\d*\s*(?:ML|GM|G|TAB|CAP))?\b",
+    r"\b\d+(?:\.\d+)?\s*(?:MG|MCG|UG|GM|G|ML|L|%|IU|MIU|BILLION|MILLION|LAKH|W/W|W/V|V/V)(?:\s*/\s*\d*\s*(?:ML|GM|G|TAB|CAP))?\b",
     re.I,
 )
 _NOISE_WORDS_RE = re.compile(
-    r"\b(?:IP|BP|USP|SR|ER|CR|DR|MR|XR|HCL|HYDROCHLORIDE|AQUEOUS|EQ\s*TO)\b",
+    r"\b(?:IP|BP|USP|SR|ER|CR|DR|MR|XR|HCL|HYDROCHLORIDE|DIHYDROCHLORIDE|HYDROBROMIDE|HBR|"
+    r"MALEATE|SULPHATE|SULFATE|TARTRATE|FUMARATE|SUCCINATE|BESYLATE|MESYLATE|"
+    r"SODIUM|POTASSIUM|CARBONATE|ELEMENTAL|AQUEOUS|EQ\s*TO)\b",
     re.I,
 )
 
+_ING_SYNONYMS: dict[str, str] = {
+    "CHOLECALCIFEROL": "Vitamin D3",
+    "CALCITRIOL": "Vitamin D3",
+    "VITAMIN D3": "Vitamin D3",
+    "NICOTINAMIDE": "Niacinamide",
+    "NIACINAMIDE": "Niacinamide",
+    "MECOBALAMIN": "Methylcobalamin",
+    "METHYLCOBALAMIN": "Methylcobalamin",
+    "L METHYL FOLATE": "L-Methylfolate",
+    "L METHYLFOLATE": "L-Methylfolate",
+    "LMETHYLFOLATE": "L-Methylfolate",
+    "D PANTHENOL": "D-Panthenol",
+    "DPANTHENOL": "D-Panthenol",
+    "VITAMIN K2 7": "Vitamin K2-7",
+    "VITAMIN K27": "Vitamin K2-7",
+    "AMOXYCILLIN": "Amoxicillin",
+}
+
 
 def canonical_composition_key(composition: str) -> str:
-    """Normalize a composition string into an order-independent, strength/pack-normalized canonical key."""
+    """Normalize a composition string into an order-independent, salt/strength/pack-normalized canonical key."""
     raw = str(composition or "").strip()
     if not raw:
         return ""
-    # Strip trailing/embedded pack notations like (10S), (10'S), 10'S
+    # Strip trailing/embedded pack notations like (10S), (10'S), (2ML), (10TAB)
     cleaned = _PACK_SUFFIX_RE.sub(" ", raw)
     parts = re.split(r"\s*(?:\+|/|&|,|\band\b)\s*", cleaned, flags=re.I)
     ing_set: set[str] = set()
@@ -550,8 +573,12 @@ def canonical_composition_key(composition: str) -> str:
         p = re.sub(r"[()\[\]{}]", " ", p)
         p = re.sub(r"[^A-Za-z0-9\s\-]", " ", p)
         p = re.sub(r"\s+", " ", p).strip()
-        if p:
-            ing_set.add(p.title())
+        if not p:
+            continue
+        p_lookup = re.sub(r"[-]+", " ", p).upper().strip()
+        p_lookup = re.sub(r"\s+", " ", p_lookup)
+        canon_ing = _ING_SYNONYMS.get(p_lookup, p.title())
+        ing_set.add(canon_ing)
     if not ing_set:
         return raw.strip()
     return " + ".join(sorted(ing_set))

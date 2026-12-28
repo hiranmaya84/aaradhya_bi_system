@@ -164,3 +164,48 @@ def test_canonical_composition_key_and_order_independent_grouping() -> None:
     assert "BRAND B" in piv.iloc[0]["Brand 2"]
     assert "BRAND A" in piv.iloc[0]["Brand 3"]
     assert "₹60.00" in piv.iloc[0]["Best Price / Lowest Rate"]
+
+
+def test_canonical_composition_key_excel_salt_and_synonym_cases() -> None:
+    # Row 2: Maleate / Hydrobromide
+    assert canonical_composition_key("Ambroxol + Chlorpheniramine + Dextromethorphan + Menthol + Phenylephrine") == canonical_composition_key(
+        "Ambroxol + Chlorpheniramine Maleate + Dextromethorphan Hydrobromide + Menthol + Phenylephrine"
+    )
+    # Row 3: Sulphate + (2ML)
+    assert canonical_composition_key("Amikacin (2ML)") == canonical_composition_key("Amikacin Sulphate\n(2ML)")
+    # Row 4: Dihydrochloride
+    assert canonical_composition_key("Aceclofenac + Caffeine + Cetirizine + Paracetamol + Phenylephrine\n(10S)") == canonical_composition_key(
+        "Aceclofenac + Caffeine + Cetirizine Dihydrochloride + Paracetamol + Phenylephrine\n(10S)"
+    )
+    # Row 5: Sodium
+    assert canonical_composition_key("Aceclofenac + Rabeprazole\n(10S)") == canonical_composition_key("Aceclofenac + Rabeprazole Sodium\n(10S)")
+    # Row 6: Bacillus Clausii 2 Billion Spores
+    assert canonical_composition_key("Bacillus Clausii 2 Billion Spores\n(5ML)") == canonical_composition_key("Bacillus Clausii Spores\n(5ML)") == canonical_composition_key(
+        "Bacillus Clausii Spores 2 Billion\n(5ML)"
+    )
+    # Row 7: Calcium Carbonate / Elemental + Cholecalciferol / Calcitriol / Vitamin D3 + Vitamin K2-7
+    assert canonical_composition_key("Calcium Carbonate + Cholecalciferol + Vitamin K2-7\n(10S)") == canonical_composition_key(
+        "Calcium + Vitamin D3 + Vitamin K2-7\n(15 S)"
+    ) == canonical_composition_key("Calcitriol + Elemental Calcium + Vitamin K2-7\n(10S)")
+    # Row 8: L-Methyl Folate vs L-Methylfolate
+    assert canonical_composition_key(
+        "Calcitriol + Calcium Carbonate + L-Methyl Folate + Magnesium + Methylcobalamin + Vitamin K2-7 + Zinc\n(10 S)"
+    ) == canonical_composition_key(
+        "Calcitriol + Calcium Carbonate + L-Methylfolate + Magnesium + Methylcobalamin + Vitamin K2-7 + Zinc\n(10TAB)"
+    )
+    # Row 9: Zinc vs Zinc Sulfate vs Zinc Sulphate
+    assert canonical_composition_key("Calcitriol + Calcium Carbonate + Zinc\n(10S)") == canonical_composition_key(
+        "Calcitriol + Calcium Carbonate + Zinc Sulfate\n(10S)"
+    ) == canonical_composition_key("Calcitriol + Calcium Carbonate + Zinc Sulphate\n(15S)")
+    # Row 10: Calcium + Vitamin D3 vs Calcium Carbonate + Vitamin D3
+    assert canonical_composition_key("Calcium + Vitamin D3\n(15 S)") == canonical_composition_key("Calcium Carbonate + Vitamin D3\n(15S)")
+    # Row 11: Zinc vs Zinc Sulphate
+    assert canonical_composition_key("Calcium Citrate + Magnesium + Vitamin D3 + Zinc\n(10S)") == canonical_composition_key(
+        "Calcium Citrate + Magnesium + Vitamin D3 + Zinc Sulphate\n(15S)"
+    )
+    # Row 12: Niacinamide vs Nicotinamide
+    assert canonical_composition_key("D-Panthenol + Methylcobalamin + Niacinamide + Pyridoxine\n(2ML)") == canonical_composition_key(
+        "D-Panthenol + Methylcobalamin + Nicotinamide + Pyridoxine\n(2ML)"
+    )
+    # Row 13: Rabeprazole Sodium vs Rabeprazole
+    assert canonical_composition_key("Rabeprazole Sodium\n(15S)") == canonical_composition_key("Rabeprazole\n(10S)")
