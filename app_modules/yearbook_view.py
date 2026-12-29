@@ -1,0 +1,196 @@
+"""Aaradhya Pharmaceuticals — Yearbook 2026 UI & Downloads."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
+
+from core.auth import list_users
+from core.database import ensure_invoice_detail
+from core.formatting import format_inr
+from core.yearbook_2026 import (
+    build_associate_or_manager_yearbook_2026,
+    build_company_yearbook_2026,
+    build_customer_yearbook_2026,
+    build_mr_yearbook_2026,
+    compute_aaradhya_2026_milestones,
+    export_yearbook_2026_excel,
+    export_yearbook_2026_pdf,
+)
+
+
+def _render_bundle_preview_and_downloads(bundle: dict, *, file_prefix: str, key_prefix: str) -> None:
+    """Render summary metrics, PDF/Excel download buttons, and preview tables for a Yearbook bundle."""
+    sm = bundle.get("summary_metrics") or {}
+    items = list(sm.items())
+    for i in range(0, len(items), 3):
+        cols = st.columns(min(3, len(items) - i))
+        for col, (k, v) in zip(cols, items[i : i + 3]):
+            col.metric(k, str(v))
+
+    d1, d2 = st.columns(2)
+    d1.download_button(
+        "Download Yearbook 2026 (PDF)",
+        data=export_yearbook_2026_pdf(bundle),
+        file_name=f"{file_prefix}_yearbook_2026.pdf",
+        mime="application/pdf",
+        type="primary",
+        width="stretch",
+        key=f"{key_prefix}_pdf",
+    )
+    d2.download_button(
+        "Download Yearbook 2026 (Excel)",
+        data=export_yearbook_2026_excel(bundle),
+        file_name=f"{file_prefix}_yearbook_2026.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        width="stretch",
+        key=f"{key_prefix}_xlsx",
+    )
+
+    for tbl_name, df in (bundle.get("tables") or {}).items():
+        st.markdown(f"**{tbl_name}**")
+        if df is not None and not df.empty:
+            st.dataframe(df, width="stretch", hide_index=True)
+        else:
+            st.caption("No records for this section in 2026.")
+
+
+def render_yearbook_2026_section(
+    con,
+    archive_dir: Path,
+    selected,
+    key: str,
+    cust: pd.DataFrame,
+    *,
+    current_user: dict,
+) -> None:
+    """Render Yearbook 2026 with tailored downloads for Whole Company, Customers, Managers, Associates, and MRs."""
+    st.subheader(":material/auto_stories: Aaradhya Pharmaceuticals — Yearbook 2026")
+    st.caption(
+        "Personalized 2026 Annual Yearbook celebrating achievements across Aaradhya Pharmaceuticals, "
+        "Customers, Managers, Sales Associates, and Medical Representatives (MRs)."
+    )
+
+    ensure_invoice_detail(con, archive_dir, selected)
+    milestones = compute_aaradhya_2026_milestones(con, cust, archive_dir=archive_dir, year="2026")
+    k = milestones["org_kpis"]
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Companies Added (2026)", f"{k['companies_added_count']:,}")
+    m2.metric("New Areas Explored (2026)", f"{k['new_areas_count']:,}")
+    m3.metric("New Associations (2026)", f"{k['new_associations_count']:,}")
+    m4.metric("Active Customers (2026)", f"{k['active_customers']:,}")
+
+    role = str(current_user.get("role") or "")
+    is_admin_or_mgr = role in ("Super Admin", "Administrator", "Management", "Sales Manager")
+    is_mr = role == "MR"
+    is_rep = role == "Sales Representative"
+
+    all_users = list_users(con)
+    active_users = [u for u in all_users if int(u.get("is_active", 1)) == 1] if all_users else []
+
+    managers = [u for u in active_users if u.get("role") in ("Super Admin", "Administrator", "Management", "Sales Manager")]
+    associates = [u for u in active_users if u.get("role") == "Sales Representative"]
+    mrs = [u for u in active_users if u.get("role") == "MR"]
+
+    tabs = st.tabs(
+        [
+            "Aaradhya Pharmaceuticals (Whole Org)",
+            "Customer Yearbook 2026",
+            "Managers Yearbook 2026",
+            "Associates (Sales Reps) Yearbook 2026",
+            "MR Yearbook 2026",
+        ]
+    )
+
+    with tabs[0]:
+        org_bundle = build_company_yearbook_2026(milestones)
+        _render_bundle_preview_and_downloads(org_bundle, file_prefix="aaradhya_pharmaceuticals", key_prefix="yb_org")
+
+    with tabs[1]:
+        st.info(
+            "Customer Privacy Scope: Customer Yearbooks highlight the customer's own 2026 milestones "
+            "and limit Aaradhya Pharmaceuticals highlights strictly to Companies Added, New Areas Explored, and New Associations."
+        )
+        if cust is None or cust.empty:
+            st.info("No customers available.")
+        else:
+            c_opts = cust["code"].astype(str).tolist()
+            c_names = dict(zip(cust["code"].astype(str), cust["customer_name"].astype(str)))
+            sel_c = st.selectbox(
+                "Select Customer",
+                c_opts,
+                format_func=lambda c: f"{c} · {c_names.get(c, c)}",
+                key="yb_cust_sel",
+            )
+            crow = cust[cust["code"].astype(str) == sel_c].iloc[0]
+            cust_bundle = build_customer_yearbook_2026(milestones, customer_row=crow)
+            _render_bundle_preview_and_downloads(
+                cust_bundle,
+                file_prefix=f"customer_{sel_c}",
+                key_prefix=f"yb_cust_{sel_c}",
+            )
+
+    with tabs[2]:
+        if not managers:
+            st.info("No active Manager / Admin accounts found.")
+        else:
+            if not is_admin_or_mgr:
+                st.caption("Showing Manager Yearbook options.")
+            m_map = {int(u["user_id"]): u for u in managers}
+            sel_m = st.selectbox(
+                "Select Manager",
+                list(m_map.keys()),
+                format_func=lambda uid: f"{m_map[uid]['display_name']} ({m_map[uid]['role']})",
+                key="yb_mgr_sel",
+            )
+            mgr_bundle = build_associate_or_manager_yearbook_2026(con, milestones, user_row=m_map[sel_m])
+            _render_bundle_preview_and_downloads(
+                mgr_bundle,
+                file_prefix=f"manager_{m_map[sel_m]['username']}",
+                key_prefix=f"yb_mgr_{sel_m}",
+            )
+
+    with tabs[3]:
+        if not associates:
+            st.info("No active Sales Representative (Associate) accounts found.")
+        else:
+            a_map = {int(u["user_id"]): u for u in associates}
+            opts_a = list(a_map.keys())
+            if is_rep and int(current_user.get("user_id") or 0) in a_map:
+                opts_a = [int(current_user["user_id"])]
+            sel_a = st.selectbox(
+                "Select Sales Associate",
+                opts_a,
+                format_func=lambda uid: f"{a_map[uid]['display_name']} ({a_map[uid]['username']})",
+                key="yb_assoc_sel",
+            )
+            assoc_bundle = build_associate_or_manager_yearbook_2026(con, milestones, user_row=a_map[sel_a])
+            _render_bundle_preview_and_downloads(
+                assoc_bundle,
+                file_prefix=f"associate_{a_map[sel_a]['username']}",
+                key_prefix=f"yb_assoc_{sel_a}",
+            )
+
+    with tabs[4]:
+        if not mrs:
+            st.info("No active MR accounts found.")
+        else:
+            mr_map = {int(u["user_id"]): u for u in mrs}
+            opts_mr = list(mr_map.keys())
+            if is_mr and int(current_user.get("user_id") or 0) in mr_map:
+                opts_mr = [int(current_user["user_id"])]
+            sel_mr = st.selectbox(
+                "Select Medical Representative (MR)",
+                opts_mr,
+                format_func=lambda uid: f"{mr_map[uid]['display_name']} ({mr_map[uid]['username']})",
+                key="yb_mr_sel",
+            )
+            mr_bundle = build_mr_yearbook_2026(con, milestones, user_row=mr_map[sel_mr])
+            _render_bundle_preview_and_downloads(
+                mr_bundle,
+                file_prefix=f"mr_{mr_map[sel_mr]['username']}",
+                key_prefix=f"yb_mr_{sel_mr}",
+            )

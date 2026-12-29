@@ -36,6 +36,7 @@ NAV_SECTIONS = (
     "Messaging & Campaigns",
     "Mobile Field App",
     "Reports & Alerts",
+    "Yearbook 2026",
     "Data & Audit Centre",
     "Settings & Administration",
     "Help & Report Guide",
@@ -57,6 +58,7 @@ ROLE_PERMISSIONS: dict[str, tuple[str, ...]] = {
         "Messaging & Campaigns",
         "Mobile Field App",
         "Reports & Alerts",
+        "Yearbook 2026",
         "Help & Report Guide",
     ),
     "Sales Representative": (
@@ -68,11 +70,13 @@ ROLE_PERMISSIONS: dict[str, tuple[str, ...]] = {
         "Action Centre",
         "Messaging & Campaigns",
         "Mobile Field App",
+        "Yearbook 2026",
         "Help & Report Guide",
     ),
     "MR": (
         "MR Portal",
         "Mobile Field App",
+        "Yearbook 2026",
         "Help & Report Guide",
     ),
     "Read-only": (
@@ -81,6 +85,7 @@ ROLE_PERMISSIONS: dict[str, tuple[str, ...]] = {
         "Inventory Intelligence",
         "Expiry & Batch Control",
         "Reports & Alerts",
+        "Yearbook 2026",
         "Help & Report Guide",
     ),
 }

@@ -37,6 +37,7 @@ from app_modules.product_intelligence import (
     render_product_intelligence_tab,
 )
 from app_modules.reports import render_reports_and_alerts_section
+from app_modules.yearbook_view import render_yearbook_2026_section
 from app_modules.sales_intelligence import render_sales_intelligence_tab
 from app_modules.settings import render_settings_admin_section
 from app_modules.visit_territory_view import (
@@ -369,6 +370,11 @@ elif selected_section == "Messaging & Campaigns":
 elif selected_section == "Reports & Alerts":
     render_reports_and_alerts_section(
         CON, ARCHIVE_DIR, selected, key, cust, monthly, CFG, actor=actor
+    )
+
+elif selected_section == "Yearbook 2026":
+    render_yearbook_2026_section(
+        CON, ARCHIVE_DIR, selected, key, cust, current_user=current_user
     )
 
 elif selected_section == "Data & Audit Centre":

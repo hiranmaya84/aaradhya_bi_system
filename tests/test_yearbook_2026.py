@@ -1,0 +1,143 @@
+"""Tests for Aaradhya Pharmaceuticals Yearbook 2026."""
+
+from __future__ import annotations
+
+import io
+import zipfile
+
+import pandas as pd
+
+from core.auth import create_first_admin, create_user, set_mr_assignments
+from core.database import init_db
+from core.yearbook_2026 import (
+    build_associate_or_manager_yearbook_2026,
+    build_company_yearbook_2026,
+    build_customer_yearbook_2026,
+    build_mr_yearbook_2026,
+    compute_aaradhya_2026_milestones,
+    export_yearbook_2026_excel,
+    export_yearbook_2026_pdf,
+)
+
+
+def test_yearbook_2026_all_roles_and_customer_privacy_scope(tmp_path) -> None:
+    con = init_db(tmp_path / "yb2026.sqlite")
+    admin_id = int(
+        create_first_admin(
+            con,
+            username="admin",
+            display_name="Hiranmaya",
+            password="Password123!",
+            password_confirmation="Password123!",
+        )
+    )
+    rep_id = int(
+        create_user(
+            con,
+            username="rahul",
+            display_name="Rahul Rep",
+            role="Sales Representative",
+            password="Password123!",
+            acting_user_id=admin_id,
+        )
+    )
+    mr_id = int(
+        create_user(
+            con,
+            username="tapas",
+            display_name="Tapas MR",
+            role="MR",
+            password="Password123!",
+            acting_user_id=admin_id,
+        )
+    )
+    set_mr_assignments(con, user_id=mr_id, assignments=[("Livin Formulations", "")], acting_user_id=admin_id)
+
+    con.execute(
+        """
+        INSERT INTO snapshots (snapshot_key, source_file, sha256, uploaded_at, cutoff_date, status, financial_year)
+        VALUES ('snap_26', 'yb26.zip', 'sha26', '2026-12-28T00:00:00', '2026-12-28', 'Validated', 'FY26-27')
+        """
+    )
+    # Pre-2026 baseline + 2026 new company, new area, new customer
+    pd.DataFrame(
+        [
+            {"snapshot_key": "snap_26", "invoice_key": "INV-25-1", "customer_code": "C101", "invoice_date": "2025-11-10", "final_amount": 10000.0},
+            {"snapshot_key": "snap_26", "invoice_key": "INV-26-1", "customer_code": "C101", "invoice_date": "2026-04-15", "final_amount": 25000.0},
+            {"snapshot_key": "snap_26", "invoice_key": "INV-26-2", "customer_code": "C102", "invoice_date": "2026-08-20", "final_amount": 18000.0},
+        ]
+    ).to_sql("invoice_sales", con, if_exists="replace", index=False)
+    pd.DataFrame(
+        [
+            {"snapshot_key": "snap_26", "invoice_key": "INV-25-1", "customer_code": "C101", "invoice_date": "2025-11-10", "product_code": "P1", "product_name": "OLD MED", "line_amount": 10000.0},
+            {"snapshot_key": "snap_26", "invoice_key": "INV-26-1", "customer_code": "C101", "invoice_date": "2026-04-15", "product_code": "P2", "product_name": "LIVINAC P TAB", "line_amount": 25000.0},
+            {"snapshot_key": "snap_26", "invoice_key": "INV-26-2", "customer_code": "C102", "invoice_date": "2026-08-20", "product_code": "P2", "product_name": "LIVINAC P TAB", "line_amount": 18000.0},
+        ]
+    ).to_sql("invoice_lines", con, if_exists="replace", index=False)
+    pd.DataFrame(
+        [
+            {"code": "P1", "name": "OLD MED", "manufacturer": "Old Pharma", "brand": "Old Pharma"},
+            {"code": "P2", "name": "LIVINAC P TAB", "manufacturer": "Livin Formulations", "brand": "Livin Formulations"},
+        ]
+    ).to_sql("products", con, if_exists="replace", index=False)
+
+    con.execute(
+        "INSERT INTO customer_assignments (customer_code, assigned_rep, updated_at) VALUES ('C101', 'rahul', '2026-01-01')"
+    )
+    con.execute(
+        """
+        INSERT INTO field_visits (visit_date, representative, customer_code, customer_name, purpose, status, outcome, order_value, notes, created_at)
+        VALUES ('2026-05-01', 'rahul', 'C101', 'Solonika Medical Store', 'Order', 'Completed', 'Order Booked', 12000.0, '', '2026-05-01')
+        """
+    )
+    con.commit()
+
+    cust_df = pd.DataFrame(
+        [
+            {"code": "C101", "customer_name": "Solonika Medical Store", "area": "Diptipur", "city": "Diptipur"},
+            {"code": "C102", "customer_name": "Padampur Care", "area": "Padampur", "city": "Padampur"},
+        ]
+    )
+
+    milestones = compute_aaradhya_2026_milestones(con, cust_df, year="2026")
+    assert milestones["org_kpis"]["total_sales"] == 43000.0
+    assert "Livin Formulations" in milestones["companies_added_df"]["Company Added"].tolist()
+    assert "Padampur" in milestones["new_areas_df"]["New Area Explored"].tolist()
+    assert "Padampur Care" in milestones["new_associations_df"]["Partner / Entity Name"].tolist()
+
+    # 1. Whole Company Yearbook
+    org_yb = build_company_yearbook_2026(milestones)
+    assert export_yearbook_2026_pdf(org_yb).startswith(b"%PDF")
+    with zipfile.ZipFile(io.BytesIO(export_yearbook_2026_excel(org_yb))) as zf:
+        assert "xl/workbook.xml" in zf.namelist()
+
+    # 2. Customer Yearbook — must NOT contain Aaradhya internal total revenue
+    cust_yb = build_customer_yearbook_2026(milestones, customer_row=cust_df.iloc[0])
+    assert "Aaradhya 2026 Total Revenue" not in cust_yb["summary_metrics"]
+    assert "Aaradhya 2026 — Companies Added" in cust_yb["summary_metrics"]
+    assert "Aaradhya 2026 — New Areas Explored" in cust_yb["summary_metrics"]
+    assert "Aaradhya 2026 — New Associations" in cust_yb["summary_metrics"]
+    assert export_yearbook_2026_pdf(cust_yb).startswith(b"%PDF")
+
+    # 3. Manager & Associate Yearbooks
+    mgr_yb = build_associate_or_manager_yearbook_2026(
+        con, milestones, user_row={"user_id": admin_id, "username": "admin", "display_name": "Hiranmaya", "role": "Administrator"}
+    )
+    assert "Aaradhya 2026 Total Revenue" in mgr_yb["summary_metrics"]
+    assert export_yearbook_2026_pdf(mgr_yb).startswith(b"%PDF")
+
+    rep_yb = build_associate_or_manager_yearbook_2026(
+        con, milestones, user_row={"user_id": rep_id, "username": "rahul", "display_name": "Rahul Rep", "role": "Sales Representative"}
+    )
+    assert "25,000" in rep_yb["summary_metrics"]["2026 Sales Delivered"]
+    assert export_yearbook_2026_pdf(rep_yb).startswith(b"%PDF")
+
+    # 4. MR Yearbook
+    mr_yb = build_mr_yearbook_2026(
+        con, milestones, user_row={"user_id": mr_id, "username": "tapas", "display_name": "Tapas MR", "role": "MR"}
+    )
+    assert "Livin Formulations" in mr_yb["summary_metrics"]["Assigned Companies"]
+    assert "43,000" in mr_yb["summary_metrics"]["2026 Company Sale Value"]
+    assert export_yearbook_2026_pdf(mr_yb).startswith(b"%PDF")
+    with zipfile.ZipFile(io.BytesIO(export_yearbook_2026_excel(mr_yb))) as zf:
+        assert "xl/workbook.xml" in zf.namelist()
