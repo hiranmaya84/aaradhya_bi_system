@@ -88,8 +88,12 @@ def render_yearbook_2026_section(
     is_mr = role == "MR"
     is_rep = role == "Sales Representative"
 
-    all_users = list_users(con)
-    active_users = [u for u in all_users if int(u.get("is_active", 1)) == 1] if all_users else []
+    all_users_df = list_users(con)
+    if isinstance(all_users_df, pd.DataFrame):
+        user_records = all_users_df.to_dict("records") if not all_users_df.empty else []
+    else:
+        user_records = list(all_users_df or [])
+    active_users = [u for u in user_records if int(u.get("is_active", 1)) == 1]
 
     managers = [u for u in active_users if u.get("role") in ("Super Admin", "Administrator", "Management", "Sales Manager")]
     associates = [u for u in active_users if u.get("role") == "Sales Representative"]
