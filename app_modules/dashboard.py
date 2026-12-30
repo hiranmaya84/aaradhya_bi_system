@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
@@ -35,8 +37,18 @@ from core.financial_reconciliation import (
 from core.formatting import format_inr
 from core.inventory_intelligence import load_inventory_batches, load_inventory_products
 from core.marg_parser import complete_month_cutoff
+from core.party_payments import (
+    load_party_payments_from_snapshot,
+    summarize_filtered_party_payments,
+)
 from core.rep_intelligence import compute_rep_scorecard
 from core.target_engine import load_sales_targets
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _cached_load_party_payments(archive_dir_str: str, source_file: str, sha256: str) -> dict:
+    return load_party_payments_from_snapshot(archive_dir_str, source_file, sha256)
+
 
 
 def render_management_dashboard(
@@ -124,16 +136,30 @@ def render_management_dashboard(
         if not bi_active.empty and "severity" in bi_active.columns
         else 0
     )
-    sub_tabs = st.tabs(
-        [
-            "Unified command centre",
-            "Business overview",
-            "Daily briefing & action log",
-            "Daily operations control",
-            "Pain points & achievements",
-            "BI KPI Scorecard",
-        ]
+    can_view_payments = bool(
+        current_user
+        and str(current_user.get("role") or "")
+        in ("Super Admin", "Administrator", "Management", "Sales Manager", "Read-only")
     )
+    party_pay_data: dict | None = None
+    if can_view_payments and archive_dir is not None and selected is not None:
+        party_pay_data = _cached_load_party_payments(
+            str(archive_dir),
+            str(getattr(selected, "source_file", "") or ""),
+            str(getattr(selected, "sha256", "") or ""),
+        )
+
+    tab_labels = [
+        "Unified command centre",
+        "Business overview",
+        "Daily briefing & action log",
+        "Daily operations control",
+        "Pain points & achievements",
+        "BI KPI Scorecard",
+    ]
+    if can_view_payments:
+        tab_labels.append("Payments to parties")
+    sub_tabs = st.tabs(tab_labels)
     with sub_tabs[1]:
         render_overview_tab(cust, monthly, selected)
 
@@ -365,6 +391,9 @@ def render_management_dashboard(
                         alt="Fast-moving SKUs",
                     )
 
+        if can_view_payments and party_pay_data is not None:
+            _render_party_payments_summary_card(party_pay_data, search_q=search_q)
+
         st.divider()
         @st.fragment
         def _render_command_alert_queue() -> None:
@@ -473,6 +502,10 @@ def render_management_dashboard(
         render_bi_kpi_justification_tab(
             con, archive_dir, selected, cust, monthly, cfg, current_user=current_user
         )
+
+    if can_view_payments:
+        with sub_tabs[6]:
+            render_party_payments_tab(party_pay_data, selected)
 
 
 def render_pain_points_achievements_dashboard(
@@ -763,3 +796,427 @@ def render_bi_kpi_justification_tab(
                 width="stretch",
                 hide_index=True,
             )
+
+
+def _render_party_payments_summary_card(party_pay_data: dict, *, search_q: str = "") -> None:
+    """Compact summary card of payments made by Aaradhya Pharmaceuticals to other parties."""
+    with st.container(border=True):
+        st.markdown(":material/payments: Payments Made by Aaradhya Pharmaceuticals to Parties")
+        if not party_pay_data or not party_pay_data.get("available"):
+            msg = (party_pay_data or {}).get("message") or "General ledger payment data unavailable for this snapshot."
+            st.info(msg)
+            return
+
+        s = party_pay_data["summary"]
+        pay_df = party_pay_data["payments_df"]
+        latest_m_lbl = f"Latest month ({s['current_month_label']})" if s["current_month_label"] else "Latest month paid"
+        with st.grid(4, gap="small"):
+            st.metric(
+                "Total paid to parties",
+                format_inr(s["total_paid"]),
+                delta=f"{s['payment_count']:,} vouchers · {s['unique_parties']:,} parties",
+                delta_color="off",
+                border=True,
+                height="stretch",
+            )
+            st.metric(
+                latest_m_lbl,
+                format_inr(s["current_month_paid"]),
+                delta=f"Last paid: {s['latest_payment_date']}" if s["latest_payment_date"] else None,
+                delta_color="off",
+                border=True,
+                height="stretch",
+            )
+            st.metric(
+                "Largest single payment",
+                format_inr(s["largest_payment"]),
+                delta=s["largest_party_name"][:28] if s["largest_party_name"] else None,
+                delta_color="off",
+                border=True,
+                height="stretch",
+            )
+            st.metric(
+                "Creditors payable (D3*)",
+                format_inr(s["total_creditors_payable"]),
+                delta=f"{s['total_creditors_count']:,} open creditor accounts",
+                delta_color="off",
+                border=True,
+                height="stretch",
+            )
+
+        if pay_df.empty:
+            st.info(party_pay_data.get("message") or "No outgoing payment vouchers (BOOK='P') recorded in this snapshot.")
+            return
+
+        recent_df = pay_df.copy()
+        if search_q:
+            mask = (
+                recent_df["party_name"].astype(str).str.lower().str.contains(search_q, na=False)
+                | recent_df["party_code"].astype(str).str.lower().str.contains(search_q, na=False)
+                | recent_df["narration"].astype(str).str.lower().str.contains(search_q, na=False)
+                | recent_df["bill_reference"].astype(str).str.lower().str.contains(search_q, na=False)
+            )
+            recent_df = recent_df[mask]
+
+        if recent_df.empty:
+            st.info("No party payments match the current search filter.")
+            return
+
+        st.caption(
+            "Latest 10 payment vouchers from Marg `gledger.csv` (`BOOK='P'`). Open the **Payments to parties** tab for full history, filters, charts, and CSV exports."
+        )
+        st.dataframe(
+            recent_df.head(10)[
+                [
+                    "payment_date",
+                    "voucher_no",
+                    "party_name",
+                    "paid_from_name",
+                    "amount",
+                    "payment_mode",
+                    "bill_reference",
+                ]
+            ],
+            column_config={
+                "payment_date": st.column_config.TextColumn("Date", width="small"),
+                "voucher_no": st.column_config.TextColumn("Voucher", width="small"),
+                "party_name": st.column_config.TextColumn("Party Paid"),
+                "paid_from_name": st.column_config.TextColumn("Paid From", width="small"),
+                "amount": st.column_config.NumberColumn("Amount (₹)", format="₹%.2f"),
+                "payment_mode": st.column_config.TextColumn("Mode", width="small"),
+                "bill_reference": st.column_config.TextColumn("Bill Ref"),
+            },
+            width="stretch",
+            height=260,
+            hide_index=True,
+            alt="Recent payments made by Aaradhya Pharmaceuticals to other parties",
+        )
+
+
+def render_party_payments_tab(party_pay_data: dict | None, selected) -> None:
+    """Render full Payments to Parties analytics tab on the Management Dashboard."""
+    st.subheader(":material/payments: Payments Made by Aaradhya Pharmaceuticals to Other Parties")
+    st.caption(
+        "Double-entry outgoing payment vouchers extracted from Marg ERP9 `gledger.csv` (`BOOK='P'`), "
+        "enriched with party details from `order.csv` and account groups from `acgroup.csv`."
+    )
+
+    if not party_pay_data or not party_pay_data.get("available"):
+        msg = (party_pay_data or {}).get("message") or "General ledger data is unavailable for this snapshot."
+        st.warning(msg)
+        return
+
+    raw_df = party_pay_data["payments_df"]
+    creditors_df = party_pay_data["creditors_df"]
+    cash_purchases_df = party_pay_data["cash_purchases_df"]
+    base_summary = party_pay_data["summary"]
+
+    if base_summary["unbalanced_vouchers"] > 0:
+        st.warning(
+            f"{base_summary['unbalanced_vouchers']:,} payment voucher(s) have a debit/credit imbalance in `gledger.csv` — review before final reporting."
+        )
+    elif base_summary["payment_count"] > 0:
+        st.success(
+            f"All {base_summary['payment_count']:,} outgoing payment voucher(s) passed double-entry debit/credit balance checks."
+        )
+
+    if base_summary["cash_purchase_count"] > 0:
+        st.info(
+            f"Note: {base_summary['cash_purchase_count']:,} cash/bank purchase voucher(s) (`BOOK='A'`) totaling "
+            f"**{format_inr(base_summary['cash_purchase_total'])}** are tracked separately below and excluded from `BOOK='P'` party payment totals."
+        )
+
+    if raw_df.empty:
+        st.info(party_pay_data.get("message") or "No outgoing payment vouchers (BOOK='P') found in this snapshot.")
+    else:
+        valid_dates = sorted([d for d in raw_df["payment_date"].astype(str).tolist() if d])
+        min_d = date.fromisoformat(valid_dates[0]) if valid_dates else None
+        max_d = date.fromisoformat(valid_dates[-1]) if valid_dates else None
+
+        f1, f2, f3, f4 = st.columns(4)
+        start_d = f1.date_input("From date", value=min_d, min_value=min_d, max_value=max_d, key="pp_start_dt") if min_d and max_d else None
+        end_d = f2.date_input("To date", value=max_d, min_value=min_d, max_value=max_d, key="pp_end_dt") if min_d and max_d else None
+        mode_opts = ["All modes"] + sorted(raw_df["payment_mode"].dropna().astype(str).unique().tolist())
+        sel_mode = f3.selectbox("Payment mode", mode_opts, key="pp_mode_sel")
+        grp_opts = ["All groups"] + sorted(raw_df["group_name"].dropna().astype(str).unique().tolist())
+        sel_grp = f4.selectbox("Account group", grp_opts, key="pp_grp_sel")
+
+        p1, p2 = st.columns([1.2, 1.8])
+        party_opts = ["All parties"] + sorted(raw_df["party_name"].dropna().astype(str).unique().tolist())
+        sel_party = p1.selectbox("Filter by party", party_opts, key="pp_party_sel")
+        q = p2.text_input("Search party, code, voucher, narration, or bill ref", key="pp_search_q").strip().lower()
+
+        filtered = raw_df.copy()
+        if start_d is not None:
+            filtered = filtered[filtered["payment_date"] >= start_d.isoformat()]
+        if end_d is not None:
+            filtered = filtered[filtered["payment_date"] <= end_d.isoformat()]
+        if sel_mode != "All modes":
+            filtered = filtered[filtered["payment_mode"] == sel_mode]
+        if sel_grp != "All groups":
+            filtered = filtered[filtered["group_name"] == sel_grp]
+        if sel_party != "All parties":
+            filtered = filtered[filtered["party_name"] == sel_party]
+        if q:
+            mask = (
+                filtered["party_name"].astype(str).str.lower().str.contains(q, na=False)
+                | filtered["party_code"].astype(str).str.lower().str.contains(q, na=False)
+                | filtered["voucher_no"].astype(str).str.lower().str.contains(q, na=False)
+                | filtered["narration"].astype(str).str.lower().str.contains(q, na=False)
+                | filtered["bill_reference"].astype(str).str.lower().str.contains(q, na=False)
+            )
+            filtered = filtered[mask]
+
+        agg = summarize_filtered_party_payments(
+            filtered,
+            creditors_df,
+            cash_purchases_df,
+            unbalanced_vouchers=base_summary["unbalanced_vouchers"],
+        )
+        fs = agg["summary"]
+        monthly_df = agg["monthly_df"]
+        mode_df = agg["mode_summary_df"]
+        party_df = agg["party_summary_df"]
+
+        with st.grid(4, gap="small"):
+            st.metric(
+                "Total paid (filtered)",
+                format_inr(fs["total_paid"]),
+                delta=f"Avg {format_inr(fs['avg_payment'])} / voucher" if fs["payment_count"] else None,
+                delta_color="off",
+                border=True,
+                height="stretch",
+            )
+            st.metric(
+                "Vouchers & parties paid",
+                f"{fs['payment_count']:,} / {fs['unique_parties']:,}",
+                delta=f"{fs['earliest_payment_date']} to {fs['latest_payment_date']}" if fs["earliest_payment_date"] else None,
+                delta_color="off",
+                border=True,
+                height="stretch",
+            )
+            st.metric(
+                f"Latest month ({fs['current_month_label']})" if fs["current_month_label"] else "Latest month paid",
+                format_inr(fs["current_month_paid"]),
+                delta=f"Largest: {format_inr(fs['largest_payment'])}" if fs["largest_payment"] else None,
+                delta_color="off",
+                border=True,
+                height="stretch",
+            )
+            st.metric(
+                "Total creditors payable (D3*)",
+                format_inr(fs["total_creditors_payable"]),
+                delta=f"{fs['total_creditors_count']:,} open creditor accounts",
+                delta_color="off",
+                border=True,
+                height="stretch",
+            )
+
+        c_left, c_right = st.columns([1.45, 1.0], gap="medium")
+        with c_left:
+            with st.container(border=True):
+                st.markdown(":material/bar_chart: Monthly Payments Made")
+                if not monthly_df.empty:
+                    fig_m = go.Figure(
+                        data=[
+                            go.Bar(
+                                x=monthly_df["month"].astype(str),
+                                y=pd.to_numeric(monthly_df["total_paid"], errors="coerce").fillna(0.0),
+                                marker=dict(color="#2563EB"),
+                                customdata=monthly_df[["payment_count", "parties_paid"]].values,
+                                hovertemplate="%{x}<br>₹%{y:,.2f}<br>%{customdata[0]} vouchers · %{customdata[1]} parties<extra></extra>",
+                            )
+                        ]
+                    )
+                    fig_m.update_layout(
+                        height=280,
+                        margin=dict(l=10, r=10, t=10, b=10),
+                        paper_bgcolor="rgba(0,0,0,0)",
+                        plot_bgcolor="rgba(0,0,0,0)",
+                        xaxis=dict(showgrid=False, zeroline=False),
+                        yaxis=dict(showgrid=True, gridcolor="#E2E8F0", zeroline=False),
+                        showlegend=False,
+                    )
+                    st.plotly_chart(fig_m, width="stretch", config={"displayModeBar": False})
+                else:
+                    st.info("No monthly payment data for current filters.")
+
+        with c_right:
+            with st.container(border=True):
+                st.markdown(":material/pie_chart: Payments by Mode")
+                if not mode_df.empty:
+                    palette = ["#2563EB", "#7C3AED", "#16A34A", "#F59E0B", "#0EA5E9", "#64748B"]
+                    fig_mode = go.Figure(
+                        data=[
+                            go.Pie(
+                                labels=mode_df["payment_mode"],
+                                values=mode_df["total_paid"],
+                                hole=0.58,
+                                marker=dict(colors=palette[: len(mode_df)]),
+                                textinfo="none",
+                                hovertemplate="%{label}: ₹%{value:,.2f} (%{percent})<extra></extra>",
+                            )
+                        ]
+                    )
+                    fig_mode.update_layout(
+                        height=280,
+                        margin=dict(l=5, r=5, t=10, b=10),
+                        paper_bgcolor="rgba(0,0,0,0)",
+                        legend=dict(orientation="v", yanchor="middle", y=0.5, xanchor="left", x=1.02),
+                        annotations=[
+                            dict(
+                                text=f"<b>{fs['payment_count']:,}</b><br>Vouchers",
+                                x=0.5,
+                                y=0.5,
+                                font=dict(size=13, color="#0F172A"),
+                                showarrow=False,
+                            )
+                        ],
+                    )
+                    st.plotly_chart(fig_mode, width="stretch", config={"displayModeBar": False})
+                else:
+                    st.info("No payment mode data for current filters.")
+
+        cutoff_tag = str(getattr(selected, "cutoff_date", "snapshot") or "snapshot")
+        with st.container(border=True):
+            hdr_p, dl_p = st.columns([3.5, 1.2], vertical_alignment="center")
+            hdr_p.markdown(":material/business: Party-Wise Payments Summary")
+            dl_p.download_button(
+                "Download Party Summary CSV",
+                data=party_df.to_csv(index=False).encode("utf-8"),
+                file_name=f"aaradhya_party_payments_summary_{cutoff_tag}.csv",
+                mime="text/csv",
+                width="stretch",
+                key="dl_pp_summary_csv",
+            )
+            if party_df.empty:
+                st.info("No party payments match the current filters.")
+            else:
+                st.dataframe(
+                    party_df[
+                        [
+                            "party_code",
+                            "party_name",
+                            "group_name",
+                            "city",
+                            "payment_count",
+                            "total_paid",
+                            "share_pct",
+                            "last_payment_date",
+                            "payable_amount",
+                        ]
+                    ],
+                    column_config={
+                        "party_code": st.column_config.TextColumn("Code", width="small"),
+                        "party_name": st.column_config.TextColumn("Party Name"),
+                        "group_name": st.column_config.TextColumn("Account Group"),
+                        "city": st.column_config.TextColumn("City", width="small"),
+                        "payment_count": st.column_config.NumberColumn("Vouchers", format="%d"),
+                        "total_paid": st.column_config.NumberColumn("Total Paid (₹)", format="₹%.2f"),
+                        "share_pct": st.column_config.NumberColumn("Share %", format="%.1f%%"),
+                        "last_payment_date": st.column_config.TextColumn("Last Paid", width="small"),
+                        "payable_amount": st.column_config.NumberColumn("Closing Payable (₹)", format="₹%.2f"),
+                    },
+                    width="stretch",
+                    height=320,
+                    hide_index=True,
+                )
+
+        with st.container(border=True):
+            hdr_v, dl_v = st.columns([3.5, 1.2], vertical_alignment="center")
+            hdr_v.markdown(":material/receipt_long: Detailed Payment Voucher Register")
+            dl_v.download_button(
+                "Download Register CSV",
+                data=filtered.to_csv(index=False).encode("utf-8"),
+                file_name=f"aaradhya_party_payments_register_{cutoff_tag}.csv",
+                mime="text/csv",
+                width="stretch",
+                key="dl_pp_register_csv",
+            )
+            if filtered.empty:
+                st.info("No payment vouchers match the current filters.")
+            else:
+                st.dataframe(
+                    filtered[
+                        [
+                            "payment_date",
+                            "voucher_no",
+                            "party_code",
+                            "party_name",
+                            "group_name",
+                            "paid_from_name",
+                            "amount",
+                            "payment_mode",
+                            "narration",
+                            "bill_reference",
+                        ]
+                    ],
+                    column_config={
+                        "payment_date": st.column_config.TextColumn("Date", width="small"),
+                        "voucher_no": st.column_config.TextColumn("Voucher #", width="small"),
+                        "party_code": st.column_config.TextColumn("Code", width="small"),
+                        "party_name": st.column_config.TextColumn("Party Name"),
+                        "group_name": st.column_config.TextColumn("Group", width="small"),
+                        "paid_from_name": st.column_config.TextColumn("Paid From", width="small"),
+                        "amount": st.column_config.NumberColumn("Amount (₹)", format="₹%.2f"),
+                        "payment_mode": st.column_config.TextColumn("Mode", width="small"),
+                        "narration": st.column_config.TextColumn("Narration / REMARK1"),
+                        "bill_reference": st.column_config.TextColumn("Bill Ref / REMARK2"),
+                    },
+                    width="stretch",
+                    height=380,
+                    hide_index=True,
+                )
+
+    if not creditors_df.empty:
+        with st.expander(f"All Sundry Creditors (D3*) Closing Balances ({len(creditors_df):,} accounts)", expanded=False):
+            st.caption(
+                "In Marg ERP9 `order.csv`, negative creditor closing balances represent amounts payable by Aaradhya Pharmaceuticals."
+            )
+            st.dataframe(
+                creditors_df[
+                    [
+                        "party_code",
+                        "party_name",
+                        "group_name",
+                        "city",
+                        "opening_balance",
+                        "period_debit",
+                        "period_credit",
+                        "closing_balance",
+                        "payable_amount",
+                    ]
+                ],
+                column_config={
+                    "party_code": st.column_config.TextColumn("Code", width="small"),
+                    "party_name": st.column_config.TextColumn("Creditor Party"),
+                    "group_name": st.column_config.TextColumn("Group"),
+                    "city": st.column_config.TextColumn("City", width="small"),
+                    "opening_balance": st.column_config.NumberColumn("Opening (₹)", format="₹%.2f"),
+                    "period_debit": st.column_config.NumberColumn("Debit / Paid (₹)", format="₹%.2f"),
+                    "period_credit": st.column_config.NumberColumn("Credit / Purchases (₹)", format="₹%.2f"),
+                    "closing_balance": st.column_config.NumberColumn("Closing (₹)", format="₹%.2f"),
+                    "payable_amount": st.column_config.NumberColumn("Payable (₹)", format="₹%.2f"),
+                },
+                width="stretch",
+                height=320,
+                hide_index=True,
+            )
+
+    if not cash_purchases_df.empty:
+        with st.expander(f"Separate Cash/Bank Purchase Vouchers (BOOK='A', {len(cash_purchases_df):,} rows)", expanded=False):
+            st.dataframe(
+                cash_purchases_df,
+                column_config={
+                    "payment_date": st.column_config.TextColumn("Date", width="small"),
+                    "voucher_no": st.column_config.TextColumn("Voucher #", width="small"),
+                    "source_account_code": st.column_config.TextColumn("Source Code", width="small"),
+                    "source_account_name": st.column_config.TextColumn("Source Account"),
+                    "amount": st.column_config.NumberColumn("Amount (₹)", format="₹%.2f"),
+                    "narration": st.column_config.TextColumn("Narration"),
+                    "bill_reference": st.column_config.TextColumn("Bill Ref"),
+                },
+                width="stretch",
+                hide_index=True,
+            )
+
