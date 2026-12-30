@@ -39,10 +39,12 @@ _SECTION_ICONS: dict[str, str] = {
     "Sales Team & Territory": ":material/route:  ",
     "Action Centre": ":material/checklist:  ",
     "Messaging & Campaigns": ":material/campaign:  ",
+    "Mobile Field App": ":material/smartphone:  ",
     "Reports & Alerts": ":material/assessment:  ",
+    "Yearbook 2026": ":material/auto_stories:  ",
     "Data & Audit Centre": ":material/fact_check:  ",
     "Settings & Administration": ":material/settings:  ",
-    "Help & Report Guide": ":material/help_outline:  ",
+    "Help & Report Guide": ":material/help:  ",
 }
 
 def render_first_admin_setup(con, *, db_path: object | None = None) -> None:
@@ -268,9 +270,15 @@ def resolve_user_and_navigation(con, *, db_path: object | None = None) -> tuple[
                         st.rerun()
 
         st.markdown(
-            "<div style='padding:4px 0 8px 0; border-bottom:1px solid rgba(255,255,255,0.12); margin-bottom:10px;'>"
-            "<div style='font-size:1.1rem; font-weight:700; color:#F8FAFC; letter-spacing:0.2px;'>Aaradhya BI</div>"
-            "<div style='font-size:0.74rem; color:#93C5FD;'>Pharma Command Centre</div>"
+            "<div style='display:flex; align-items:center; gap:10px; padding:6px 0 10px 0; "
+            "border-bottom:1px solid rgba(255,255,255,0.12); margin-bottom:10px;'>"
+            "<div style='width:32px; height:32px; border-radius:8px; background:#2563EB; "
+            "display:flex; align-items:center; justify-content:center; color:#FFFFFF; "
+            "font-weight:800; font-size:0.95rem; flex-shrink:0;'>A</div>"
+            "<div>"
+            "<div style='font-size:1.08rem; font-weight:700; color:#F8FAFC; letter-spacing:0.2px; line-height:1.15;'>Aaradhya BI</div>"
+            "<div style='font-size:0.74rem; color:#93C5FD; line-height:1.2;'>Pharma Command Centre</div>"
+            "</div>"
             "</div>",
             unsafe_allow_html=True,
         )
@@ -302,6 +310,7 @@ def resolve_user_and_navigation(con, *, db_path: object | None = None) -> tuple[
             "Go to module",
             web_allowed,
             index=0,
+            format_func=lambda s: f"{_SECTION_ICONS.get(s, '')}{s}",
             key="main_nav_section",
             label_visibility="collapsed",
         )

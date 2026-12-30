@@ -61,11 +61,26 @@ st.markdown(
     """
 <style>
 /* Dark-Navy Sidebar Nav Pills */
+[data-testid="stSidebar"] [role="radiogroup"] {
+    gap: 2px !important;
+}
 [data-testid="stSidebar"] [role="radiogroup"] label {
+    display: flex !important;
+    align-items: center !important;
+    width: 100% !important;
     padding: 8px 12px !important;
     border-radius: 8px !important;
-    margin-bottom: 3px !important;
-    transition: background-color 0.15s ease;
+    margin-bottom: 2px !important;
+    cursor: pointer !important;
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+[data-testid="stSidebar"] [role="radiogroup"] label p,
+[data-testid="stSidebar"] [role="radiogroup"] label span {
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 6px !important;
+    font-size: 0.9rem !important;
+    line-height: 1.25 !important;
 }
 [data-testid="stSidebar"] [role="radiogroup"] label:hover {
     background-color: rgba(37, 99, 235, 0.22) !important;
@@ -74,6 +89,11 @@ st.markdown(
     background-color: #2563EB !important;
     color: #FFFFFF !important;
     font-weight: 600 !important;
+    box-shadow: 0 1px 4px rgba(37, 99, 235, 0.35);
+}
+[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) p,
+[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) span {
+    color: #FFFFFF !important;
 }
 [data-testid="stSidebar"] [role="radiogroup"] label > div:first-child {
     display: none !important;
