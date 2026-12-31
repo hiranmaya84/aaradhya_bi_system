@@ -1,4 +1,4 @@
-"""Aaradhya Retail Chemist Intelligence — Streamlit v1.6 entrypoint."""
+"""Aaradhya Retail Chemist Intelligence — Streamlit v3.0 entrypoint."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ from app_modules.visit_territory_view import (
     render_visit_conversion_tab,
 )
 from core.audit_engine import configure_file_logger
-from core.auth import has_permission
+from core.auth import get_allowed_sections, has_permission
 from core.command_centre import BI_ACTIVE_STATUSES
 from core.config import APP_VERSION, load_config
 from core.data_import import analyze_zip
@@ -98,16 +98,16 @@ st.markdown(
 [data-testid="stSidebar"] [role="radiogroup"] label > div:first-child {
     display: none !important;
 }
-/* Crisp White Cards on Light Canvas */
+/* Theme-Aware Elevated Cards (Light & Dark Mode Safe) */
 [data-testid="stMetric"] {
-    background-color: #FFFFFF;
+    background-color: var(--secondary-background-color);
     border-radius: 12px !important;
-    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
 }
 [data-testid="stVerticalBlockBorderWrapper"] {
-    background-color: #FFFFFF;
+    background-color: var(--secondary-background-color);
     border-radius: 12px !important;
-    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
 }
 .aaradhya-header-user {
     display: inline-flex;
@@ -115,9 +115,9 @@ st.markdown(
     gap: 6px;
     padding: 6px 12px;
     border-radius: 999px;
-    background: #EFF6FF;
-    border: 1px solid #BFDBFE;
-    color: #1E3A8A;
+    background: rgba(37, 99, 235, 0.12);
+    border: 1px solid rgba(37, 99, 235, 0.28);
+    color: var(--text-color);
     font-size: 0.82rem;
     font-weight: 600;
     white-space: nowrap;
@@ -126,11 +126,14 @@ st.markdown(
     margin-top: 8px;
     padding: 10px 14px;
     border-radius: 10px;
-    background: #EEF2FF;
-    border: 1px solid #E0E7FF;
-    color: #475569;
+    background: rgba(37, 99, 235, 0.07);
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    color: var(--text-color);
+    opacity: 0.85;
     font-size: 0.82rem;
     display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
     justify-content: space-between;
     align-items: center;
 }
@@ -199,22 +202,26 @@ def _render_top_header_bar(
             with st.container(width="content", gap=None):
                 st.markdown(f"### {selected_section}")
                 st.caption(f"Aaradhya Pharmaceuticals · Continuous BI v{APP_VERSION}")
-            st.text_input(
-                "Quick filter (Fast-Moving Items)",
-                placeholder="Filter fast-moving SKUs and products on this tab...",
-                help="Filters only the Fast-Moving Items table on the Management Dashboard.",
-                key="global_search_query",
-                label_visibility="collapsed",
-                width="stretch",
-            )
+            if selected_section == "Management Dashboard":
+                st.text_input(
+                    "Quick filter (Dashboard)",
+                    placeholder="Filter fast-moving SKUs & party payments...",
+                    help="Filters the Fast-Moving Items and recent Party Payments tables on the Management Dashboard.",
+                    key="global_search_query",
+                    label_visibility="collapsed",
+                    width="stretch",
+                )
+            else:
+                st.container(width="stretch")
+            can_open_actions = "Action Centre" in get_allowed_sections(current_user.get("role"))
             if st.button(
                 f"🔔 {alert_cnt}",
                 key="top_bar_alerts_btn",
-                help="Open Priority Action Centre",
+                help="Open Priority Action Centre" if can_open_actions else "Active priority alerts",
+                disabled=not can_open_actions,
             ):
-                if has_permission(current_user.get("role"), "view_action_centre") or current_user.get("role") == "Administrator":
-                    st.session_state["main_nav_section"] = "Action Centre"
-                    st.rerun()
+                st.session_state["main_nav_section"] = "Action Centre"
+                st.rerun()
             st.markdown(
                 f"<div class='aaradhya-header-user'>👤 {current_user.get('display_name', 'User')} · {current_user.get('role', '')}</div>",
                 unsafe_allow_html=True,

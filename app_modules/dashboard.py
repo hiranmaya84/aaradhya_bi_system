@@ -265,7 +265,7 @@ def render_management_dashboard(
                         paper_bgcolor="rgba(0,0,0,0)",
                         plot_bgcolor="rgba(0,0,0,0)",
                         xaxis=dict(showgrid=False, zeroline=False),
-                        yaxis=dict(showgrid=True, gridcolor="#E2E8F0", zeroline=False),
+                        yaxis=dict(showgrid=True, gridcolor="rgba(148, 163, 184, 0.25)", zeroline=False),
                         showlegend=False,
                     )
                     st.plotly_chart(fig_rev, width="stretch", config={"displayModeBar": False})
@@ -323,7 +323,7 @@ def render_management_dashboard(
                                 text=f"<b>{n:,}</b><br>Chemists",
                                 x=0.5,
                                 y=0.5,
-                                font=dict(size=13, color="#0F172A"),
+                                font=dict(size=13),
                                 showarrow=False,
                             )
                         ],
@@ -773,6 +773,7 @@ def render_bi_kpi_justification_tab(
         width="stretch",
         height=440,
         hide_index=True,
+        alt="Dashboard data table",
     )
     st.download_button(
         "Download BI KPI Scorecard CSV",
@@ -795,6 +796,7 @@ def render_bi_kpi_justification_tab(
                 },
                 width="stretch",
                 hide_index=True,
+                alt="Dashboard data table",
             )
 
 
@@ -1034,7 +1036,7 @@ def render_party_payments_tab(party_pay_data: dict | None, selected) -> None:
                         paper_bgcolor="rgba(0,0,0,0)",
                         plot_bgcolor="rgba(0,0,0,0)",
                         xaxis=dict(showgrid=False, zeroline=False),
-                        yaxis=dict(showgrid=True, gridcolor="#E2E8F0", zeroline=False),
+                        yaxis=dict(showgrid=True, gridcolor="rgba(148, 163, 184, 0.25)", zeroline=False),
                         showlegend=False,
                     )
                     st.plotly_chart(fig_m, width="stretch", config={"displayModeBar": False})
@@ -1068,7 +1070,7 @@ def render_party_payments_tab(party_pay_data: dict | None, selected) -> None:
                                 text=f"<b>{fs['payment_count']:,}</b><br>Vouchers",
                                 x=0.5,
                                 y=0.5,
-                                font=dict(size=13, color="#0F172A"),
+                                font=dict(size=13),
                                 showarrow=False,
                             )
                         ],
@@ -1120,6 +1122,7 @@ def render_party_payments_tab(party_pay_data: dict | None, selected) -> None:
                     width="stretch",
                     height=320,
                     hide_index=True,
+                    alt="Party table (Dashboard)",
                 )
 
         with st.container(border=True):
@@ -1166,6 +1169,7 @@ def render_party_payments_tab(party_pay_data: dict | None, selected) -> None:
                     width="stretch",
                     height=380,
                     hide_index=True,
+                    alt="Filtered table (Dashboard)",
                 )
 
     if not creditors_df.empty:
@@ -1201,6 +1205,7 @@ def render_party_payments_tab(party_pay_data: dict | None, selected) -> None:
                 width="stretch",
                 height=320,
                 hide_index=True,
+                alt="Creditors table (Dashboard)",
             )
 
     if not cash_purchases_df.empty:
@@ -1218,5 +1223,6 @@ def render_party_payments_tab(party_pay_data: dict | None, selected) -> None:
                 },
                 width="stretch",
                 hide_index=True,
+                alt="Cash Purchases table (Dashboard)",
             )
 

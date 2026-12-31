@@ -141,7 +141,7 @@ def render_mr_portal_tab(
                 "movement_type", "quantity_in", "quantity_out", "customer_name", "source_voucher",
             ]
             show_t = trace_df[[c for c in t_cols if c in trace_df.columns]]
-            st.dataframe(show_t, width="stretch", height=380, hide_index=True)
+            st.dataframe(show_t, width="stretch", height=380, hide_index=True, alt="Show T table (Mr Portal)")
             csv_download(show_t, "mr_stock_traceability.csv", "Download Traceability CSV")
 
     with tabs[1]:
@@ -185,6 +185,7 @@ def render_mr_portal_tab(
                 width="stretch",
                 height=380,
                 hide_index=True,
+                alt="Cust Fc table (Mr Portal)",
             )
             csv_download(cust_fc, "mr_customer_worth_forecast.csv", "Download Customer Forecast CSV")
 
@@ -221,7 +222,7 @@ def render_mr_portal_tab(
             st.plotly_chart(fig_d, width="stretch")
 
             st.markdown("**Monthly Product Demand Prediction & Stockist Replenishment Plan**")
-            st.dataframe(dem_df, width="stretch", height=380, hide_index=True)
+            st.dataframe(dem_df, width="stretch", height=380, hide_index=True, alt="Dem table (Mr Portal)")
             csv_download(dem_df, "mr_monthly_demand_prediction.csv", "Download Demand Forecast CSV")
 
     with tabs[3]:
@@ -245,6 +246,7 @@ def render_mr_portal_tab(
             width="stretch",
             height=380,
             hide_index=True,
+            alt="Item Agg table (Mr Portal)",
         )
         csv_download(item_agg, "mr_item_profitability.csv", "Download MR Profitability CSV")
 

@@ -71,7 +71,7 @@ def render_product_intelligence_tab(
     if prod_query != "All categories":
         view_p = view_p[view_p["category"] == prod_query]
 
-    st.dataframe(view_p, width="stretch", height=420, alt="Product intelligence table")
+    st.dataframe(view_p, width="stretch", height=420, alt="Product intelligence table", hide_index=True)
     csv_download(view_p, "aaradhya_product_intelligence.csv", "Download product intelligence CSV")
 
     st.divider()
@@ -101,7 +101,7 @@ def render_product_intelligence_tab(
         lines_df, cust, top_n_products=top_n, selected_codes=sel_codes
     )
     if not matrix_df.empty:
-        st.dataframe(matrix_df, width="stretch", height=420, alt="Customer product purchase matrix")
+        st.dataframe(matrix_df, width="stretch", height=420, alt="Customer product purchase matrix", hide_index=True)
         csv_download(matrix_df, "aaradhya_customer_product_matrix.csv", "Download customer-product matrix CSV")
     else:
         st.info("No matrix data for the selected segment filter.")
@@ -122,6 +122,7 @@ def render_product_intelligence_tab(
             ],
             width="stretch",
             alt="Rising penetration products",
+            hide_index=True,
         )
         st.markdown("**Niche products (purchased by 3 or fewer customers)**")
         st.dataframe(
@@ -130,6 +131,7 @@ def render_product_intelligence_tab(
             ],
             width="stretch",
             alt="Niche products",
+            hide_index=True,
         )
     with i2:
         st.markdown("**Declining recorded line amounts (>=20% drop)**")
@@ -139,6 +141,7 @@ def render_product_intelligence_tab(
             ],
             width="stretch",
             alt="Declining products",
+            hide_index=True,
         )
         st.markdown(
             f"**Customers with narrow product breadth (<{int(thresholds.get('narrow_breadth_threshold', 8))} products)**"
@@ -149,6 +152,7 @@ def render_product_intelligence_tab(
                 narrow[["code", "customer_name", "segment", "product_breadth", "total_sales", "invoice_count"]],
                 width="stretch",
                 alt="Narrow breadth customers",
+                hide_index=True,
             )
 
     st.divider()
@@ -256,7 +260,7 @@ def render_basket_cross_sell_tab(
         bands = sorted(stab_df["stability_band"].unique().tolist())
         sel_bands = st.multiselect("Stability band", bands, default=bands, key="sku_stab_band")
         sview = stab_df[stab_df["stability_band"].isin(sel_bands)]
-        st.dataframe(sview, width="stretch", height=320, alt="Product repeat stability")
+        st.dataframe(sview, width="stretch", height=320, alt="Product repeat stability", hide_index=True)
         csv_download(sview, "aaradhya_sku_repeat_stability.csv", "Download SKU stability CSV")
 
     c1, c2 = st.columns(2)
@@ -265,14 +269,14 @@ def render_basket_cross_sell_tab(
         if aff_df.empty:
             st.info("No product pairs meet the minimum co-occurrence threshold.")
         else:
-            st.dataframe(aff_df, width="stretch", height=320, alt="Product basket affinity pairs")
+            st.dataframe(aff_df, width="stretch", height=320, alt="Product basket affinity pairs", hide_index=True)
             csv_download(aff_df, "aaradhya_basket_affinity.csv", "Download basket affinity CSV")
     with c2:
         st.markdown("**Cross-sell discussion candidates (repeated anchor SKU, companion not recorded)**")
         if gaps_df.empty:
             st.info("No cross-sell gap prompts identified at current thresholds.")
         else:
-            st.dataframe(gaps_df, width="stretch", height=320, alt="Cross-sell discussion leads")
+            st.dataframe(gaps_df, width="stretch", height=320, alt="Cross-sell discussion leads", hide_index=True)
             csv_download(gaps_df, "aaradhya_cross_sell_leads.csv", "Download cross-sell leads CSV")
 
 
@@ -347,9 +351,9 @@ def render_first_aid_kits_tab(con, archive_dir, selected, key: str, cust: pd.Dat
         width="stretch",
         key=f"dl_fak_pdf_{sel_preset}",
     )
-    b2.link_button("Share Pitch on WhatsApp", quote["whatsapp_url"], use_container_width=True)
+    b2.link_button("Share Pitch on WhatsApp", quote["whatsapp_url"], width="stretch")
 
-    st.dataframe(df, width="stretch", hide_index=True)
+    st.dataframe(df, width="stretch", hide_index=True, alt="Product Intelligence data table")
     with st.expander("Preview WhatsApp pitch"):
         st.text_area("WhatsApp message", value=quote["whatsapp_message"], height=220, key=f"fak_wa_{sel_preset}")
 
@@ -488,51 +492,52 @@ def render_product_composition_tab(
     if not pivoted_df.empty:
         import html as _html
 
-        # Render 2-tier grouped HTML table matching the side-by-side comparison format
+        # Render 2-tier grouped HTML table matching the side-by-side comparison format (light & dark mode safe)
+        bdr = "rgba(148,163,184,0.32)"
         group_bg = ["#1D4ED8", "#0F766E", "#475569", "#64748B", "#2563EB", "#0D9488"]
         hdr1 = [
-            "<th style='background:#1E3A8A;color:#fff;padding:8px;border:1px solid #cbd5e1;'>S.No.</th>",
-            "<th style='background:#1E3A8A;color:#fff;padding:8px;border:1px solid #cbd5e1;'>Composition &amp; Strength</th>",
+            f"<th style='background:#1E3A8A;color:#fff;padding:8px;border:1px solid {bdr};'>S.No.</th>",
+            f"<th style='background:#1E3A8A;color:#fff;padding:8px;border:1px solid {bdr};'>Composition &amp; Strength</th>",
         ]
         hdr2 = [
-            "<th style='background:#1E3A8A;color:#fff;padding:6px;border:1px solid #cbd5e1;'>—</th>",
-            "<th style='background:#1E3A8A;color:#fff;padding:6px;border:1px solid #cbd5e1;'>Active Ingredient (Pack Size)</th>",
+            f"<th style='background:#1E3A8A;color:#fff;padding:6px;border:1px solid {bdr};'>—</th>",
+            f"<th style='background:#1E3A8A;color:#fff;padding:6px;border:1px solid {bdr};'>Active Ingredient (Pack Size)</th>",
         ]
         for b_i in range(1, max_brands + 1):
             bg = group_bg[(b_i - 1) % len(group_bg)]
             sub_lbl = "Primary" if b_i == 1 else "Alternative"
             hdr1.append(
-                f"<th colspan='3' style='background:{bg};color:#fff;padding:8px;border:1px solid #cbd5e1;text-align:center;'>BRAND {b_i} ({sub_lbl})</th>"
+                f"<th colspan='3' style='background:{bg};color:#fff;padding:8px;border:1px solid {bdr};text-align:center;'>BRAND {b_i} ({sub_lbl})</th>"
             )
             for sc in ("Brand", "MRP", "Rate"):
                 hdr2.append(
-                    f"<th style='background:{bg};color:#fff;padding:6px;border:1px solid #cbd5e1;text-align:center;'>{sc}</th>"
+                    f"<th style='background:{bg};color:#fff;padding:6px;border:1px solid {bdr};text-align:center;'>{sc}</th>"
                 )
-        hdr1.append("<th style='background:#0F766E;color:#fff;padding:8px;border:1px solid #cbd5e1;text-align:center;'>Best Price / Lowest Rate</th>")
-        hdr2.append("<th style='background:#0F766E;color:#fff;padding:6px;border:1px solid #cbd5e1;text-align:center;'>Lowest Rate (Brand)</th>")
+        hdr1.append(f"<th style='background:#0F766E;color:#fff;padding:8px;border:1px solid {bdr};text-align:center;'>Best Price / Lowest Rate</th>")
+        hdr2.append(f"<th style='background:#0F766E;color:#fff;padding:6px;border:1px solid {bdr};text-align:center;'>Lowest Rate (Brand)</th>")
 
         body_rows: list[str] = []
         for idx_r, (_, r) in enumerate(pivoted_df.head(150).iterrows()):
-            row_bg = "#FFFFFF" if idx_r % 2 == 0 else "#F8FAFC"
+            row_bg = "var(--secondary-background-color)" if idx_r % 2 == 0 else "rgba(148,163,184,0.10)"
             tds = [
-                f"<td style='padding:7px;border:1px solid #cbd5e1;text-align:center;font-weight:700;'>{r['S.No.']}</td>",
-                f"<td style='padding:7px;border:1px solid #cbd5e1;font-weight:600;'>{_html.escape(str(r['Composition & Strength'])).replace(chr(10), '<br/>')}</td>",
+                f"<td style='padding:7px;border:1px solid {bdr};text-align:center;font-weight:700;'>{r['S.No.']}</td>",
+                f"<td style='padding:7px;border:1px solid {bdr};font-weight:600;'>{_html.escape(str(r['Composition & Strength'])).replace(chr(10), '<br/>')}</td>",
             ]
             for b_i in range(1, max_brands + 1):
                 b_txt = _html.escape(str(r[f"Brand {b_i}"])).replace("\n", "<br/>")
                 m_txt = _html.escape(str(r[f"Brand {b_i} MRP"]))
                 r_txt = _html.escape(str(r[f"Brand {b_i} Rate"]))
-                tds.append(f"<td style='padding:7px;border:1px solid #cbd5e1;'>{b_txt}</td>")
-                tds.append(f"<td style='padding:7px;border:1px solid #cbd5e1;text-align:center;'>{m_txt}</td>")
-                tds.append(f"<td style='padding:7px;border:1px solid #cbd5e1;text-align:center;font-weight:700;'>{r_txt}</td>")
+                tds.append(f"<td style='padding:7px;border:1px solid {bdr};'>{b_txt}</td>")
+                tds.append(f"<td style='padding:7px;border:1px solid {bdr};text-align:center;'>{m_txt}</td>")
+                tds.append(f"<td style='padding:7px;border:1px solid {bdr};text-align:center;font-weight:700;'>{r_txt}</td>")
             best_txt = _html.escape(str(r["Best Price / Lowest Rate"])).replace("\n", "<br/>")
             tds.append(
-                f"<td style='padding:7px;border:1px solid #cbd5e1;background:#DCFCE7;color:#14532D;text-align:center;font-weight:700;'>{best_txt}</td>"
+                f"<td style='padding:7px;border:1px solid {bdr};background:rgba(22,163,74,0.16);color:var(--text-color);text-align:center;font-weight:700;'>{best_txt}</td>"
             )
-            body_rows.append(f"<tr style='background:{row_bg};'>{''.join(tds)}</tr>")
+            body_rows.append(f"<tr style='background:{row_bg};color:var(--text-color);'>{''.join(tds)}</tr>")
 
         html_tbl = (
-            "<div style='overflow-x:auto;border:1px solid #cbd5e1;border-radius:8px;'>"
+            f"<div style='overflow-x:auto;border:1px solid {bdr};border-radius:8px;'>"
             "<table style='width:100%;border-collapse:collapse;font-size:12px;line-height:1.35;'>"
             f"<thead><tr>{''.join(hdr1)}</tr><tr>{''.join(hdr2)}</tr></thead>"
             f"<tbody>{''.join(body_rows)}</tbody></table></div>"
@@ -562,7 +567,7 @@ def render_product_composition_tab(
     )
 
     with st.expander("Flat Item List View (1 Item per Row)", expanded=False):
-        st.dataframe(view, width="stretch", hide_index=True)
+        st.dataframe(view, width="stretch", hide_index=True, alt="Product Intelligence data table")
 
     d1, d2, d3 = st.columns(3)
     d1.download_button(

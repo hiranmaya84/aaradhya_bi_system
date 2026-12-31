@@ -114,6 +114,7 @@ def render_reports_and_alerts_section(
             width="stretch",
             height=260,
             alt="Management alert register",
+            hide_index=True,
         )
     csv_download(
         alert_df, "aaradhya_management_alert_register.csv", "Download alert register CSV"
@@ -226,7 +227,7 @@ def render_reports_and_alerts_section(
         st.json(bundle["summary_metrics"])
         for tname, tdf in bundle["tables"].items():
             st.markdown(f"**{tname}**")
-            st.dataframe(tdf.head(50), width="stretch", alt=tname)
+            st.dataframe(tdf.head(50), width="stretch", alt=tname, hide_index=True)
 
     with st.expander("Saturday Evening Management Status Report (Business + Credit + Product Expiry)"):
         sat_cfg = load_saturday_digest_settings(con)

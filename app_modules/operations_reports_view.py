@@ -75,7 +75,7 @@ def render_daily_operations_tab(con, cust: pd.DataFrame, sales: float) -> None:
     if priorities.empty:
         st.success("No customers currently meet these contact-priority rules.")
     else:
-        st.dataframe(priorities[showcols], width="stretch", height=330, alt="Management attention list")
+        st.dataframe(priorities[showcols], width="stretch", height=330, alt="Management attention list", hide_index=True)
     csv_download(
         priorities[showcols],
         "aaradhya_daily_management_attention.csv",
@@ -93,7 +93,7 @@ def render_daily_operations_tab(con, cust: pd.DataFrame, sales: float) -> None:
             ].copy()
             todays_display["visit_date"] = todays_display.visit_date.dt.strftime("%Y-%m-%d")
             todays_display["next_followup"] = todays_display.next_followup.dt.strftime("%Y-%m-%d")
-            st.dataframe(todays_display, width="stretch", alt="Today's visit records")
+            st.dataframe(todays_display, width="stretch", alt="Today's visit records", hide_index=True)
 
     with right:
         st.markdown("**Follow-ups due or overdue**")
@@ -105,7 +105,7 @@ def render_daily_operations_tab(con, cust: pd.DataFrame, sales: float) -> None:
             ].copy()
             due_ops_display["visit_date"] = due_ops_display.visit_date.dt.strftime("%Y-%m-%d")
             due_ops_display["next_followup"] = due_ops_display.next_followup.dt.strftime("%Y-%m-%d")
-            st.dataframe(due_ops_display, width="stretch", alt="Follow-ups due or overdue")
+            st.dataframe(due_ops_display, width="stretch", alt="Follow-ups due or overdue", hide_index=True)
 
     st.markdown("**Representative activity summary**")
     if visits.empty:
@@ -125,6 +125,7 @@ def render_daily_operations_tab(con, cust: pd.DataFrame, sales: float) -> None:
             rep_summary.style.format({"reported_order_value": lambda v: format_inr(v)}),
             width="stretch",
             alt="Representative activity summary",
+            hide_index=True,
         )
         csv_download(
             rep_summary.reset_index(),
@@ -195,6 +196,7 @@ def render_reports_alerts_tab(
             width="stretch",
             height=330,
             alt="Management alert register",
+            hide_index=True,
         )
     csv_download(
         alert_df, "aaradhya_management_alert_register.csv", "Download alert register CSV"

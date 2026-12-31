@@ -98,7 +98,7 @@ def render_sales_intelligence_tab(
         )
         fig.update_layout(height=360, margin=dict(l=20, r=20, t=45, b=20))
         st.plotly_chart(fig, width="stretch")
-        st.dataframe(tdf, width="stretch", alt=f"{granularity} sales trend table")
+        st.dataframe(tdf, width="stretch", alt=f"{granularity} sales trend table", hide_index=True)
         csv_download(
             tdf, f"aaradhya_{granularity.lower()}_sales_trend.csv", f"Download {granularity.lower()} trend CSV"
         )
@@ -131,6 +131,7 @@ def render_sales_intelligence_tab(
                 top_c[["code", "customer_name", "total_sales", "sales_share_pct", "cumulative_share_pct", "invoice_count"]],
                 width="stretch",
                 alt="Top 20 customers concentration table",
+                hide_index=True,
             )
     with right:
         st.markdown("**Largest 3-month sales declines**")
@@ -142,6 +143,7 @@ def render_sales_intelligence_tab(
                 dec[["code", "customer_name", "prior3_sales", "recent3_sales", "sales_delta_3m", "days_since"]],
                 width="stretch",
                 alt="Customers with largest 3-month sales decline",
+                hide_index=True,
             )
             csv_download(dec, "aaradhya_largest_sales_declines.csv", "Download largest declines CSV")
 
@@ -181,6 +183,7 @@ def render_sales_intelligence_tab(
             mix["summary"].style.format({"sales": lambda v: format_inr(v)}),
             width="stretch",
             alt="New vs existing vs reactivated customer sales",
+            hide_index=True,
         )
         csv_download(
             mix["detail"],
@@ -329,6 +332,7 @@ def render_sales_intelligence_tab(
         },
         width="stretch",
         hide_index=True,
+        alt="Sales Intelligence data table",
     )
     if not fc_df.empty:
         with st.expander(f"Predicted Monthly Revenue Table ({fc_horizon} months)", expanded=False):
@@ -341,6 +345,7 @@ def render_sales_intelligence_tab(
                 },
                 width="stretch",
                 hide_index=True,
+                alt="Sales Intelligence data table",
             )
             csv_download(fc_df, f"aaradhya_revenue_forecast_{fc_horizon}m.csv", "Download forecast CSV")
 
@@ -381,6 +386,7 @@ def render_sales_intelligence_tab(
             width="stretch",
             height=340,
             hide_index=True,
+            alt="Sdf table (Sales Intelligence)",
         )
         csv_download(sdf, f"aaradhya_multi_fy_{label.lower()}_forecast.csv", f"Download {label.lower()} growth & forecast CSV")
 
@@ -450,6 +456,7 @@ def render_sales_intelligence_tab(
                     width="stretch",
                     height=280,
                     hide_index=True,
+                    alt="Ov Q table (Sales Intelligence)",
                 )
 
             cq_df = qd["company_quarterly"]
@@ -467,6 +474,7 @@ def render_sales_intelligence_tab(
                     width="stretch",
                     height=260,
                     hide_index=True,
+                    alt="Cq View table (Sales Intelligence)",
                 )
 
             pq_sum = qd["product_quarterly_summary"]
@@ -489,6 +497,7 @@ def render_sales_intelligence_tab(
                     width="stretch",
                     height=340,
                     hide_index=True,
+                    alt="Pq Sum table (Sales Intelligence)",
                 )
                 csv_download(pq_piv, "aaradhya_quarterly_product_demands.csv", "Download Quarterly Product Demands CSV")
     with tab_cust_fy:

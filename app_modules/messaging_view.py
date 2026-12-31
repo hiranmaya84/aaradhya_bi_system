@@ -211,7 +211,7 @@ def render_messaging_campaigns_section(
                         st.rerun()
                     except Exception as exc:
                         st.error(str(exc))
-                c_crm.link_button("Open AaraWACRM Inbox", str(webhook_cfg["aarawacrm_base_url"]), use_container_width=True)
+                c_crm.link_button("Open AaraWACRM Inbox", str(webhook_cfg["aarawacrm_base_url"]), width="stretch")
             elif use_generic and can_manage and not is_rep:
                 if st.button("Dispatch batch via configured Webhook API", type="primary"):
                     try:
@@ -258,6 +258,7 @@ def render_messaging_campaigns_section(
                 },
                 width="stretch",
                 hide_index=True,
+                alt="Audience table (Messaging)",
             )
             csv_download(
                 audience,
@@ -280,8 +281,8 @@ def render_messaging_campaigns_section(
                     key="msg_preview_text",
                 )
                 p1, p2 = st.columns([2, 1])
-                p1.link_button("Send on WhatsApp", str(row["whatsapp_url"]), use_container_width=True)
-                if p2.button("Log as Sent", use_container_width=True) and can_manage:
+                p1.link_button("Send on WhatsApp", str(row["whatsapp_url"]), width="stretch")
+                if p2.button("Log as Sent", width="stretch") and can_manage:
                     record_message_dispatch(
                         con,
                         customer_code=str(row["customer_code"]),
@@ -307,7 +308,7 @@ def render_messaging_campaigns_section(
         )
         rules_df = load_campaign_automation_rules(con)
         if not rules_df.empty:
-            st.dataframe(rules_df, width="stretch", hide_index=True)
+            st.dataframe(rules_df, width="stretch", hide_index=True, alt="Rules table (Messaging)")
 
         if can_manage and not is_rep:
             b1, b2, b3 = st.columns(3)
@@ -429,7 +430,7 @@ def render_messaging_campaigns_section(
                 st.session_state["msg_saved_banner"] = f"Loaded {n_tpl} {tpl_lang.upper()} templates from Template Library."
                 st.rerun()
         tdf = load_message_templates(con)
-        st.dataframe(tdf, width="stretch", hide_index=True)
+        st.dataframe(tdf, width="stretch", hide_index=True, alt="Tdf table (Messaging)")
         if can_manage and not is_rep:
             edit_choices: list[int] = [0] + (tdf["template_id"].astype(int).tolist() if not tdf.empty else [])
             edit_labels: dict[int, str] = {0: "➕ Create New Template"}
@@ -532,7 +533,7 @@ def render_messaging_campaigns_section(
         if up is not None and can_manage and not is_rep:
             try:
                 up_df = pd.read_csv(up)
-                st.dataframe(up_df.head(10), width="stretch", hide_index=True)
+                st.dataframe(up_df.head(10), width="stretch", hide_index=True, alt="Messaging data table")
                 if st.button("Import WhatsApp numbers", type="primary"):
                     updated_cnt, errs = import_customer_whatsapp_numbers(con, up_df, acting_user_id=user_id)
                     if errs:
@@ -679,5 +680,5 @@ def render_messaging_campaigns_section(
         if log_df.empty:
             st.info("No messages have been logged yet.")
         else:
-            st.dataframe(log_df, width="stretch", hide_index=True)
+            st.dataframe(log_df, width="stretch", hide_index=True, alt="Log table (Messaging)")
             csv_download(log_df, "aaradhya_message_dispatch_log.csv", "Download dispatch audit log CSV")

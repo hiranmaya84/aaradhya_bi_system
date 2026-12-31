@@ -113,6 +113,7 @@ def render_customer_intelligence_tab(
         width="stretch",
         height=460,
         alt="Filtered customer intelligence",
+        hide_index=True,
     )
     csv_download(
         view[cols],
@@ -288,7 +289,7 @@ def render_customer_intelligence_tab(
                         how="left",
                     ).drop(columns=["code"])
                 st.markdown("**Top purchased products (unreconciled dis.AMMMOUNT)**")
-                st.dataframe(top_p, width="stretch", alt="Customer top purchased products")
+                st.dataframe(top_p, width="stretch", alt="Customer top purchased products", hide_index=True)
 
     st.divider()
     st.markdown("**Customer side-by-side comparison**")
@@ -302,7 +303,7 @@ def render_customer_intelligence_tab(
     )
     if len(cmp_codes) >= 2:
         cmp_df = build_customer_comparison(cust_lc, cmp_codes)
-        st.dataframe(cmp_df, width="stretch", alt="Customer comparison table")
+        st.dataframe(cmp_df, width="stretch", alt="Customer comparison table", hide_index=True)
         csv_download(cmp_df, "aaradhya_customer_comparison.csv", "Download customer comparison CSV")
     else:
         st.info("Select at least two customers to compare them side by side.")
@@ -332,6 +333,7 @@ def render_growth_ranking_tab(cust: pd.DataFrame) -> None:
         width="stretch",
         height=520,
         alt="Customer growth opportunity ranking",
+        hide_index=True,
     )
     csv_download(rank, "aaradhya_growth_opportunity_ranking.csv", "Download growth ranking CSV")
     seg_export = cust[
@@ -372,7 +374,7 @@ def render_product_preferences_tab(con, key: str, cust: pd.DataFrame) -> None:
     )
     pref = load_customer_preferences(con, key, code)
     if not pref.empty:
-        st.dataframe(pref, width="stretch", alt="Selected customer product preferences")
+        st.dataframe(pref, width="stretch", alt="Selected customer product preferences", hide_index=True)
     else:
         st.info("No matched product-line history for this customer.")
 
@@ -398,7 +400,7 @@ def render_action_plans_tab(cust: pd.DataFrame) -> None:
             "recommended_actions",
         ]
     ].sort_values(["days_since", "growth_score"], ascending=[False, False])
-    st.dataframe(actions, width="stretch", height=520, alt="Customer field action plan")
+    st.dataframe(actions, width="stretch", height=520, alt="Customer field action plan", hide_index=True)
     csv_download(actions, "aaradhya_customer_action_plan.csv", "Download customer action-plan CSV")
 
 
@@ -462,7 +464,7 @@ def render_reorder_cadence_tab(
         "Cadence status filter", present_statuses, default=default_sel, key="cadence_status_filter"
     )
     view = detail[detail["cadence_status"].isin(chosen)] if chosen else detail
-    st.dataframe(view, width="stretch", height=440, alt="Customer reorder cadence table")
+    st.dataframe(view, width="stretch", height=440, alt="Customer reorder cadence table", hide_index=True)
     csv_download(view, "aaradhya_reorder_cadence.csv", "Download reorder cadence CSV")
     st.caption(
         f"Requires at least {min_invoices} distinct invoice dates per customer. "
@@ -531,7 +533,7 @@ def render_receivables_ageing_tab(con) -> None:
     rview = rec[
         rec["credit_risk_band"].isin(sel_bands) & rec["reconciliation_status"].isin(sel_rstat)
     ]
-    st.dataframe(rview, width="stretch", height=420, alt="Reconciled customer receivables")
+    st.dataframe(rview, width="stretch", height=420, alt="Reconciled customer receivables", hide_index=True)
     csv_download(
         rview, "aaradhya_reconciled_receivables.csv", "Download reconciled receivables CSV"
     )
@@ -641,6 +643,7 @@ def render_customer_rewards_tab(
         width="stretch",
         height=360,
         hide_index=True,
+        alt="Customer data table",
     )
 
     can_manage = has_permission(current_user.get("role"), "manage_field_visits")
@@ -773,6 +776,7 @@ def render_customer_profit_tab(
         width="stretch",
         height=420,
         hide_index=True,
+        alt="Customer data table",
     )
 
 
@@ -852,7 +856,7 @@ def render_carnival_event_tab(
             sdf = lres.get("summary_df")
             if sdf is not None and not sdf.empty:
                 with st.expander(f"All Customers Carnival Offer Summary ({len(sdf)} customers)", expanded=False):
-                    st.dataframe(sdf, width="stretch", hide_index=True)
+                    st.dataframe(sdf, width="stretch", hide_index=True, alt="Sdf table (Customer)")
                     csv_download(sdf, "carnival_event_all_customers.csv", "Download All Customers Carnival CSV")
 
     inv_df = load_invoices(con, key)
@@ -892,7 +896,7 @@ def render_carnival_event_tab(
         width="stretch",
         key=f"dl_carnival_pdf_{sel_code}",
     )
-    b2.link_button("Open in WhatsApp", bundle["whatsapp_url"], use_container_width=True)
+    b2.link_button("Open in WhatsApp", bundle["whatsapp_url"], width="stretch")
 
     can_send = bool(current_user and has_permission(current_user.get("role"), "manage_field_visits"))
     wcfg = load_messaging_webhook_settings(con)
@@ -925,19 +929,19 @@ def render_carnival_event_tab(
             else:
                 st.error(f"Could not send via WAHA (sent={res.get('sent')}, failed={res.get('failed')}).")
     else:
-        b3.link_button("Browse Gift Store (₹3,000)", CARNIVAL_GIFT_URL, use_container_width=True)
+        b3.link_button("Browse Gift Store (₹3,000)", CARNIVAL_GIFT_URL, width="stretch")
 
     st.markdown(f"**1. Customer Fast-Moving Items — Flat {fast_disc:g}% Discount (Min {min_prof:g}% Profit)**")
     if fast_df.empty:
         st.info("No fast-moving items met the minimum 10% profit floor after 5% discount.")
     else:
-        st.dataframe(fast_df, width="stretch", hide_index=True)
+        st.dataframe(fast_df, width="stretch", hide_index=True, alt="Fast table (Customer)")
 
     st.markdown(f"**2. High-Stock Push Items — Flat {high_disc:g}% Discount (Min {min_prof:g}% Profit)**")
     if high_df.empty:
         st.info("No additional high-stock items met the minimum 10% profit floor after 10% discount.")
     else:
-        st.dataframe(high_df, width="stretch", hide_index=True)
+        st.dataframe(high_df, width="stretch", hide_index=True, alt="High table (Customer)")
 
     with st.expander("Preview shareable WhatsApp message"):
         st.text_area("Carnival WhatsApp message", value=bundle["whatsapp_message"], height=220, key=f"carnival_wa_txt_{sel_code}")

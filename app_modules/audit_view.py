@@ -197,6 +197,7 @@ def render_audit_history_tab(
             pd.DataFrame(st.session_state["last_validation_report"]),
             width="stretch",
             alt="Latest import validation report",
+            hide_index=True,
         )
 
     st.subheader("Source audit and validation")
@@ -220,6 +221,7 @@ def render_audit_history_tab(
             pd.DataFrame(audit_data["validation_report"]),
             width="stretch",
             alt="Selected snapshot validation report",
+            hide_index=True,
         )
     with st.expander("Raw audit metadata JSON"):
         st.json(audit_data)
@@ -241,7 +243,7 @@ def render_audit_history_tab(
             "sha256",
         ]
     ]
-    st.dataframe(history, width="stretch", alt="Historical snapshots")
+    st.dataframe(history, width="stretch", alt="Historical snapshots", hide_index=True)
 
     if len(snaps) > 1:
         st.subheader("Snapshot comparison")
@@ -317,6 +319,7 @@ def render_audit_history_tab(
                 cust_diff.sort_values("sales_change", ascending=False),
                 width="stretch",
                 alt="Customer-level snapshot comparison",
+                hide_index=True,
             )
             csv_download(
                 cust_diff, "aaradhya_snapshot_comparison.csv", "Download customer comparison CSV"
@@ -330,6 +333,7 @@ def render_audit_history_tab(
                         cmp_res["quarterly"].style.format({"sales": lambda v: format_inr(v)}),
                         width="stretch",
                         alt="Quarterly sales summary",
+                        hide_index=True,
                     )
             with p_col:
                 st.markdown("**Product-level comparison (unreconciled dis.AMMMOUNT)**")
@@ -339,6 +343,7 @@ def render_audit_history_tab(
                         pdiff.sort_values("line_amount_change", ascending=False).head(200),
                         width="stretch",
                         alt="Product-level line amount comparison",
+                        hide_index=True,
                     )
                     csv_download(
                         pdiff,
@@ -568,7 +573,7 @@ def render_audit_history_tab(
     if imp_df.empty:
         st.info("No import attempts logged yet.")
     else:
-        st.dataframe(imp_df, width="stretch", alt="Import history and error log")
+        st.dataframe(imp_df, width="stretch", alt="Import history and error log", hide_index=True)
 
     if has_permission(current_user.get("role"), "view_audit_history"):
         with st.expander("Application audit log"):
@@ -576,7 +581,7 @@ def render_audit_history_tab(
             if alog.empty:
                 st.info("No audit events recorded yet.")
             else:
-                st.dataframe(alog, width="stretch", alt="Application audit log")
+                st.dataframe(alog, width="stretch", alt="Application audit log", hide_index=True)
 
     st.divider()
     st.subheader("Marg Outstanding / Ledger Reconciliation")
@@ -618,7 +623,7 @@ def render_audit_history_tab(
     if ledgers.empty:
         st.info("No ledger/outstanding reconciliation imports recorded yet.")
     else:
-        st.dataframe(ledgers, width="stretch", alt="Ledger reconciliation history")
+        st.dataframe(ledgers, width="stretch", alt="Ledger reconciliation history", hide_index=True)
         if can_delete_snapshot:
             del_lid = st.selectbox(
                 "Delete ledger import",

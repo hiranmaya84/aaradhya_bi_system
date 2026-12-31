@@ -1,4 +1,4 @@
-"""9-section main navigation and mandatory authentication gate."""
+"""Role-filtered main navigation and mandatory authentication gate."""
 
 from __future__ import annotations
 
@@ -248,9 +248,11 @@ def resolve_user_and_navigation(con, *, db_path: object | None = None) -> tuple[
         if st.button("Sign out"):
             st.session_state.pop("current_user", None)
             st.session_state.pop("main_nav_section", None)
+            st.session_state.pop("sb_workspace_jump", None)
+            st.session_state.pop("_last_ws_pick", None)
             st.rerun()
 
-        if valid_user["role"] == "Administrator" and not valid_user.get("impersonated_by_username"):
+        if valid_user["role"] in ("Administrator", "Super Admin") and not valid_user.get("impersonated_by_username"):
             udf = list_users(con)
             others = udf[(udf["is_active"] == 1) & (udf["username"] != valid_user["username"])]
             if not others.empty:
@@ -297,13 +299,11 @@ def resolve_user_and_navigation(con, *, db_path: object | None = None) -> tuple[
                 ["All Modules"] + ws_opts,
                 key="sb_workspace_jump",
             )
-            if ws_pick != "All Modules":
+            prev_ws = st.session_state.get("_last_ws_pick", "All Modules")
+            st.session_state["_last_ws_pick"] = ws_pick
+            if ws_pick != "All Modules" and ws_pick != prev_ws:
                 target_sec = _WORKSPACES[ws_pick]
-                if st.session_state.get("main_nav_section") not in (
-                    [target_sec]
-                    if ws_pick != "Command Centre"
-                    else ["Management Dashboard", "Action Centre"]
-                ):
+                if st.session_state.get("main_nav_section") != target_sec:
                     st.session_state["main_nav_section"] = target_sec
         web_allowed = [s for s in allowed if s != "Mobile Field App"] or list(allowed)
         selected_section = st.radio(

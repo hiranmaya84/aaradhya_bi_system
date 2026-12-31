@@ -236,7 +236,7 @@ def render_financial_reconciliation_dashboard(
             "Reconciliation status", st_opts, default=st_opts, key="fin_cust_stat_f"
         )
         mview = metrics_df[metrics_df["reconciliation_status"].isin(sel_st)]
-        st.dataframe(mview, width="stretch", height=380, alt="Reconciled customer accounts")
+        st.dataframe(mview, width="stretch", height=380, alt="Reconciled customer accounts", hide_index=True)
         csv_download(mview, "aaradhya_financial_customer_controls.csv", "Download customer controls CSV")
 
     with v_tabs[1]:
@@ -283,6 +283,7 @@ def render_financial_reconciliation_dashboard(
                 width="stretch",
                 height=360,
                 alt="Verified customer financial risk scores",
+                hide_index=True,
             )
             csv_download(sview, "aaradhya_verified_financial_risk.csv", "Download financial risk CSV")
 
@@ -301,6 +302,7 @@ def render_financial_reconciliation_dashboard(
                     ],
                     width="stretch",
                     alt="Unreconciled scoring disabled accounts",
+                    hide_index=True,
                 )
 
     with v_tabs[2]:
@@ -326,6 +328,7 @@ def render_financial_reconciliation_dashboard(
             width="stretch",
             height=380,
             alt="Highest overdue debtor exposure",
+            hide_index=True,
         )
         csv_download(over, "aaradhya_highest_overdue_exposure.csv", "Download overdue exposure CSV")
 
@@ -376,7 +379,7 @@ def render_financial_reconciliation_dashboard(
         if commitments_df.empty:
             st.info("No collection commitments recorded yet.")
         else:
-            st.dataframe(commitments_df, width="stretch", height=280, alt="Collection commitments register")
+            st.dataframe(commitments_df, width="stretch", height=280, alt="Collection commitments register", hide_index=True)
             csv_download(commitments_df, "aaradhya_collection_commitments.csv", "Download commitments CSV")
 
             if can_manage_ops:
@@ -448,6 +451,7 @@ def render_financial_reconciliation_dashboard(
                 width="stretch",
                 height=320,
                 alt="Customers with unapplied credits or advances",
+                hide_index=True,
             )
             csv_download(cred, "aaradhya_unallocated_credits.csv", "Download credit balances CSV")
 
@@ -516,7 +520,7 @@ def render_financial_reconciliation_dashboard(
             )
             .sort_values("ledger_closing", ascending=False)
         )
-        st.dataframe(terr_sum, width="stretch", height=340, alt="Territory & rep ageing summary")
+        st.dataframe(terr_sum, width="stretch", height=340, alt="Territory & rep ageing summary", hide_index=True)
         csv_download(terr_sum, "aaradhya_territory_rep_ageing.csv", "Download territory ageing CSV")
 
     with v_tabs[6]:
@@ -524,7 +528,7 @@ def render_financial_reconciliation_dashboard(
             cls_opts = sorted(open_df["item_classification"].unique().tolist())
             sel_cls = st.multiselect("Item classification", cls_opts, default=cls_opts, key="fin_open_cls")
             oview = open_df[open_df["item_classification"].isin(sel_cls)]
-            st.dataframe(oview, width="stretch", height=320, alt="Bill-wise open items and quarantine")
+            st.dataframe(oview, width="stretch", height=320, alt="Bill-wise open items and quarantine", hide_index=True)
             csv_download(oview, "aaradhya_bill_wise_open_items.csv", "Download bill-wise open items CSV")
 
             if can_manage_ops:
@@ -585,7 +589,7 @@ def render_financial_reconciliation_dashboard(
         if alloc_df.empty:
             st.info("No invoice allocations parsed in this run.")
         else:
-            st.dataframe(alloc_df.head(500), width="stretch", height=280, alt="Receipt & adjustment allocations")
+            st.dataframe(alloc_df.head(500), width="stretch", height=280, alt="Receipt & adjustment allocations", hide_index=True)
             csv_download(alloc_df, "aaradhya_receipt_allocations.csv", "Download allocations CSV")
 
             if can_manage_ops:
@@ -626,7 +630,7 @@ def render_financial_reconciliation_dashboard(
         if exc_df.empty:
             st.success("Zero exceptions or quarantined records detected in this run.")
         else:
-            st.dataframe(exc_df, width="stretch", height=360, alt="Reconciliation exception register")
+            st.dataframe(exc_df, width="stretch", height=360, alt="Reconciliation exception register", hide_index=True)
             csv_download(exc_df, "aaradhya_reconciliation_exceptions.csv", "Download exceptions CSV")
 
     with v_tabs[8]:
@@ -730,7 +734,7 @@ def render_financial_reconciliation_dashboard(
 
                 left_p, right_p = st.columns([1.2, 1], gap="medium")
                 with left_p:
-                    if has_permission(role, "reconcile_financials"):
+                    if can_run_recon:
                         pend_r = rcpts_df[rcpts_df["verification_status"] == "Pending"]
                         if not pend_r.empty:
                             pend_ids = pend_r["receipt_id"].tolist()

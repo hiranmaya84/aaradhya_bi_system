@@ -127,7 +127,7 @@ def render_action_centre_tab(
             "dismiss_reason",
             "completed_at",
         ]
-        st.dataframe(view[display_cols], width="stretch", height=360, alt="Prioritised action queue")
+        st.dataframe(view[display_cols], width="stretch", height=360, alt="Prioritised action queue", hide_index=True)
         csv_download(view[display_cols], "aaradhya_action_centre.csv", "Download action queue CSV")
 
         if can_manage:
@@ -236,7 +236,7 @@ def render_action_centre_tab(
                 if hist_df.empty:
                     st.info("No history recorded for this action.")
                 else:
-                    st.dataframe(hist_df, width="stretch", alt="Action status history")
+                    st.dataframe(hist_df, width="stretch", alt="Action status history", hide_index=True)
 
     st.divider()
     st.subheader("Customer opportunity register")
@@ -285,7 +285,7 @@ def render_action_centre_tab(
     if opps.empty:
         st.info("No customer opportunities logged yet.")
     else:
-        st.dataframe(opps, width="stretch", height=280, alt="Customer opportunity register")
+        st.dataframe(opps, width="stretch", height=280, alt="Customer opportunity register", hide_index=True)
         csv_download(opps, "aaradhya_opportunity_register.csv", "Download opportunity register CSV")
 
         if can_manage:
@@ -345,7 +345,7 @@ def render_action_centre_tab(
                 "recommended_actions",
             ]
         ].sort_values(["days_since", "growth_score"], ascending=[False, False])
-        st.dataframe(actions_df, width="stretch", height=400, alt="Customer field action plan")
+        st.dataframe(actions_df, width="stretch", height=400, alt="Customer field action plan", hide_index=True)
         csv_download(
             actions_df, "aaradhya_customer_action_plan.csv", "Download customer action-plan CSV"
         )

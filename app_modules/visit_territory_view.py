@@ -71,7 +71,7 @@ def render_field_visits_tab(
 
     h1, h2 = st.columns([3, 1], vertical_alignment="center")
     h1.subheader("Sales team visit planner, follow-ups & activity")
-    h2.link_button("Download Android APK", "/mobile/download/apk", use_container_width=True)
+    h2.link_button("Download Android APK", "/mobile/download/apk", width="stretch")
     st.caption(
         "Plan territory visits, record standardised outcomes, manage follow-up closures, and view representative activity. "
         "Entries are operational records, not inferred from Marg transactions."
@@ -269,7 +269,7 @@ def render_field_visits_tab(
                 ]
                 if c in assigned_only.columns
             ]
-            st.dataframe(assigned_only[show_a_cols], width="stretch", hide_index=True)
+            st.dataframe(assigned_only[show_a_cols], width="stretch", hide_index=True, alt="Assigned Only table (Visit Territory)")
 
             if can_manage:
                 amap_rows = assigned_only.set_index("customer_code").to_dict("index")
@@ -537,7 +537,7 @@ def render_field_visits_tab(
     if followups.empty:
         st.info("No follow-ups scheduled yet.")
     else:
-        st.dataframe(followups, width="stretch", alt="Visit follow-ups register")
+        st.dataframe(followups, width="stretch", alt="Visit follow-ups register", hide_index=True)
         if can_manage:
             fup_map = followups.set_index("followup_id").to_dict("index")
             sel_fid = st.selectbox(
@@ -628,7 +628,7 @@ def render_field_visits_tab(
         ]
         if c in display.columns
     ]
-    st.dataframe(display[fields], width="stretch", height=360, alt="Field visit register")
+    st.dataframe(display[fields], width="stretch", height=360, alt="Field visit register", hide_index=True)
     csv_download(
         display[fields], "aaradhya_field_visit_register.csv", "Download filtered field visit register"
     )
@@ -718,6 +718,7 @@ def render_field_visits_tab(
             ),
             width="stretch",
             alt="Representative activity dashboard",
+            hide_index=True,
         )
         csv_download(
             rep_dash,
@@ -770,6 +771,7 @@ def render_field_visits_tab(
                 width="stretch",
                 hide_index=True,
                 height=220,
+                alt="Pinned Geo table (Visit Territory)",
             )
         if can_manage and not cust.empty:
             with st.expander("Set / update chemist store GPS coordinates & geofence radius"):
@@ -892,7 +894,8 @@ def render_visit_conversion_tab(
     visit_out = conv["visit_out"]
     st.markdown("**Visit-level observed purchase outcomes**")
     st.dataframe(
-        visit_out, width="stretch", height=360, alt="Visit-level observed purchase outcomes"
+        visit_out, width="stretch", height=360, alt="Visit-level observed purchase outcomes",
+        hide_index=True,
     )
     csv_download(
         visit_out,
@@ -908,6 +911,7 @@ def render_visit_conversion_tab(
                 conv["rep_summary"],
                 width="stretch",
                 alt="Representative-wise observed conversion outcomes",
+                hide_index=True,
             )
             csv_download(
                 conv["rep_summary"],
@@ -920,12 +924,14 @@ def render_visit_conversion_tab(
                 conv["purpose_summary"],
                 width="stretch",
                 alt="Purpose-wise observed conversion outcomes",
+                hide_index=True,
             )
         st.markdown("**Conversion by territory**")
         st.dataframe(
             conv["territory_summary"],
             width="stretch",
             alt="Territory-wise observed conversion outcomes",
+            hide_index=True,
         )
 
     st.caption(
@@ -958,6 +964,7 @@ def render_customer_coverage_tab(con, cust: pd.DataFrame) -> None:
         ),
         width="stretch",
         alt="Territory coverage summary",
+        hide_index=True,
     )
     csv_download(
         area_summary,
@@ -994,6 +1001,7 @@ def render_customer_coverage_tab(con, cust: pd.DataFrame) -> None:
         width="stretch",
         height=440,
         alt="Customer-level visit coverage",
+        hide_index=True,
     )
     csv_download(
         covered[fields],
@@ -1108,7 +1116,7 @@ def render_targets_attainment_tab(
         fig.update_layout(height=300, margin=dict(l=20, r=20, t=40, b=20))
         st.plotly_chart(fig, width="stretch")
 
-        st.dataframe(att, width="stretch", height=320, alt="Target quota attainment")
+        st.dataframe(att, width="stretch", height=320, alt="Target quota attainment", hide_index=True)
         csv_download(att, "aaradhya_target_attainment.csv", "Download target attainment CSV")
 
     if not can_manage_targets:

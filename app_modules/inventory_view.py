@@ -456,21 +456,21 @@ def _render_supplier_rate_comparison_tab(
 
     st.markdown("##### Recommended Purchase Plan (Best Supplier per Item)")
     if not result["recommendations"].empty:
-        st.dataframe(result["recommendations"], width="stretch", hide_index=True)
+        st.dataframe(result["recommendations"], width="stretch", hide_index=True, alt="Result table (Inventory)")
     else:
         st.warning("None of the uploaded items matched any historical purchase invoices.")
 
     if not result["supplier_summary"].empty:
         st.markdown("##### Consolidated Order by Recommended Supplier (From Whom to Purchase)")
-        st.dataframe(result["supplier_summary"], width="stretch", hide_index=True)
+        st.dataframe(result["supplier_summary"], width="stretch", hide_index=True, alt="Result table (Inventory)")
 
     if not result["comparisons"].empty:
         st.markdown("##### Detailed Supplier Rate Comparison (All Purchase Invoices)")
-        st.dataframe(result["comparisons"], width="stretch", hide_index=True)
+        st.dataframe(result["comparisons"], width="stretch", hide_index=True, alt="Result table (Inventory)")
 
     if not result["unmatched"].empty:
         with st.expander(f"Unmatched Items ({len(result['unmatched'])})", expanded=False):
-            st.dataframe(result["unmatched"], width="stretch", hide_index=True)
+            st.dataframe(result["unmatched"], width="stretch", hide_index=True, alt="Result table (Inventory)")
 
 
 def _render_live_ops_dead_stock_tab(con, selected, *, archive_dir: Path | None = None, actor: str = "", role: str = "") -> None:
@@ -574,6 +574,7 @@ def _render_live_ops_dead_stock_tab(con, selected, *, archive_dir: Path | None =
         width="stretch",
         height=200,
         hide_index=True,
+        alt="Rep Summary table (Inventory)",
     )
 
     st.markdown("**Customer-Specific Selling Strategies**")
@@ -589,6 +590,7 @@ def _render_live_ops_dead_stock_tab(con, selected, *, archive_dir: Path | None =
         width="stretch",
         height=400,
         hide_index=True,
+        alt="Disp table (Inventory)",
     )
     csv_download(disp, f"aaradhya_live_ops_{plan['week_key']}.csv", "Download Live Ops Plan CSV")
 
@@ -690,12 +692,13 @@ def render_company_product_catalog_dashboard(
         with cols[idx % 3]:
             with st.container(border=True):
                 if ph is not None:
-                    st.image(ph["image_blob"], use_container_width=True)
+                    st.image(ph["image_blob"], width="stretch")
                 else:
                     st.markdown(
-                        "<div style='height:120px;border-radius:8px;background:#EFF6FF;"
+                        "<div style='height:120px;border-radius:8px;background:rgba(37,99,235,0.12);"
+                        "border:1px dashed rgba(37,99,235,0.32);"
                         "display:flex;align-items:center;justify-content:center;"
-                        "color:#1E40AF;font-weight:600;font-size:13px;'>No Photo</div>",
+                        "color:var(--text-color);font-weight:600;font-size:13px;opacity:0.85;'>No Photo</div>",
                         unsafe_allow_html=True,
                     )
                 st.markdown(f"**{pname}**")
@@ -711,7 +714,7 @@ def render_company_product_catalog_dashboard(
 
     with st.expander("Tabular View & CSV Export"):
         disp = view[["company", "product_code", "product_name", "packing", "unit", "mrp", "rate_ptr", "prate", "balance_qty", "has_photo"]]
-        st.dataframe(disp, width="stretch", height=320, hide_index=True)
+        st.dataframe(disp, width="stretch", height=320, hide_index=True, alt="Disp table (Inventory)")
         csv_download(disp, "aaradhya_company_product_catalog.csv", "Download Catalog CSV")
 
 
@@ -809,7 +812,7 @@ def _render_product_photos_tab(con, prods: pd.DataFrame, *, actor: str, role: st
                 st.image(
                     ph["image_blob"],
                     caption=f"{ph['product_name'] or ph['product_code']} ({ph['product_code']})",
-                    use_container_width=True,
+                    width="stretch",
                 )
 
 
@@ -907,7 +910,7 @@ def _render_company_purchase_sale_tab(con, selected, *, archive_dir: Path | None
         .sort_values("actual_sale_value", ascending=False)
     )
     st.markdown("**Company-wise Purchase & Sale Summary**")
-    st.dataframe(comp_agg, width="stretch", height=300, hide_index=True)
+    st.dataframe(comp_agg, width="stretch", height=300, hide_index=True, alt="Comp Agg table (Inventory)")
     csv_download(comp_agg, "aaradhya_company_purchase_sale.csv", "Download Company-wise CSV")
 
     # Item-wise summary + profitability (COGS-matched to sold quantity)
@@ -933,6 +936,7 @@ def _render_company_purchase_sale_tab(con, selected, *, archive_dir: Path | None
         width="stretch",
         height=340,
         hide_index=True,
+        alt="Item Agg table (Inventory)",
     )
     csv_download(item_agg, "aaradhya_item_purchase_sale.csv", "Download Item-wise CSV")
 
@@ -966,6 +970,7 @@ def _render_company_purchase_sale_tab(con, selected, *, archive_dir: Path | None
             width="stretch",
             height=300,
             hide_index=True,
+            alt="Prof Items table (Inventory)",
         )
         csv_download(prof_items[prof_cols], "aaradhya_item_profitability.csv", "Download Profitability CSV")
 
@@ -978,7 +983,7 @@ def _render_company_purchase_sale_tab(con, selected, *, archive_dir: Path | None
         .sort_values([time_col, "actual_sale_value"], ascending=[False, False])
     )
     st.markdown(f"**{granularity} Company & Item Breakdown**")
-    st.dataframe(time_detail, width="stretch", height=340, hide_index=True)
+    st.dataframe(time_detail, width="stretch", height=340, hide_index=True, alt="Time Detail table (Inventory)")
     csv_download(time_detail, f"aaradhya_{time_col}_purchase_sale.csv", f"Download {granularity} CSV")
 
 

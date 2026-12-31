@@ -125,7 +125,7 @@ def render_mobile_field_section(
                 ]
                 if c in cdf.columns
             ]
-            st.dataframe(cdf[show_cols], width="stretch", hide_index=True)
+            st.dataframe(cdf[show_cols], width="stretch", hide_index=True, alt="Cdf table (Mobile Field)")
 
             assigned_custs = [
                 c for c in customers if str(c.get("assigned_rep") or "").strip() not in ("", "Unassigned")
@@ -176,7 +176,7 @@ def render_mobile_field_section(
 
         with st.expander(f"Priority near-expiry liquidation stock (0-90 days · {len(near_expiry)} batches)"):
             if near_expiry:
-                st.dataframe(pd.DataFrame(near_expiry), width="stretch", hide_index=True)
+                st.dataframe(pd.DataFrame(near_expiry), width="stretch", hide_index=True, alt="Mobile Field data table")
             else:
                 st.info("No 0-90 day near-expiry batches available in this snapshot.")
 
@@ -221,7 +221,7 @@ def render_mobile_field_section(
                         for l in filtered_l
                     ]
                 )
-                st.dataframe(sum_df, width="stretch", hide_index=True)
+                st.dataframe(sum_df, width="stretch", hide_index=True, alt="Sum table (Mobile Field)")
                 l_opts = {f"{l['account_name']} ({l['account_code']})": l for l in filtered_l}
                 sel_l = st.selectbox("Inspect full party ledger & pending bills", list(l_opts.keys()), key="mob_sel_ledger")
                 chosen_l = l_opts[sel_l]
@@ -252,12 +252,12 @@ def render_mobile_field_section(
                     tc2.info("Last Order: No order recorded")
                 if chosen_l["open_bills"]:
                     st.markdown("##### Open Bills / Vouchers")
-                    st.dataframe(pd.DataFrame(chosen_l["open_bills"]), width="stretch", hide_index=True)
+                    st.dataframe(pd.DataFrame(chosen_l["open_bills"]), width="stretch", hide_index=True, alt="Mobile Field data table")
                 else:
                     st.info("No pending open bills for this party.")
                 if chosen_l["adjustments"]:
                     st.markdown("##### Unallocated Receipts & Adjustments")
-                    st.dataframe(pd.DataFrame(chosen_l["adjustments"]), width="stretch", hide_index=True)
+                    st.dataframe(pd.DataFrame(chosen_l["adjustments"]), width="stretch", hide_index=True, alt="Mobile Field data table")
 
     with tabs[2]:
         if not can_write:
@@ -434,7 +434,7 @@ def render_mobile_field_section(
 
         if recent_visits:
             st.markdown(":material/history: Recent Visits")
-            st.dataframe(pd.DataFrame(recent_visits).head(15), width="stretch", hide_index=True)
+            st.dataframe(pd.DataFrame(recent_visits).head(15), width="stretch", hide_index=True, alt="Mobile Field data table")
 
     with tabs[3]:
         st.markdown(":material/assignment_ind: Assigned Party Actions")
@@ -473,7 +473,7 @@ def render_mobile_field_section(
                     else:
                         st.warning(res["results"][0].get("error", "Could not update action."))
         elif assigned_actions:
-            st.dataframe(pd.DataFrame(assigned_actions), width="stretch", hide_index=True)
+            st.dataframe(pd.DataFrame(assigned_actions), width="stretch", hide_index=True, alt="Mobile Field data table")
         else:
             st.info("No open actions assigned to you.")
 
@@ -509,7 +509,7 @@ def render_mobile_field_section(
                         st.success(f"Follow-up #{target['followup_id']} updated.")
                         st.rerun()
         elif followups:
-            st.dataframe(pd.DataFrame(followups), width="stretch", hide_index=True)
+            st.dataframe(pd.DataFrame(followups), width="stretch", hide_index=True, alt="Mobile Field data table")
         else:
             st.info("No pending follow-ups.")
 
@@ -546,14 +546,14 @@ def render_mobile_field_section(
                         st.rerun()
 
         if commitments:
-            st.dataframe(pd.DataFrame(commitments), width="stretch", hide_index=True)
+            st.dataframe(pd.DataFrame(commitments), width="stretch", hide_index=True, alt="Mobile Field data table")
         else:
             st.info("No open collection commitments.")
 
     with tabs[4]:
         st.markdown(":material/badge: My Rep Scorecard")
         if scorecard:
-            st.dataframe(pd.DataFrame(scorecard), width="stretch", hide_index=True)
+            st.dataframe(pd.DataFrame(scorecard), width="stretch", hide_index=True, alt="Mobile Field data table")
         else:
             st.info("No scorecard row assigned to this user in the selected snapshot.")
 
@@ -604,6 +604,7 @@ def render_mobile_field_section(
                 ),
                 width="stretch",
                 hide_index=True,
+                alt="Mobile Field data table",
             )
             if st.button("Revoke all my mobile tokens"):
                 con.execute(
