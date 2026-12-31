@@ -16,7 +16,12 @@
       --border: #d5e0dd;
       --primary: #0f766e;
       --primary-dark: #115e59;
+      --primary-ink: #115e59;
       --primary-light: #ccfbf1;
+      --nav-bg: #ffffff;
+      --nav-active-bg: #f0fdfa;
+      --btn-sec-bg: #e2e8f0;
+      --track-bg: #e2e8f0;
       --ok: #059669;
       --warn: #d97706;
       --bad: #dc2626;
@@ -125,6 +130,23 @@
     .val.warn { color: var(--warn); }
     .val.pri { color: var(--primary); }
     .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .chip-row {
+      display: flex;
+      gap: 7px;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+      padding-bottom: 2px;
+    }
+    .chip-row::-webkit-scrollbar { display: none; }
+    .chip-row button {
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-size: 0.8rem;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
     .between { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
     .kpi-grid {
       display: grid;
@@ -160,7 +182,7 @@
       cursor: pointer;
     }
     .btn-primary { background: var(--primary); color: #fff; }
-    .btn-secondary { background: #e2e8f0; color: var(--text); }
+    .btn-secondary { background: var(--btn-sec-bg); color: var(--text); }
     .btn-ok { background: var(--ok); color: #fff; }
     .btn-sm { padding: 6px 10px; font-size: 0.8rem; }
     .btn-block { width: 100%; margin-top: 12px; }
@@ -170,8 +192,8 @@
       border-radius: 999px;
       font-size: 0.72rem;
       font-weight: 600;
-      background: #e2e8f0;
-      color: #1e293b;
+      background: var(--btn-sec-bg);
+      color: var(--text);
     }
     .badge.ok { background: #dcfce7; color: #166534; }
     .badge.warn { background: #fef3c7; color: #92400e; }
@@ -220,18 +242,30 @@
         --muted: #94a3b8;
         --border: #2a3a54;
         --primary: #0ea5e9;
+        --primary-dark: #0284c7;
+        --primary-ink: #7dd3fc;
         --primary-light: #082f49;
+        --nav-bg: #111c2e;
+        --nav-active-bg: rgba(14, 165, 233, 0.16);
+        --btn-sec-bg: #24344d;
+        --track-bg: #24344d;
       }
       input, select, textarea { background: #19263d; color: #f1f5f9; border-color: #334155; }
-      nav.bottom-nav { background: #111c2e; }
+      .badge.ok { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
+      .badge.warn { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+      .badge.bad { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+      .banner { background: rgba(14, 165, 233, 0.14); border-color: rgba(56, 189, 248, 0.35); color: #bae6fd; }
+      .banner.warn { background: rgba(245, 158, 11, 0.14); border-color: rgba(251, 191, 36, 0.35); color: #fde68a; }
+      .banner.err { background: rgba(239, 68, 68, 0.14); border-color: rgba(248, 113, 113, 0.35); color: #fecaca; }
     }
     nav.bottom-nav {
       position: fixed;
       bottom: 0;
       left: 0;
       right: 0;
-      height: var(--nav-h);
-      background: #ffffff;
+      height: calc(var(--nav-h) + env(safe-area-inset-bottom, 0px));
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+      background: var(--nav-bg);
       border-top: 1px solid var(--border);
       display: grid;
       grid-template-columns: repeat(6, 1fr);
@@ -241,6 +275,7 @@
       background: transparent;
       color: var(--muted);
       border-radius: 0;
+      border-top: 3px solid transparent;
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -251,7 +286,8 @@
     }
     nav.bottom-nav button.active {
       color: var(--primary);
-      background: #f0fdfa;
+      background: var(--nav-active-bg);
+      border-top-color: var(--primary);
       font-weight: 700;
     }
     .hidden { display: none !important; }
@@ -259,7 +295,7 @@
       width: 100%;
       height: 8px;
       border-radius: 999px;
-      background: #e2e8f0;
+      background: var(--track-bg);
       overflow: hidden;
       margin: 6px 0;
     }
@@ -309,7 +345,7 @@
       height: 34px;
       border-radius: 10px;
       background: var(--primary-light);
-      color: var(--primary-dark);
+      color: var(--primary-ink);
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -396,7 +432,7 @@
     .mode-pill.active {
       border-color: var(--primary);
       background: var(--primary-light);
-      color: var(--primary-dark);
+      color: var(--primary-ink);
     }
   </style>
 </head>
@@ -449,8 +485,8 @@
           <input id="fp-red-user" required placeholder="e.g. rahul" />
           <label for="fp-red-code">8-Char Reset Code</label>
           <input id="fp-red-code" required placeholder="e.g. A1B2C3D4" />
-          <label for="fp-red-pw">New Password (min 8 chars)</label>
-          <input id="fp-red-pw" type="password" required />
+          <label for="fp-red-pw">New Password (12–128 chars)</label>
+          <input id="fp-red-pw" type="password" minlength="12" maxlength="128" required />
           <label for="fp-red-pw2">Confirm New Password</label>
           <input id="fp-red-pw2" type="password" required />
           <button type="submit" class="btn-ok btn-block">Reset Password</button>
@@ -473,7 +509,7 @@
           </div>
           <label for="chemist-search">Search chemist, code, city, or area</label>
           <input id="chemist-search" placeholder="Search name, code, city..." />
-          <div class="row" id="chemist-chips" style="margin-top:10px;">
+          <div class="chip-row" id="chemist-chips" style="margin-top:10px;">
             <button type="button" class="btn-primary btn-sm" data-filter="all">All</button>
             <button type="button" class="btn-secondary btn-sm" data-filter="beat_due">Due Beats</button>
             <button type="button" class="btn-secondary btn-sm" data-filter="pending_status">Pending Status</button>
@@ -505,7 +541,7 @@
           </div>
           <label for="ledger-search">Search party name, code, or rep</label>
           <input id="ledger-search" placeholder="Search party name or code..." />
-          <div class="row" id="ledger-chips" style="margin-top:10px;">
+          <div class="chip-row" id="ledger-chips" style="margin-top:10px;">
             <button type="button" class="btn-primary btn-sm" data-lfilter="all">All Parties</button>
             <button type="button" class="btn-secondary btn-sm" data-lfilter="due">Balance Due</button>
             <button type="button" class="btn-secondary btn-sm" data-lfilter="90plus">90+d Due</button>
@@ -525,7 +561,7 @@
             <span class="badge" id="beat-hub-count">0 stores</span>
           </div>
           <input id="beat-search" placeholder="Search stores in beat..." style="margin-top:8px;" />
-          <div class="row" id="beat-chips" style="margin-top:8px;">
+          <div class="chip-row" id="beat-chips" style="margin-top:8px;">
             <button type="button" class="btn-primary btn-sm" data-bfilter="all">All</button>
             <button type="button" class="btn-secondary btn-sm" data-bfilter="overdue">Overdue</button>
             <button type="button" class="btn-secondary btn-sm" data-bfilter="pending">Pending</button>
@@ -668,7 +704,7 @@
           <h3 id="expiry-hdr"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:-3px;margin-right:4px;"><circle cx="12" cy="12" r="10"/><path d="M12 8v4m0 4h.01"/></svg>Priority Near-Expiry Stock (0–90 Days)</h3>
           <label for="expiry-search">Search product, SKU, or batch</label>
           <input id="expiry-search" placeholder="Search medicine name, code, batch..." />
-          <div class="row" id="expiry-chips" style="margin:8px 0 10px;">
+          <div class="chip-row" id="expiry-chips" style="margin:8px 0 10px;">
             <button type="button" class="btn-primary btn-sm" data-efilter="all">All 0–90d</button>
             <button type="button" class="btn-secondary btn-sm" data-efilter="0-30 days">0–30d</button>
             <button type="button" class="btn-secondary btn-sm" data-efilter="31-60 days">31–60d</button>

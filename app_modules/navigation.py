@@ -52,6 +52,10 @@ def render_first_admin_setup(con, *, db_path: object | None = None) -> None:
     _, mid, _ = st.columns([1, 1.5, 1])
     with mid:
         with st.container(border=True):
+            st.markdown(
+                "<div class='aaradhya-auth-badge'>Aaradhya BI</div>",
+                unsafe_allow_html=True,
+            )
             st.subheader(":material/group_add: Initial Administrator Setup Required")
             st.caption(
                 "Authentication is required for every Aaradhya BI session. "
@@ -82,7 +86,8 @@ def render_first_admin_setup(con, *, db_path: object | None = None) -> None:
                     except Exception as exc:
                         st.error(str(exc))
         if db_path is not None:
-            st.caption(f"Database: `{Path(str(db_path)).name}`")
+            st.caption(f"Active database: `{Path(str(db_path)).name}`")
+        st.caption("© 2026 Aaradhya Pharmaceuticals · Pharma Command Centre")
     st.stop()
 
 
@@ -91,6 +96,10 @@ def render_login_screen(con, *, db_path: object | None = None) -> None:
     _, mid, _ = st.columns([1, 1.35, 1])
     with mid:
         with st.container(border=True):
+            st.markdown(
+                "<div class='aaradhya-auth-badge'>Aaradhya BI</div>",
+                unsafe_allow_html=True,
+            )
             st.subheader(":material/lock: Sign in required")
             st.caption("Aaradhya Pharmaceuticals · Sales, Inventory & Field Operations Suite")
             if "first_admin_created_msg" in st.session_state:

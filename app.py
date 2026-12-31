@@ -109,6 +109,35 @@ st.markdown(
     border-radius: 12px !important;
     box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
 }
+/* Crisp Horizontal Tab Strip Matching UI Mockups */
+[data-baseweb="tab-list"] {
+    gap: 6px !important;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.28) !important;
+}
+[data-baseweb="tab"] {
+    padding: 8px 12px !important;
+    font-weight: 500 !important;
+    border-bottom: 2px solid transparent !important;
+    transition: color 0.15s ease, border-color 0.15s ease;
+}
+[data-baseweb="tab"][aria-selected="true"] {
+    color: #2563EB !important;
+    font-weight: 600 !important;
+    border-bottom-color: #2563EB !important;
+}
+.aaradhya-auth-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: rgba(37, 99, 235, 0.12);
+    border: 1px solid rgba(37, 99, 235, 0.28);
+    color: #2563EB;
+    font-size: 0.8rem;
+    font-weight: 700;
+    margin-bottom: 6px;
+}
 .aaradhya-header-user {
     display: inline-flex;
     align-items: center;
