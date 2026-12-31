@@ -28,6 +28,7 @@ from core.inventory_intelligence import (
     analyze_marg_inventory_zip,
     save_inventory_for_snapshot,
 )
+from core.broadcast_engine import run_due_scheduled_broadcasts
 from core.messaging_engine import run_due_server_campaign_automations
 from core.report_engine import run_saturday_management_digest
 
@@ -229,6 +230,7 @@ def run_scheduler_tick(root_dir: Path | None = None, *, now_dt: datetime | None 
             force=False,
             actor="server_scheduler",
         )
+        run_due_scheduled_broadcasts(con, cfg=cfg, now_dt=now_dt)
         sat_res = run_saturday_management_digest(
             con,
             archive_dir=paths["archive_dir"],

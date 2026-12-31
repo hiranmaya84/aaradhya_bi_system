@@ -15,7 +15,7 @@ const API_KEY = String(process.env.WAHA_API_KEY || "").trim();
 const SESSIONS_DIR = process.env.SESSIONS_DIR || "/app/.sessions";
 
 const app = express();
-app.use(express.json({ limit: "2mb" }));
+app.use(express.json({ limit: "15mb" }));
 
 app.use((req, res, next) => {
   if (req.path === "/health") return next();
@@ -207,6 +207,43 @@ app.post("/api/sendText", async (req, res) => {
     return res.json({ id: sent?.key?.id || "ok", status: "sent", jid: targetJid });
   } catch (err) {
     console.error("sendText error for", baseJid, err);
+    return res.status(500).json({ error: String(err?.message || err) });
+  }
+});
+
+app.post("/api/sendImage", async (req, res) => {
+  const name = String(req.body?.session || "default");
+  const rawChatId = String(req.body?.chatId || "").trim();
+  const caption = String(req.body?.caption || "");
+  const imageBase64 = String(req.body?.imageBase64 || "").trim();
+  const mimetype = String(req.body?.mimetype || "image/jpeg").trim();
+  const s = sessions.get(name);
+  if (!s || s.status !== "WORKING" || !s.sock) {
+    return res.status(409).json({ error: `Session '${name}' is not WORKING (status=${s?.status || "STOPPED"})` });
+  }
+  if (!rawChatId || !imageBase64) {
+    return res.status(400).json({ error: "chatId and imageBase64 are required" });
+  }
+  const baseJid = rawChatId.replace(/@c\.us$/i, "@s.whatsapp.net");
+  try {
+    let targetJid = baseJid;
+    const phoneDigits = baseJid.split("@")[0];
+    if (phoneDigits && typeof s.sock.onWhatsApp === "function") {
+      const checks = await s.sock.onWhatsApp(phoneDigits).catch(() => []);
+      if (Array.isArray(checks) && checks.length > 0) {
+        if (checks[0].exists === false) {
+          return res.status(400).json({ error: `Number ${phoneDigits} is not registered on WhatsApp` });
+        }
+        if (checks[0].jid) {
+          targetJid = checks[0].jid;
+        }
+      }
+    }
+    const buf = Buffer.from(imageBase64, "base64");
+    const sent = await s.sock.sendMessage(targetJid, { image: buf, caption, mimetype });
+    return res.json({ id: sent?.key?.id || "ok", status: "sent", jid: targetJid });
+  } catch (err) {
+    console.error("sendImage error for", baseJid, err);
     return res.status(500).json({ error: String(err?.message || err) });
   }
 });

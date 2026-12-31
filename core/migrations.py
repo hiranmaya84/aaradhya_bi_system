@@ -1561,6 +1561,33 @@ def _migration_31_v31_customer_profile_overrides(con: sqlite3.Connection) -> Non
     )
 
 
+def _migration_32_v31_broadcast_campaigns(con: sqlite3.Connection) -> None:
+    """Add broadcast_campaigns table for ad-hoc and scheduled WhatsApp image/text broadcasts."""
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS broadcast_campaigns (
+            broadcast_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL DEFAULT '',
+            message_text TEXT NOT NULL,
+            image_bytes BLOB,
+            image_filename TEXT NOT NULL DEFAULT '',
+            image_mime TEXT NOT NULL DEFAULT '',
+            phone_numbers_json TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'Scheduled',
+            scheduled_at TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            created_by TEXT NOT NULL DEFAULT '',
+            sent_at TEXT NOT NULL DEFAULT '',
+            sent_count INTEGER NOT NULL DEFAULT 0,
+            failed_count INTEGER NOT NULL DEFAULT 0,
+            skipped_count INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT NOT NULL DEFAULT ''
+        )"""
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_broadcast_status_sched ON broadcast_campaigns(status, scheduled_at)"
+    )
+
+
 MIGRATIONS: list[tuple[int, str, callable]] = [
     (1, "v1.5 baseline tables and query indexes", _migration_1_v15_baseline_indexes),
     (2, "v1.6 phase 2 normalized master/lines and audit tables", _migration_2_v16_phase2_tables),
@@ -1593,6 +1620,7 @@ MIGRATIONS: list[tuple[int, str, callable]] = [
     (29, "v3.1 live ops dead stock liquidation plans", _migration_29_v31_live_ops_dead_stock),
     (30, "v3.1 product composition column", _migration_30_v31_product_composition),
     (31, "v3.1 admin customer profile overrides", _migration_31_v31_customer_profile_overrides),
+    (32, "v3.1 broadcast campaigns table", _migration_32_v31_broadcast_campaigns),
 ]
 
 
