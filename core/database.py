@@ -384,11 +384,207 @@ def load_snapshots(con: sqlite3.Connection) -> pd.DataFrame:
 
 
 def load_customers(con: sqlite3.Connection, key: str) -> pd.DataFrame:
-    """Load calculated customer metrics for a snapshot."""
+    """Load calculated customer metrics for a snapshot, overlaid with admin customer_profile_overrides."""
     rows = con.execute(
         "SELECT payload FROM customer_metrics WHERE snapshot_key=?", (key,)
     ).fetchall()
-    return pd.DataFrame([json.loads(x[0]) for x in rows])
+    df = pd.DataFrame([json.loads(x[0]) for x in rows])
+    if df.empty or "code" not in df.columns:
+        return df
+
+    ov_map: dict[str, dict[str, str]] = {}
+    try:
+        for r in con.execute(
+            """SELECT customer_code, customer_name, area, city, phone, whatsapp_number, email, address, gstin, notes
+               FROM customer_profile_overrides"""
+        ).fetchall():
+            ov_map[str(r[0]).strip()] = {
+                "customer_name": str(r[1] or "").strip(),
+                "area": str(r[2] or "").strip(),
+                "city": str(r[3] or "").strip(),
+                "phone": str(r[4] or "").strip(),
+                "whatsapp_number": str(r[5] or "").strip(),
+                "email": str(r[6] or "").strip(),
+                "address": str(r[7] or "").strip(),
+                "gstin": str(r[8] or "").strip(),
+                "notes": str(r[9] or "").strip(),
+            }
+    except sqlite3.Error:
+        pass
+
+    wa_map: dict[str, str] = {}
+    try:
+        for cc, wa in con.execute(
+            "SELECT customer_code, COALESCE(whatsapp_number, '') FROM customer_assignments"
+        ).fetchall():
+            if str(wa or "").strip():
+                wa_map[str(cc).strip()] = str(wa).strip()
+    except sqlite3.Error:
+        pass
+
+    for col in ("phone", "whatsapp_number", "email", "address", "gstin", "notes"):
+        if col not in df.columns:
+            df[col] = ""
+
+    if ov_map or wa_map:
+        for idx, row in df.iterrows():
+            cc = str(row.get("code") or "").strip()
+            ov = ov_map.get(cc)
+            if ov:
+                for fld in ("customer_name", "area", "city", "phone", "whatsapp_number", "email", "address", "gstin", "notes"):
+                    if ov.get(fld):
+                        df.at[idx, fld] = ov[fld]
+            if not str(df.at[idx, "whatsapp_number"] or "").strip() and cc in wa_map:
+                df.at[idx, "whatsapp_number"] = wa_map[cc]
+            if not str(df.at[idx, "phone"] or "").strip() and str(df.at[idx, "whatsapp_number"] or "").strip():
+                df.at[idx, "phone"] = df.at[idx, "whatsapp_number"]
+    return df
+
+
+def get_customer_override_details(con: sqlite3.Connection, customer_code: str) -> dict[str, str]:
+    """Return merged admin-editable customer details for a customer_code."""
+    cc = str(customer_code or "").strip()
+    out = {
+        "customer_name": "",
+        "area": "",
+        "city": "",
+        "phone": "",
+        "whatsapp_number": "",
+        "email": "",
+        "address": "",
+        "gstin": "",
+        "notes": "",
+    }
+    try:
+        row = con.execute(
+            """SELECT customer_name, area, city, phone, whatsapp_number, email, address, gstin, notes
+               FROM customer_profile_overrides WHERE customer_code = ?""",
+            (cc,),
+        ).fetchone()
+        if row:
+            for k, v in zip(out.keys(), row):
+                out[k] = str(v or "").strip()
+    except sqlite3.Error:
+        pass
+    try:
+        wa_row = con.execute(
+            "SELECT COALESCE(whatsapp_number, ''), COALESCE(territory, '') FROM customer_assignments WHERE customer_code = ?",
+            (cc,),
+        ).fetchone()
+        if wa_row:
+            if not out["whatsapp_number"] and str(wa_row[0] or "").strip():
+                out["whatsapp_number"] = str(wa_row[0]).strip()
+            if not out["phone"] and out["whatsapp_number"]:
+                out["phone"] = out["whatsapp_number"]
+            if not out["area"] and str(wa_row[1] or "").strip():
+                out["area"] = str(wa_row[1]).strip()
+    except sqlite3.Error:
+        pass
+    return out
+
+
+def save_customer_profile_override(
+    con: sqlite3.Connection,
+    *,
+    snapshot_key: str,
+    customer_code: str,
+    customer_name: str = "",
+    area: str = "",
+    city: str = "",
+    phone: str = "",
+    whatsapp_number: str = "",
+    email: str = "",
+    address: str = "",
+    gstin: str = "",
+    notes: str = "",
+    acting_user_id: int | None = None,
+) -> None:
+    """Persist admin edits to customer details across overrides, customers, customer_metrics, and assignments."""
+    acting_user = require_permission(con, acting_user_id, "manage_users")
+    now = datetime.now().isoformat(timespec="seconds")
+    cc = str(customer_code or "").strip()
+    cname = str(customer_name or "").strip()
+    carea = str(area or "").strip()
+    ccity = str(city or "").strip()
+    cphone = str(phone or "").strip()
+    cwa = str(whatsapp_number or "").strip() or cphone
+    cemail = str(email or "").strip()
+    caddr = str(address or "").strip()
+    cgst = str(gstin or "").strip()
+    cnotes = str(notes or "").strip()
+
+    con.execute(
+        """INSERT INTO customer_profile_overrides
+           (customer_code, customer_name, area, city, phone, whatsapp_number, email, address, gstin, notes, updated_at, updated_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(customer_code) DO UPDATE SET
+               customer_name=excluded.customer_name,
+               area=excluded.area,
+               city=excluded.city,
+               phone=excluded.phone,
+               whatsapp_number=excluded.whatsapp_number,
+               email=excluded.email,
+               address=excluded.address,
+               gstin=excluded.gstin,
+               notes=excluded.notes,
+               updated_at=excluded.updated_at,
+               updated_by=excluded.updated_by""",
+        (cc, cname, carea, ccity, cphone, cwa, cemail, caddr, cgst, cnotes, now, acting_user["username"]),
+    )
+
+    if snapshot_key:
+        con.execute(
+            """UPDATE customers
+               SET customer_name = CASE WHEN ? <> '' THEN ? ELSE customer_name END,
+                   area = CASE WHEN ? <> '' THEN ? ELSE area END,
+                   city = CASE WHEN ? <> '' THEN ? ELSE city END
+               WHERE snapshot_key = ? AND code = ?""",
+            (cname, cname, carea, carea, ccity, ccity, snapshot_key, cc),
+        )
+        m_row = con.execute(
+            "SELECT payload FROM customer_metrics WHERE snapshot_key = ? AND code = ?",
+            (snapshot_key, cc),
+        ).fetchone()
+        if m_row:
+            payload = json.loads(m_row[0])
+            if cname:
+                payload["customer_name"] = cname
+            if carea:
+                payload["area"] = carea
+            if ccity:
+                payload["city"] = ccity
+            payload["phone"] = cphone
+            payload["whatsapp_number"] = cwa
+            payload["email"] = cemail
+            payload["address"] = caddr
+            payload["gstin"] = cgst
+            payload["notes"] = cnotes
+            con.execute(
+                "UPDATE customer_metrics SET payload = ? WHERE snapshot_key = ? AND code = ?",
+                (json.dumps(payload), snapshot_key, cc),
+            )
+
+    if cwa or carea or ccity:
+        eff_terr = carea or ccity
+        con.execute(
+            """INSERT INTO customer_assignments (customer_code, assigned_rep, territory, whatsapp_number, updated_at)
+               VALUES (?, '', ?, ?, ?)
+               ON CONFLICT(customer_code) DO UPDATE SET
+                   territory = CASE WHEN excluded.territory <> '' THEN excluded.territory ELSE customer_assignments.territory END,
+                   whatsapp_number = CASE WHEN excluded.whatsapp_number <> '' THEN excluded.whatsapp_number ELSE customer_assignments.whatsapp_number END,
+                   updated_at = excluded.updated_at""",
+            (cc, eff_terr, cwa, now),
+        )
+
+    log_audit_event(
+        con,
+        actor=acting_user["username"],
+        action="customer_profile_updated",
+        entity_type="customer",
+        entity_id=cc,
+        details={"snapshot_key": snapshot_key, "customer_name": cname, "area": carea, "city": ccity, "phone": cphone, "whatsapp_number": cwa},
+    )
+    con.commit()
 
 
 def load_monthly(con: sqlite3.Connection, key: str) -> pd.DataFrame:

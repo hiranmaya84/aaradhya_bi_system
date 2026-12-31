@@ -7,12 +7,15 @@ import plotly.express as px
 import streamlit as st
 
 from app_modules.common import csv_download
+from core.auth import has_permission
 from core.database import (
+    get_customer_override_details,
     load_all_preferences,
     load_customer_preferences,
     load_invoice_lines,
     load_invoices,
     load_product_master,
+    save_customer_profile_override,
 )
 from exports.customer_profile_export import (
     build_area_seasonal_popular_products_bundle,
@@ -40,6 +43,7 @@ def render_customer_intelligence_tab(
     cutoff_date: str | None = None,
     cfg: dict | None = None,
     archive_dir=None,
+    current_user: dict | None = None,
 ) -> None:
     """Render searchable customer intelligence, lifecycle stages, deep-dive, and comparison."""
     st.subheader(":material/search: Searchable customer intelligence & lifecycle")
@@ -171,6 +175,64 @@ def render_customer_intelligence_tab(
     )
 
     if con is not None:
+        is_admin = bool(
+            current_user
+            and (
+                str(current_user.get("role") or "") in ("Super Admin", "Administrator")
+                or has_permission(str(current_user.get("role") or ""), "manage_users")
+            )
+        )
+        if is_admin:
+            with st.expander("Edit Customer Details (Admin)", expanded=False):
+                cur_ov = get_customer_override_details(con, sel_cust)
+                cur_name = cur_ov.get("customer_name") or str(row.get("customer_name") or "")
+                cur_area = cur_ov.get("area") or str(row.get("area") or "")
+                cur_city = cur_ov.get("city") or str(row.get("city") or "")
+                cur_phone = cur_ov.get("phone") or str(row.get("phone") or "")
+                cur_wa = cur_ov.get("whatsapp_number") or str(row.get("whatsapp_number") or "")
+                cur_email = cur_ov.get("email") or str(row.get("email") or "")
+                cur_gst = cur_ov.get("gstin") or str(row.get("gstin") or "")
+                cur_addr = cur_ov.get("address") or str(row.get("address") or "")
+                cur_notes = cur_ov.get("notes") or str(row.get("notes") or "")
+
+                with st.form(f"admin_edit_cust_{sel_cust}"):
+                    c1, c2, c3 = st.columns(3)
+                    ed_name = c1.text_input("Customer Name", value=cur_name)
+                    ed_area = c2.text_input("Area", value=cur_area)
+                    ed_city = c3.text_input("City", value=cur_city)
+                    c4, c5, c6 = st.columns(3)
+                    ed_phone = c4.text_input("Phone Number", value=cur_phone)
+                    ed_wa = c5.text_input("WhatsApp Number", value=cur_wa)
+                    ed_email = c6.text_input("Email", value=cur_email)
+                    c7, c8 = st.columns(2)
+                    ed_gst = c7.text_input("GSTIN / Drug License", value=cur_gst)
+                    ed_addr = c8.text_input("Address", value=cur_addr)
+                    ed_notes = st.text_area("Admin Notes", value=cur_notes, height=70)
+
+                    if st.form_submit_button("Save Customer Details", type="primary"):
+                        try:
+                            _raw_uid = current_user.get("user_id") or current_user.get("id")
+                            uid = int(_raw_uid) if _raw_uid is not None else None
+                            save_customer_profile_override(
+                                con,
+                                snapshot_key=str(key or ""),
+                                customer_code=sel_cust,
+                                customer_name=ed_name,
+                                area=ed_area,
+                                city=ed_city,
+                                phone=ed_phone,
+                                whatsapp_number=ed_wa,
+                                email=ed_email,
+                                address=ed_addr,
+                                gstin=ed_gst,
+                                notes=ed_notes,
+                                acting_user_id=uid,
+                            )
+                            st.success(f"Updated customer details for {sel_cust}.")
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(str(exc))
+
         st.markdown("#### Financial Year & Seasonal Downloads")
         fy_opts = list_customer_financial_years(con, customer_code=sel_cust)
         sel_fy = st.selectbox(

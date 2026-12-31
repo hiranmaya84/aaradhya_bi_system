@@ -334,6 +334,7 @@ elif selected_section == "Customer Intelligence":
             cutoff_date=selected.cutoff_date,
             cfg=CFG,
             archive_dir=ARCHIVE_DIR,
+            current_user=current_user,
         )
     with sub[1]:
         render_carnival_event_tab(CON, key, cust, archive_dir=ARCHIVE_DIR, current_user=current_user)

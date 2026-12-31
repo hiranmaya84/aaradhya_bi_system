@@ -1541,6 +1541,26 @@ def _migration_30_v31_product_composition(con: sqlite3.Connection) -> None:
             con.execute(f"ALTER TABLE {tbl} ADD COLUMN composition TEXT NOT NULL DEFAULT ''")
 
 
+def _migration_31_v31_customer_profile_overrides(con: sqlite3.Connection) -> None:
+    """Add persistent admin customer_profile_overrides table for area, phone, and contact details."""
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS customer_profile_overrides (
+            customer_code TEXT PRIMARY KEY,
+            customer_name TEXT NOT NULL DEFAULT '',
+            area TEXT NOT NULL DEFAULT '',
+            city TEXT NOT NULL DEFAULT '',
+            phone TEXT NOT NULL DEFAULT '',
+            whatsapp_number TEXT NOT NULL DEFAULT '',
+            email TEXT NOT NULL DEFAULT '',
+            address TEXT NOT NULL DEFAULT '',
+            gstin TEXT NOT NULL DEFAULT '',
+            notes TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL,
+            updated_by TEXT NOT NULL DEFAULT ''
+        )"""
+    )
+
+
 MIGRATIONS: list[tuple[int, str, callable]] = [
     (1, "v1.5 baseline tables and query indexes", _migration_1_v15_baseline_indexes),
     (2, "v1.6 phase 2 normalized master/lines and audit tables", _migration_2_v16_phase2_tables),
@@ -1572,6 +1592,7 @@ MIGRATIONS: list[tuple[int, str, callable]] = [
     (28, "v3.1 scheme eligibility config", _migration_28_v31_scheme_eligibility),
     (29, "v3.1 live ops dead stock liquidation plans", _migration_29_v31_live_ops_dead_stock),
     (30, "v3.1 product composition column", _migration_30_v31_product_composition),
+    (31, "v3.1 admin customer profile overrides", _migration_31_v31_customer_profile_overrides),
 ]
 
 
