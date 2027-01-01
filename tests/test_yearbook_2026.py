@@ -17,6 +17,7 @@ from core.yearbook_2026 import (
     compute_aaradhya_2026_milestones,
     export_yearbook_2026_excel,
     export_yearbook_2026_pdf,
+    filter_yearbook_bundle_sections,
 )
 
 
@@ -187,6 +188,16 @@ def test_yearbook_2026_all_roles_and_customer_privacy_scope(tmp_path) -> None:
     cust_yb_qty = build_customer_yearbook_2026(milestones_qty, customer_row=cust_df.iloc[0], con=con)
     ms_qty = cust_yb_qty["tables"]["Items Most Sold by Aaradhya Pharmaceuticals (All Parties)"]
     assert int(ms_qty.iloc[0]["Count Sold"]) == 750
+
+    # Verify section filtering excludes raw tables while preserving chart rendering in PDF
+    filtered_yb = filter_yearbook_bundle_sections(
+        cust_yb_qty,
+        include_tables=[k for k in cust_yb_qty["tables"] if k.startswith("Total Companies Available")],
+        include_charts=True,
+    )
+    assert "Your 2026 Monthly Ordering Journey" not in filtered_yb["tables"]
+    assert "Items Most Sold by Aaradhya Pharmaceuticals (All Parties)" not in filtered_yb["tables"]
+    assert export_yearbook_2026_pdf(filtered_yb).startswith(b"%PDF")
 
     # 3. Manager & Associate Yearbooks
     mgr_yb = build_associate_or_manager_yearbook_2026(

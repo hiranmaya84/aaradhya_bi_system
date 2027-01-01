@@ -973,6 +973,26 @@ def _make_horizontal_bar_drawing(labels: list[str], values: list[float], title: 
     return d
 
 
+def filter_yearbook_bundle_sections(
+    bundle: dict[str, Any],
+    *,
+    include_tables: list[str] | None = None,
+    include_charts: bool = True,
+) -> dict[str, Any]:
+    """Return a shallow copy of a Yearbook bundle filtered to selected tables while preserving chart data."""
+    all_tables = dict(bundle.get("tables") or {})
+    if include_tables is None:
+        filtered_tables = all_tables
+    else:
+        wanted = set(include_tables)
+        filtered_tables = {k: v for k, v in all_tables.items() if k in wanted}
+    out = dict(bundle)
+    out["tables"] = filtered_tables
+    if include_charts:
+        out["_chart_tables"] = all_tables
+    return out
+
+
 def export_yearbook_2026_pdf(bundle: dict[str, Any]) -> bytes:
     """Render a pictorial, visual-first Yearbook 2026 PDF with KPI cards, vector charts, and compact tables."""
     from reportlab.lib import colors
@@ -1047,9 +1067,10 @@ def export_yearbook_2026_pdf(bundle: dict[str, Any]) -> bytes:
         )
         elements.extend([kpi_tbl, Spacer(1, 10)])
 
-    # 3. Embedded Pictorial Charts from Tables
+    # 3. Embedded Pictorial Charts from Tables (or preserved _chart_tables)
     tables_dict = bundle.get("tables") or {}
-    for tname, df in tables_dict.items():
+    chart_source = bundle.get("_chart_tables") or tables_dict
+    for tname, df in chart_source.items():
         if df is None or df.empty:
             continue
         if "Monthly" in tname and "Month" in df.columns:

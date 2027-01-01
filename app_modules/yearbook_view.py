@@ -18,11 +18,12 @@ from core.yearbook_2026 import (
     compute_aaradhya_2026_milestones,
     export_yearbook_2026_excel,
     export_yearbook_2026_pdf,
+    filter_yearbook_bundle_sections,
 )
 
 
 def _render_bundle_preview_and_downloads(bundle: dict, *, file_prefix: str, key_prefix: str) -> None:
-    """Render summary metrics, PDF/Excel download buttons, and preview tables for a Yearbook bundle."""
+    """Render summary metrics, section selector, PDF/Excel download buttons, and preview tables."""
     sm = bundle.get("summary_metrics") or {}
     items = list(sm.items())
     for i in range(0, len(items), 3):
@@ -30,10 +31,28 @@ def _render_bundle_preview_and_downloads(bundle: dict, *, file_prefix: str, key_
         for col, (k, v) in zip(cols, items[i : i + 3]):
             col.metric(k, str(v))
 
+    all_table_names = list((bundle.get("tables") or {}).keys())
+    excluded_by_default = {
+        "Items Most Sold by Aaradhya Pharmaceuticals (All Parties)",
+        "Your 2026 Monthly Ordering Journey",
+    }
+    default_tables = [t for t in all_table_names if t not in excluded_by_default]
+    selected_tables = st.multiselect(
+        "Select tables/sections to include in PDF & Excel download (pictorial charts stay included)",
+        options=all_table_names,
+        default=default_tables,
+        key=f"{key_prefix}_dl_sections",
+    )
+    dl_bundle = filter_yearbook_bundle_sections(
+        bundle,
+        include_tables=selected_tables,
+        include_charts=True,
+    )
+
     d1, d2 = st.columns(2)
     d1.download_button(
         "Download Yearbook 2026 (PDF)",
-        data=export_yearbook_2026_pdf(bundle),
+        data=export_yearbook_2026_pdf(dl_bundle),
         file_name=f"{file_prefix}_yearbook_2026.pdf",
         mime="application/pdf",
         type="primary",
@@ -42,7 +61,7 @@ def _render_bundle_preview_and_downloads(bundle: dict, *, file_prefix: str, key_
     )
     d2.download_button(
         "Download Yearbook 2026 (Excel)",
-        data=export_yearbook_2026_excel(bundle),
+        data=export_yearbook_2026_excel(dl_bundle),
         file_name=f"{file_prefix}_yearbook_2026.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         width="stretch",
