@@ -339,21 +339,26 @@ def compute_aaradhya_2026_milestones(
             grid_data[f"Company ({c_i + 1})"].append(all_companies_list[idx_c] if idx_c < len(all_companies_list) else "")
     all_companies_grid_df = pd.DataFrame(grid_data)
 
-    # Top 10 Items Most Sold This Year (2026) by Count Sold (distinct invoice lines / orders)
+    # Top 10 Items Most Sold by Aaradhya Pharmaceuticals (across all parties/customers in 2026)
     if not lines_2026.empty:
         most_sold_df = (
             lines_2026.groupby(["product_code", "product_name", "company_name"], as_index=False)
-            .agg(**{"Count Sold": ("invoice_key", "count")})
-            .sort_values(["Count Sold", "product_name"], ascending=[False, True])
+            .agg(
+                **{
+                    "Parties Served": ("customer_code", "nunique"),
+                    "Count Sold": ("invoice_key", "count"),
+                }
+            )
+            .sort_values(["Count Sold", "Parties Served", "product_name"], ascending=[False, False, True])
             .head(10)
             .reset_index(drop=True)
         )
         most_sold_df.insert(0, "Rank", range(1, len(most_sold_df) + 1))
-        most_sold_df = most_sold_df[["Rank", "product_name", "company_name", "Count Sold"]].rename(
+        most_sold_df = most_sold_df[["Rank", "product_name", "company_name", "Parties Served", "Count Sold"]].rename(
             columns={"product_name": "Product Name", "company_name": "Company"}
         )
     else:
-        most_sold_df = pd.DataFrame(columns=["Rank", "Product Name", "Company", "Count Sold"])
+        most_sold_df = pd.DataFrame(columns=["Rank", "Product Name", "Company", "Parties Served", "Count Sold"])
 
     cash_by_cust, cash_df = _load_cash_bills_2026(con, archive_dir, year=year)
     return {
@@ -633,15 +638,17 @@ def build_customer_yearbook_2026(
 
     total_comps_avail = len(milestones.get("all_companies_list") or [])
     comp_grid_df = milestones.get("all_companies_grid_df", pd.DataFrame())
-    most_sold_df = milestones.get("most_sold_df", pd.DataFrame(columns=["Rank", "Product Name", "Company", "Count Sold"]))
+    most_sold_df = milestones.get(
+        "most_sold_df",
+        pd.DataFrame(columns=["Rank", "Product Name", "Company", "Parties Served", "Count Sold"]),
+    )
 
     tables_out: dict[str, pd.DataFrame] = {
         "Your 2026 Monthly Ordering Journey": c_monthly,
-        "Top 10 Products Ordered in 2026": c_top_prods,
     }
     if not gifts_df.empty:
         tables_out["Gifts & Zero-Rate Items Received (2026)"] = gifts_df
-    tables_out["Items Most Sold This Year (Top 10)"] = most_sold_df
+    tables_out["Items Most Sold by Aaradhya Pharmaceuticals (All Parties)"] = most_sold_df
     tables_out[f"Total Companies Available at Aaradhya Pharmaceuticals ({total_comps_avail})"] = comp_grid_df
 
     return {

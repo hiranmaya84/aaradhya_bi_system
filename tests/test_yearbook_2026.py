@@ -133,11 +133,13 @@ def test_yearbook_2026_all_roles_and_customer_privacy_scope(tmp_path) -> None:
     assert "35,000" in cust_yb["summary_metrics"]["Total Purchased from Aaradhya Pharmaceuticals"]
     assert "LIVINAC P TAB" in cust_yb["summary_metrics"]["Product in Almost Every Order"]
     assert "PROMO GIFT PEN" in cust_yb["summary_metrics"]["Gifts Received (Count & Names)"]
-    assert "Top 10 Products Ordered in 2026" in cust_yb["tables"]
-    assert "Items Most Sold This Year (Top 10)" in cust_yb["tables"]
-    most_sold = cust_yb["tables"]["Items Most Sold This Year (Top 10)"]
+    assert "Top 10 Products Ordered in 2026" not in cust_yb["tables"]
+    assert "Items Most Sold This Year (Top 10)" not in cust_yb["tables"]
+    assert "Items Most Sold by Aaradhya Pharmaceuticals (All Parties)" in cust_yb["tables"]
+    most_sold = cust_yb["tables"]["Items Most Sold by Aaradhya Pharmaceuticals (All Parties)"]
     assert not most_sold.empty
     assert most_sold.iloc[0]["Product Name"] == "LIVINAC P TAB"
+    assert int(most_sold.iloc[0]["Parties Served"]) == 2
     assert int(most_sold.iloc[0]["Count Sold"]) == 2
     comp_keys = [k for k in cust_yb["tables"] if k.startswith("Total Companies Available at Aaradhya Pharmaceuticals")]
     assert len(comp_keys) == 1
