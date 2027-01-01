@@ -69,6 +69,83 @@ def _load_dedup_lines_all_years(con: sqlite3.Connection) -> pd.DataFrame:
     return df
 
 
+def _load_cash_bills_by_customer_2026(
+    con: sqlite3.Connection,
+    archive_dir: Path | None,
+    *,
+    year: str = YEARBOOK_YEAR,
+) -> dict[str, float]:
+    """Extract customer cash bill amounts (mdis.csv TYPE='S' with CASH > 0) for the target year."""
+    if archive_dir is None or not Path(archive_dir).exists():
+        return {}
+    import hashlib
+    import zipfile
+    from core.database import load_snapshots
+    from core.inventory_intelligence import norm, num, parse_dates
+
+    snaps = load_snapshots(con)
+    if snaps.empty or "sha256" not in snaps.columns:
+        return {}
+    needed_shas = set(snaps["sha256"].dropna().astype(str).tolist())
+    if not needed_shas:
+        return {}
+
+    frames: list[pd.DataFrame] = []
+    seen_shas: set[str] = set()
+    for zpath in sorted(Path(archive_dir).glob("*.zip")):
+        try:
+            raw = zpath.read_bytes()
+            h = hashlib.sha256(raw).hexdigest()
+            if h not in needed_shas or h in seen_shas:
+                continue
+            seen_shas.add(h)
+            with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                matches = [n for n in zf.namelist() if n.lower().endswith("/mdis.csv") or n.lower() == "mdis.csv"]
+                if not matches:
+                    continue
+                mraw = zf.read(matches[0])
+                mdis = None
+                for enc in ("utf-8-sig", "cp1252", "latin1"):
+                    try:
+                        mdis = pd.read_csv(
+                            io.BytesIO(mraw),
+                            dtype=str,
+                            encoding=enc,
+                            usecols=lambda c: str(c).strip().upper() in {"TYPE", "CODEP", "VOUCHER", "DATE", "CASH"},
+                        )
+                        break
+                    except Exception:
+                        continue
+                if mdis is None or mdis.empty or "TYPE" not in mdis.columns or "CASH" not in mdis.columns:
+                    continue
+                s = mdis[norm(mdis["TYPE"]) == "S"].copy()
+                if s.empty:
+                    continue
+                s["CASH_N"] = num(s["CASH"])
+                s = s[s["CASH_N"] > 0].copy()
+                if s.empty:
+                    continue
+                s["DATE_N"] = parse_dates(s["DATE"]).dt.strftime("%Y-%m-%d").fillna("") if "DATE" in s.columns else ""
+                s = s[s["DATE_N"].str.startswith(year)].copy()
+                if s.empty:
+                    continue
+                s["CODEP_N"] = norm(s["CODEP"]) if "CODEP" in s.columns else ""
+                s["VOUCHER_N"] = norm(s["VOUCHER"]) if "VOUCHER" in s.columns else ""
+                s = s[s["CODEP_N"] != ""].copy()
+                if not s.empty:
+                    frames.append(s[["CODEP_N", "DATE_N", "VOUCHER_N", "CASH_N"]])
+        except Exception:
+            continue
+
+    if not frames:
+        return {}
+    all_cash = pd.concat(frames, ignore_index=True).drop_duplicates(
+        subset=["CODEP_N", "DATE_N", "VOUCHER_N", "CASH_N"], keep="first"
+    )
+    grouped = all_cash.groupby("CODEP_N")["CASH_N"].sum()
+    return {str(k).strip().upper(): round(float(v), 2) for k, v in grouped.items()}
+
+
 def compute_aaradhya_2026_milestones(
     con: sqlite3.Connection,
     cust_df: pd.DataFrame,
@@ -246,6 +323,7 @@ def compute_aaradhya_2026_milestones(
         "lines_all": lines_all,
         "inv_2026": inv_2026,
         "lines_2026": lines_2026,
+        "cash_bills_by_customer_2026": _load_cash_bills_by_customer_2026(con, archive_dir, year=year),
         "c_name_map": c_name_map,
         "c_area_map": c_area_map,
         "companies_added_df": companies_added_df,
@@ -388,8 +466,15 @@ def build_customer_yearbook_2026(
     all_spend = float(c_inv_all["final_amount"].sum()) if not c_inv_all.empty else c_spend
     all_orders = int(c_inv_all["invoice_key"].nunique()) if not c_inv_all.empty else c_orders
 
-    # Payment Receipts
-    total_paid_2026 = _compute_customer_payment_receipt_2026(con, ccode, year=milestones["year"])
+    # Payment Receipts (financial receipts/field receipts + cash bills mdis.CASH)
+    receipts_paid_2026 = _compute_customer_payment_receipt_2026(con, ccode, year=milestones["year"])
+    cash_bills_2026 = float((milestones.get("cash_bills_by_customer_2026") or {}).get(ccode.upper(), 0.0))
+    total_paid_2026 = round(receipts_paid_2026 + cash_bills_2026, 2)
+    paid_display = (
+        f"{format_inr(total_paid_2026)} (incl. {format_inr(cash_bills_2026)} Cash Bills)"
+        if cash_bills_2026 > 0
+        else format_inr(total_paid_2026)
+    )
 
     c_months = int(c_inv["ym"].nunique()) if not c_inv.empty else 0
     c_prods = int(c_lines["product_code"].nunique()) if not c_lines.empty else 0
@@ -491,7 +576,7 @@ def build_customer_yearbook_2026(
             "Association with Aaradhya Pharmaceuticals From": first_dt,
             "2026 Orders & Amount": f"{c_orders:,} orders | {format_inr(c_spend)}",
             "Total Purchased from Aaradhya Pharmaceuticals": f"{all_orders:,} orders | {format_inr(all_spend)}",
-            "Total Amount Paid (Payment Receipt)": format_inr(total_paid_2026),
+            "Total Amount Paid (Payment Receipt)": paid_display,
             "Product in Almost Every Order": staple_str,
             "Gifts Received (Count & Names)": gifts_summary,
             "2026 Active Months & Reach": f"{c_months}/12 months | {c_prods:,} products across {c_comps:,} companies",

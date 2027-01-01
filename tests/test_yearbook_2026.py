@@ -133,6 +133,23 @@ def test_yearbook_2026_all_roles_and_customer_privacy_scope(tmp_path) -> None:
     assert "Aaradhya 2026 — New Associations" in cust_yb["summary_metrics"]
     assert export_yearbook_2026_pdf(cust_yb).startswith(b"%PDF")
 
+    # Verify Cash Bills (mdis.csv TYPE='S', CASH > 0) are included in Payments Received
+    import hashlib
+
+    arch_dir = tmp_path / "snapshots"
+    arch_dir.mkdir(parents=True, exist_ok=True)
+    zpath = arch_dir / "yb26.zip"
+    with zipfile.ZipFile(zpath, "w") as zf:
+        zf.writestr("mdis.csv", "TYPE,CODEP,VOUCHER,DATE,CASH\nS,C101,C-99,2026-06-15,5000\n")
+    sha_z = hashlib.sha256(zpath.read_bytes()).hexdigest()
+    con.execute("UPDATE snapshots SET sha256 = ? WHERE snapshot_key = 'snap_26'", (sha_z,))
+    con.commit()
+
+    milestones_cash = compute_aaradhya_2026_milestones(con, cust_df, archive_dir=arch_dir, year="2026")
+    cust_yb_cash = build_customer_yearbook_2026(milestones_cash, customer_row=cust_df.iloc[0], con=con)
+    assert "20,000" in cust_yb_cash["summary_metrics"]["Total Amount Paid (Payment Receipt)"]
+    assert "5,000" in cust_yb_cash["summary_metrics"]["Total Amount Paid (Payment Receipt)"]
+
     # 3. Manager & Associate Yearbooks
     mgr_yb = build_associate_or_manager_yearbook_2026(
         con, milestones, user_row={"user_id": admin_id, "username": "admin", "display_name": "Hiranmaya", "role": "Administrator"}
