@@ -118,22 +118,34 @@ def test_yearbook_2026_all_roles_and_customer_privacy_scope(tmp_path) -> None:
     with zipfile.ZipFile(io.BytesIO(export_yearbook_2026_excel(org_yb))) as zf:
         assert "xl/workbook.xml" in zf.namelist()
 
-    # 2. Customer Yearbook — must NOT contain Aaradhya internal total revenue
+    # 2. Customer Yearbook — must NOT contain Aaradhya internal total revenue or removed sections
     cust_yb = build_customer_yearbook_2026(milestones, customer_row=cust_df.iloc[0], con=con)
     assert "Aaradhya 2026 Total Revenue" not in cust_yb["summary_metrics"]
+    assert "Total Amount Paid (Payment Receipt)" not in cust_yb["summary_metrics"]
+    assert "Aaradhya 2026 — Companies Added" not in cust_yb["summary_metrics"]
+    assert "Aaradhya 2026 — New Areas Explored" not in cust_yb["summary_metrics"]
+    assert "Aaradhya 2026 — New Associations" not in cust_yb["summary_metrics"]
+    assert "Aaradhya Pharmaceuticals — Companies Added (2026)" not in cust_yb["tables"]
+    assert "Aaradhya Pharmaceuticals — New Areas Explored (2026)" not in cust_yb["tables"]
+    assert "Aaradhya Pharmaceuticals — New Associations (2026)" not in cust_yb["tables"]
+
     assert cust_yb["summary_metrics"]["Association with Aaradhya Pharmaceuticals From"] == "2025-11-10"
     assert "35,000" in cust_yb["summary_metrics"]["Total Purchased from Aaradhya Pharmaceuticals"]
-    assert "15,000" in cust_yb["summary_metrics"]["Total Amount Paid (Payment Receipt)"]
     assert "LIVINAC P TAB" in cust_yb["summary_metrics"]["Product in Almost Every Order"]
     assert "PROMO GIFT PEN" in cust_yb["summary_metrics"]["Gifts Received (Count & Names)"]
     assert "Top 10 Products Ordered in 2026" in cust_yb["tables"]
-    assert "Gifts & Zero-Rate Items Received (2026)" in cust_yb["tables"]
-    assert "Aaradhya 2026 — Companies Added" in cust_yb["summary_metrics"]
-    assert "Aaradhya 2026 — New Areas Explored" in cust_yb["summary_metrics"]
-    assert "Aaradhya 2026 — New Associations" in cust_yb["summary_metrics"]
+    assert "Items Most Sold This Year (Top 10)" in cust_yb["tables"]
+    most_sold = cust_yb["tables"]["Items Most Sold This Year (Top 10)"]
+    assert not most_sold.empty
+    assert most_sold.iloc[0]["Product Name"] == "LIVINAC P TAB"
+    assert int(most_sold.iloc[0]["Count Sold"]) == 2
+    comp_keys = [k for k in cust_yb["tables"] if k.startswith("Total Companies Available at Aaradhya Pharmaceuticals")]
+    assert len(comp_keys) == 1
+    assert "Company (1)" in cust_yb["tables"][comp_keys[0]].columns
+    assert "Company (4)" in cust_yb["tables"][comp_keys[0]].columns
     assert export_yearbook_2026_pdf(cust_yb).startswith(b"%PDF")
 
-    # Verify Cash Bills (mdis.csv TYPE='S', CASH > 0) are included in Payments Received
+    # Verify Cash Bills (mdis.csv TYPE='S', CASH > 0) are included in Monthly Ordering Journey & Purchase Totals
     import hashlib
 
     arch_dir = tmp_path / "snapshots"
@@ -147,8 +159,7 @@ def test_yearbook_2026_all_roles_and_customer_privacy_scope(tmp_path) -> None:
 
     milestones_cash = compute_aaradhya_2026_milestones(con, cust_df, archive_dir=arch_dir, year="2026")
     cust_yb_cash = build_customer_yearbook_2026(milestones_cash, customer_row=cust_df.iloc[0], con=con)
-    assert "20,000" in cust_yb_cash["summary_metrics"]["Total Amount Paid (Payment Receipt)"]
-    assert "5,000" in cust_yb_cash["summary_metrics"]["Total Amount Paid (Payment Receipt)"]
+    assert "40,000" in cust_yb_cash["summary_metrics"]["Total Purchased from Aaradhya Pharmaceuticals"]
     monthly_tbl = cust_yb_cash["tables"]["Your 2026 Monthly Ordering Journey"]
     june_row = monthly_tbl[monthly_tbl["Month"] == "2026-06"]
     assert not june_row.empty

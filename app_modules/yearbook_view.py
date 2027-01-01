@@ -52,6 +52,23 @@ def _render_bundle_preview_and_downloads(bundle: dict, *, file_prefix: str, key_
     for tbl_name, df in (bundle.get("tables") or {}).items():
         st.markdown(f"**{tbl_name}**")
         if df is not None and not df.empty:
+            if "Monthly" in tbl_name and "Month" in df.columns:
+                val_c = next((c for c in df.columns if "Value" in c or "Revenue" in c or "Sales" in c), None)
+                if val_c:
+                    import plotly.express as px
+
+                    fig = px.bar(df, x="Month", y=val_c, text_auto=".2s", color_discrete_sequence=["#1D4ED8"])
+                    fig.update_layout(height=260, margin=dict(l=10, r=10, t=20, b=10))
+                    st.plotly_chart(fig, width="stretch", key=f"{key_prefix}_chart_{tbl_name[:12]}")
+            elif ("Top 10 Products" in tbl_name or "Most Sold" in tbl_name) and "Product Name" in df.columns:
+                val_c = next((c for c in ("Amount (INR)", "Count Sold", "Sale Value (INR)") if c in df.columns), None)
+                if val_c:
+                    import plotly.express as px
+
+                    sub = df.head(10).sort_values(val_c, ascending=True)
+                    fig = px.bar(sub, x=val_c, y="Product Name", orientation="h", text_auto=".2s", color_discrete_sequence=["#0F766E"])
+                    fig.update_layout(height=280, margin=dict(l=10, r=10, t=20, b=10))
+                    st.plotly_chart(fig, width="stretch", key=f"{key_prefix}_chart_{tbl_name[:12]}")
             st.dataframe(df, width="stretch", hide_index=True, alt="Yearbook data table")
         else:
             st.caption("No records for this section in 2026.")
@@ -132,10 +149,6 @@ def render_yearbook_2026_section(
 
     if "customer" in tab_by_key:
         with tab_by_key["customer"]:
-            st.info(
-                "Customer Privacy Scope: Customer Yearbooks highlight the customer's own 2026 milestones "
-                "and limit Aaradhya Pharmaceuticals highlights strictly to Companies Added, New Areas Explored, and New Associations."
-            )
             if cust is None or cust.empty:
                 st.info("No customers available.")
             else:

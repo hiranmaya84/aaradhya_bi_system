@@ -323,6 +323,38 @@ def compute_aaradhya_2026_milestones(
             ["Company", "Products", "Customers", "Revenue (INR)"]
         ]
 
+    # All distinct companies available at Aaradhya Pharmaceuticals (side-by-side 4-col grid)
+    all_comp_set = {
+        str(v[1]).strip()
+        for v in comp_map.values()
+        if v and str(v[1]).strip() and str(v[1]).strip() != "Unassigned"
+    } | comps_2026
+    all_companies_list = sorted(all_comp_set)
+    n_cols = 4
+    n_rows = (len(all_companies_list) + n_cols - 1) // n_cols if all_companies_list else 0
+    grid_data: dict[str, list[str]] = {f"Company ({c + 1})": [] for c in range(n_cols)}
+    for r_i in range(n_rows):
+        for c_i in range(n_cols):
+            idx_c = r_i + c_i * n_rows
+            grid_data[f"Company ({c_i + 1})"].append(all_companies_list[idx_c] if idx_c < len(all_companies_list) else "")
+    all_companies_grid_df = pd.DataFrame(grid_data)
+
+    # Top 10 Items Most Sold This Year (2026) by Count Sold (distinct invoice lines / orders)
+    if not lines_2026.empty:
+        most_sold_df = (
+            lines_2026.groupby(["product_code", "product_name", "company_name"], as_index=False)
+            .agg(**{"Count Sold": ("invoice_key", "count")})
+            .sort_values(["Count Sold", "product_name"], ascending=[False, True])
+            .head(10)
+            .reset_index(drop=True)
+        )
+        most_sold_df.insert(0, "Rank", range(1, len(most_sold_df) + 1))
+        most_sold_df = most_sold_df[["Rank", "product_name", "company_name", "Count Sold"]].rename(
+            columns={"product_name": "Product Name", "company_name": "Company"}
+        )
+    else:
+        most_sold_df = pd.DataFrame(columns=["Rank", "Product Name", "Company", "Count Sold"])
+
     cash_by_cust, cash_df = _load_cash_bills_2026(con, archive_dir, year=year)
     return {
         "year": year,
@@ -337,6 +369,9 @@ def compute_aaradhya_2026_milestones(
         "companies_added_df": companies_added_df,
         "new_areas_df": new_areas_df,
         "new_associations_df": new_associations_df,
+        "all_companies_list": all_companies_list,
+        "all_companies_grid_df": all_companies_grid_df,
+        "most_sold_df": most_sold_df,
         "monthly_2026": monthly_2026,
         "top_companies_2026": top_companies_2026,
         "org_kpis": {
@@ -344,6 +379,7 @@ def compute_aaradhya_2026_milestones(
             "total_orders": total_orders_2026,
             "active_customers": active_custs_2026,
             "active_products": active_prods_2026,
+            "total_companies_count": len(all_companies_list),
             "companies_added_count": len(companies_added_df),
             "new_areas_count": len(new_areas_df),
             "new_associations_count": len(new_associations_df),
@@ -595,9 +631,18 @@ def build_customer_yearbook_2026(
     gift_names = gifts_df["Gift / Free Item Name"].tolist()[:5] if not gifts_df.empty else []
     gifts_summary = f"{gift_count} ({', '.join(gift_names)})" if gift_count > 0 else "0"
 
-    # Strictly limited Aaradhya Pharmaceuticals highlights for customers:
-    # ONLY Companies Added, New Areas Explored, and New Associations (no internal revenue/profit/rep data).
-    new_assoc_public = milestones["new_associations_df"][["Association Type", "Partner / Entity Name", "Area / Scope", "Since (2026)"]].copy()
+    total_comps_avail = len(milestones.get("all_companies_list") or [])
+    comp_grid_df = milestones.get("all_companies_grid_df", pd.DataFrame())
+    most_sold_df = milestones.get("most_sold_df", pd.DataFrame(columns=["Rank", "Product Name", "Company", "Count Sold"]))
+
+    tables_out: dict[str, pd.DataFrame] = {
+        "Your 2026 Monthly Ordering Journey": c_monthly,
+        "Top 10 Products Ordered in 2026": c_top_prods,
+    }
+    if not gifts_df.empty:
+        tables_out["Gifts & Zero-Rate Items Received (2026)"] = gifts_df
+    tables_out["Items Most Sold This Year (Top 10)"] = most_sold_df
+    tables_out[f"Total Companies Available at Aaradhya Pharmaceuticals ({total_comps_avail})"] = comp_grid_df
 
     return {
         "header_title": "AARADHYA PHARMACEUTICALS - CUSTOMER YEARBOOK 2026",
@@ -608,22 +653,12 @@ def build_customer_yearbook_2026(
             "Association with Aaradhya Pharmaceuticals From": first_dt,
             "2026 Orders & Amount": f"{c_orders:,} orders | {format_inr(c_spend)}",
             "Total Purchased from Aaradhya Pharmaceuticals": f"{all_orders:,} orders | {format_inr(all_spend)}",
-            "Total Amount Paid (Payment Receipt)": paid_display,
             "Product in Almost Every Order": staple_str,
             "Gifts Received (Count & Names)": gifts_summary,
             "2026 Active Months & Reach": f"{c_months}/12 months | {c_prods:,} products across {c_comps:,} companies",
-            "Aaradhya 2026 — Companies Added": str(len(milestones["companies_added_df"])),
-            "Aaradhya 2026 — New Areas Explored": str(len(milestones["new_areas_df"])),
-            "Aaradhya 2026 — New Associations": str(len(new_assoc_public)),
+            "Total Companies Available at Aaradhya": str(total_comps_avail),
         },
-        "tables": {
-            "Top 10 Products Ordered in 2026": c_top_prods,
-            "Your 2026 Monthly Ordering Journey": c_monthly,
-            "Gifts & Zero-Rate Items Received (2026)": gifts_df,
-            "Aaradhya Pharmaceuticals — Companies Added (2026)": milestones["companies_added_df"][["Company Added", "First 2026 Activity", "Products Active"]],
-            "Aaradhya Pharmaceuticals — New Areas Explored (2026)": milestones["new_areas_df"][["New Area Explored", "First 2026 Visit / Order"]],
-            "Aaradhya Pharmaceuticals — New Associations (2026)": new_assoc_public,
-        },
+        "tables": tables_out,
     }
 
 
@@ -824,8 +859,187 @@ def build_mr_yearbook_2026(
     }
 
 
+def _make_vertical_bar_drawing(labels: list[str], values: list[float], title: str, bar_color_hex: str = "#1D4ED8"):
+    """Build a crisp ReportLab vector VerticalBarChart drawing."""
+    from reportlab.graphics.charts.barcharts import VerticalBarChart
+    from reportlab.graphics.shapes import Drawing, String
+    from reportlab.lib import colors
+
+    d = Drawing(520, 175)
+    d.add(String(10, 160, title, fontName="Helvetica-Bold", fontSize=10, fillColor=colors.HexColor("#1E3A8A")))
+    chart = VerticalBarChart()
+    chart.x = 48
+    chart.y = 26
+    chart.height = 122
+    chart.width = 455
+    chart.data = [values]
+    chart.bars[0].fillColor = colors.HexColor(bar_color_hex)
+    chart.bars[0].strokeColor = colors.HexColor(bar_color_hex)
+    chart.valueAxis.valueMin = 0
+    max_v = max(values) if values else 1.0
+    chart.valueAxis.valueMax = max_v * 1.15 if max_v > 0 else 10.0
+    chart.valueAxis.labels.fontSize = 7
+    chart.categoryAxis.categoryNames = [str(l)[-5:] if len(str(l)) > 7 else str(l) for l in labels]
+    chart.categoryAxis.labels.fontSize = 7
+    chart.categoryAxis.labels.angle = 0
+    chart.barSpacing = 2
+    d.add(chart)
+    return d
+
+
+def _make_horizontal_bar_drawing(labels: list[str], values: list[float], title: str, bar_color_hex: str = "#0F766E"):
+    """Build a crisp ReportLab vector HorizontalBarChart drawing."""
+    from reportlab.graphics.charts.barcharts import HorizontalBarChart
+    from reportlab.graphics.shapes import Drawing, String
+    from reportlab.lib import colors
+
+    d = Drawing(520, 195)
+    d.add(String(10, 180, title, fontName="Helvetica-Bold", fontSize=10, fillColor=colors.HexColor("#1E3A8A")))
+    chart = HorizontalBarChart()
+    chart.x = 165
+    chart.y = 18
+    chart.height = 152
+    chart.width = 335
+    # Reverse so #1 appears at the top
+    rev_vals = list(reversed(values))
+    rev_lbls = [str(l)[:26] for l in reversed(labels)]
+    chart.data = [rev_vals]
+    chart.bars[0].fillColor = colors.HexColor(bar_color_hex)
+    chart.bars[0].strokeColor = colors.HexColor(bar_color_hex)
+    chart.valueAxis.valueMin = 0
+    max_v = max(rev_vals) if rev_vals else 1.0
+    chart.valueAxis.valueMax = max_v * 1.15 if max_v > 0 else 10.0
+    chart.valueAxis.labels.fontSize = 7
+    chart.categoryAxis.categoryNames = rev_lbls
+    chart.categoryAxis.labels.fontSize = 7
+    d.add(chart)
+    return d
+
+
 def export_yearbook_2026_pdf(bundle: dict[str, Any]) -> bytes:
-    return build_customer_profile_pdf(bundle)
+    """Render a pictorial, visual-first Yearbook 2026 PDF with KPI cards, vector charts, and compact tables."""
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=28, rightMargin=28, topMargin=26, bottomMargin=26)
+    styles = getSampleStyleSheet()
+
+    banner_title = ParagraphStyle("YBBanner", parent=styles["Heading1"], fontSize=15, leading=18, textColor=colors.white, alignment=1)
+    banner_sub = ParagraphStyle("YBSub", parent=styles["Normal"], fontSize=9.5, leading=12, textColor=colors.HexColor("#DBEAFE"), alignment=1)
+    sec_hdr = ParagraphStyle("YBSec", parent=styles["Heading2"], fontSize=10.5, leading=13, textColor=colors.HexColor("#1E3A8A"), spaceBefore=8, spaceAfter=4)
+    kpi_lbl = ParagraphStyle("YBKpiL", parent=styles["Normal"], fontSize=7, leading=9, textColor=colors.HexColor("#475569"))
+    kpi_val = ParagraphStyle("YBKpiV", parent=styles["Normal"], fontSize=9, leading=11, textColor=colors.HexColor("#0F172A"))
+    cell_st = ParagraphStyle("YBCell", parent=styles["Normal"], fontSize=7.2, leading=9)
+    hdr_st = ParagraphStyle("YBHdr", parent=styles["Normal"], fontSize=7.5, leading=9.5, textColor=colors.white)
+
+    def _safe(txt: Any) -> str:
+        return str(txt or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("₹", "Rs.")
+
+    elements: list[Any] = []
+
+    # 1. Visual Banner Header
+    banner_tbl = Table(
+        [
+            [Paragraph(f"<b>{_safe(bundle.get('header_title', 'AARADHYA PHARMACEUTICALS - YEARBOOK 2026'))}</b>", banner_title)],
+            [Paragraph(_safe(bundle.get("title", "Yearbook 2026")), banner_sub)],
+        ],
+        colWidths=[539],
+    )
+    banner_tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#1E3A8A")),
+                ("TOPPADDING", (0, 0), (-1, 0), 10),
+                ("BOTTOMPADDING", (0, -1), (-1, -1), 10),
+                ("LEFTPADDING", (0, 0), (-1, -1), 10),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+            ]
+        )
+    )
+    elements.extend([banner_tbl, Spacer(1, 10)])
+
+    # 2. Visual KPI Cards Grid (2 columns of compact cards)
+    sm_items = list((bundle.get("summary_metrics") or {}).items())
+    if sm_items:
+        card_rows: list[list[Any]] = []
+        for i in range(0, len(sm_items), 2):
+            pair = sm_items[i : i + 2]
+            row_cells = []
+            for k, v in pair:
+                row_cells.append(
+                    Paragraph(f"<b>{_safe(k)}</b><br/><font size='9.5' color='#1E3A8A'><b>{_safe(v)}</b></font>", kpi_lbl)
+                )
+            while len(row_cells) < 2:
+                row_cells.append(Paragraph("", kpi_lbl))
+            card_rows.append(row_cells)
+        kpi_tbl = Table(card_rows, colWidths=[265, 265])
+        kpi_tbl.setStyle(
+            TableStyle(
+                [
+                    ("GRID", (0, 0), (-1, -1), 0.6, colors.HexColor("#CBD5E1")),
+                    ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F8FAFC")),
+                    ("TOPPADDING", (0, 0), (-1, -1), 6),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 8),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+                ]
+            )
+        )
+        elements.extend([kpi_tbl, Spacer(1, 10)])
+
+    # 3. Embedded Pictorial Charts from Tables
+    tables_dict = bundle.get("tables") or {}
+    for tname, df in tables_dict.items():
+        if df is None or df.empty:
+            continue
+        if "Monthly" in tname and "Month" in df.columns:
+            val_c = next((c for c in df.columns if "Value" in c or "Revenue" in c or "Sales" in c), None)
+            if val_c:
+                lbls = df["Month"].astype(str).tolist()
+                vals = pd.to_numeric(df[val_c], errors="coerce").fillna(0.0).tolist()
+                if any(v > 0 for v in vals):
+                    elements.extend([_make_vertical_bar_drawing(lbls, vals, f"{tname} ({val_c})"), Spacer(1, 8)])
+        elif ("Top 10 Products" in tname or "Most Sold" in tname) and "Product Name" in df.columns:
+            val_c = next((c for c in ("Amount (INR)", "Count Sold", "Sale Value (INR)") if c in df.columns), None)
+            if val_c:
+                sub = df.head(8)
+                lbls = sub["Product Name"].astype(str).tolist()
+                vals = pd.to_numeric(sub[val_c], errors="coerce").fillna(0.0).tolist()
+                if any(v > 0 for v in vals):
+                    elements.extend([_make_horizontal_bar_drawing(lbls, vals, f"{tname} ({val_c})"), Spacer(1, 8)])
+
+    # 4. Compact Tables
+    for tname, df in tables_dict.items():
+        if df is None or df.empty:
+            continue
+        elements.append(Paragraph(_safe(tname), sec_hdr))
+        cols = list(df.columns)
+        t_rows = [[Paragraph(f"<b>{_safe(c)}</b>", hdr_st) for c in cols]]
+        for _, r in df.head(60).iterrows():
+            t_rows.append([Paragraph(_safe(r[c]), cell_st) for c in cols])
+        col_w = 539.0 / max(len(cols), 1)
+        tbl = Table(t_rows, colWidths=[col_w] * len(cols), repeatRows=1)
+        tbl.setStyle(
+            TableStyle(
+                [
+                    ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0F766E")),
+                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]),
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ("TOPPADDING", (0, 0), (-1, -1), 3),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 4),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                ]
+            )
+        )
+        elements.extend([tbl, Spacer(1, 8)])
+
+    doc.build(elements)
+    return buf.getvalue()
 
 
 def export_yearbook_2026_excel(bundle: dict[str, Any]) -> bytes:
