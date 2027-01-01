@@ -69,15 +69,16 @@ def _load_dedup_lines_all_years(con: sqlite3.Connection) -> pd.DataFrame:
     return df
 
 
-def _load_cash_bills_by_customer_2026(
+def _load_cash_bills_2026(
     con: sqlite3.Connection,
     archive_dir: Path | None,
     *,
     year: str = YEARBOOK_YEAR,
-) -> dict[str, float]:
+) -> tuple[dict[str, float], pd.DataFrame]:
     """Extract customer cash bill amounts (mdis.csv TYPE='S' with CASH > 0) for the target year."""
+    empty_df = pd.DataFrame(columns=["customer_code", "invoice_date", "ym", "voucher", "cash_amount"])
     if archive_dir is None or not Path(archive_dir).exists():
-        return {}
+        return {}, empty_df
     import hashlib
     import zipfile
     from core.database import load_snapshots
@@ -85,10 +86,10 @@ def _load_cash_bills_by_customer_2026(
 
     snaps = load_snapshots(con)
     if snaps.empty or "sha256" not in snaps.columns:
-        return {}
+        return {}, empty_df
     needed_shas = set(snaps["sha256"].dropna().astype(str).tolist())
     if not needed_shas:
-        return {}
+        return {}, empty_df
 
     frames: list[pd.DataFrame] = []
     seen_shas: set[str] = set()
@@ -138,12 +139,17 @@ def _load_cash_bills_by_customer_2026(
             continue
 
     if not frames:
-        return {}
+        return {}, empty_df
     all_cash = pd.concat(frames, ignore_index=True).drop_duplicates(
         subset=["CODEP_N", "DATE_N", "VOUCHER_N", "CASH_N"], keep="first"
     )
-    grouped = all_cash.groupby("CODEP_N")["CASH_N"].sum()
-    return {str(k).strip().upper(): round(float(v), 2) for k, v in grouped.items()}
+    all_cash = all_cash.rename(
+        columns={"CODEP_N": "customer_code", "DATE_N": "invoice_date", "VOUCHER_N": "voucher", "CASH_N": "cash_amount"}
+    )
+    all_cash["ym"] = all_cash["invoice_date"].astype(str).str[:7]
+    grouped = all_cash.groupby("customer_code")["cash_amount"].sum()
+    by_cust = {str(k).strip().upper(): round(float(v), 2) for k, v in grouped.items()}
+    return by_cust, all_cash[["customer_code", "invoice_date", "ym", "voucher", "cash_amount"]].reset_index(drop=True)
 
 
 def compute_aaradhya_2026_milestones(
@@ -317,13 +323,15 @@ def compute_aaradhya_2026_milestones(
             ["Company", "Products", "Customers", "Revenue (INR)"]
         ]
 
+    cash_by_cust, cash_df = _load_cash_bills_2026(con, archive_dir, year=year)
     return {
         "year": year,
         "inv_all": inv_all,
         "lines_all": lines_all,
         "inv_2026": inv_2026,
         "lines_2026": lines_2026,
-        "cash_bills_by_customer_2026": _load_cash_bills_by_customer_2026(con, archive_dir, year=year),
+        "cash_bills_by_customer_2026": cash_by_cust,
+        "cash_bills_df_2026": cash_df,
         "c_name_map": c_name_map,
         "c_area_map": c_area_map,
         "companies_added_df": companies_added_df,
@@ -460,15 +468,23 @@ def build_customer_yearbook_2026(
     if not first_dt:
         first_dt = str(r.get("first_purchase") or "—")[:10]
 
-    # 2026 & All-Time Purchase Totals
-    c_spend = float(c_inv["final_amount"].sum()) if not c_inv.empty else 0.0
-    c_orders = int(c_inv["invoice_key"].nunique()) if not c_inv.empty else 0
-    all_spend = float(c_inv_all["final_amount"].sum()) if not c_inv_all.empty else c_spend
-    all_orders = int(c_inv_all["invoice_key"].nunique()) if not c_inv_all.empty else c_orders
+    cash_df_all = milestones.get("cash_bills_df_2026", pd.DataFrame())
+    c_cash = (
+        cash_df_all[cash_df_all["customer_code"].astype(str).str.upper() == ccode.upper()].copy()
+        if cash_df_all is not None and not cash_df_all.empty
+        else pd.DataFrame(columns=["customer_code", "invoice_date", "ym", "voucher", "cash_amount"])
+    )
+
+    # 2026 & All-Time Purchase Totals (including Cash Bills)
+    cash_bills_2026 = float((milestones.get("cash_bills_by_customer_2026") or {}).get(ccode.upper(), 0.0))
+    c_cash_orders = int(c_cash["voucher"].nunique()) if not c_cash.empty else 0
+    c_spend = (float(c_inv["final_amount"].sum()) if not c_inv.empty else 0.0) + cash_bills_2026
+    c_orders = (int(c_inv["invoice_key"].nunique()) if not c_inv.empty else 0) + c_cash_orders
+    all_spend = (float(c_inv_all["final_amount"].sum()) if not c_inv_all.empty else 0.0) + cash_bills_2026
+    all_orders = (int(c_inv_all["invoice_key"].nunique()) if not c_inv_all.empty else 0) + c_cash_orders
 
     # Payment Receipts (financial receipts/field receipts + cash bills mdis.CASH)
     receipts_paid_2026 = _compute_customer_payment_receipt_2026(con, ccode, year=milestones["year"])
-    cash_bills_2026 = float((milestones.get("cash_bills_by_customer_2026") or {}).get(ccode.upper(), 0.0))
     total_paid_2026 = round(receipts_paid_2026 + cash_bills_2026, 2)
     paid_display = (
         f"{format_inr(total_paid_2026)} (incl. {format_inr(cash_bills_2026)} Cash Bills)"
@@ -476,20 +492,36 @@ def build_customer_yearbook_2026(
         else format_inr(total_paid_2026)
     )
 
-    c_months = int(c_inv["ym"].nunique()) if not c_inv.empty else 0
     c_prods = int(c_lines["product_code"].nunique()) if not c_lines.empty else 0
     c_comps = int(c_lines[c_lines["company_name"] != "Unassigned"]["company_name"].nunique()) if not c_lines.empty else 0
 
-    c_monthly = (
+    m_credit = (
         c_inv.groupby("ym", as_index=False)
-        .agg(Orders=("invoice_key", "nunique"), **{"Order Value (INR)": ("final_amount", "sum")})
-        .sort_values("ym")
-        .rename(columns={"ym": "Month"})
+        .agg(credit_orders=("invoice_key", "nunique"), credit_val=("final_amount", "sum"))
         if not c_inv.empty
-        else pd.DataFrame(columns=["Month", "Orders", "Order Value (INR)"])
+        else pd.DataFrame(columns=["ym", "credit_orders", "credit_val"])
     )
-    if not c_monthly.empty:
-        c_monthly["Order Value (INR)"] = c_monthly["Order Value (INR)"].round(2)
+    m_cash = (
+        c_cash.groupby("ym", as_index=False)
+        .agg(cash_orders=("voucher", "nunique"), cash_val=("cash_amount", "sum"))
+        if not c_cash.empty
+        else pd.DataFrame(columns=["ym", "cash_orders", "cash_val"])
+    )
+    if not m_credit.empty or not m_cash.empty:
+        c_monthly = m_credit.merge(m_cash, on="ym", how="outer").fillna(0)
+        c_monthly["Orders"] = (c_monthly["credit_orders"] + c_monthly["cash_orders"]).astype(int)
+        c_monthly["Cash Bills (INR)"] = pd.to_numeric(c_monthly["cash_val"], errors="coerce").fillna(0.0).round(2)
+        c_monthly["Order Value (INR)"] = (
+            pd.to_numeric(c_monthly["credit_val"], errors="coerce").fillna(0.0)
+            + pd.to_numeric(c_monthly["cash_val"], errors="coerce").fillna(0.0)
+        ).round(2)
+        c_monthly = c_monthly.sort_values("ym").rename(columns={"ym": "Month"})[
+            ["Month", "Orders", "Order Value (INR)", "Cash Bills (INR)"]
+        ]
+        c_months = int(len(c_monthly))
+    else:
+        c_monthly = pd.DataFrame(columns=["Month", "Orders", "Order Value (INR)", "Cash Bills (INR)"])
+        c_months = 0
 
     # Top 10 Products Ordered in 2026
     c_prod_stats = (

@@ -149,6 +149,11 @@ def test_yearbook_2026_all_roles_and_customer_privacy_scope(tmp_path) -> None:
     cust_yb_cash = build_customer_yearbook_2026(milestones_cash, customer_row=cust_df.iloc[0], con=con)
     assert "20,000" in cust_yb_cash["summary_metrics"]["Total Amount Paid (Payment Receipt)"]
     assert "5,000" in cust_yb_cash["summary_metrics"]["Total Amount Paid (Payment Receipt)"]
+    monthly_tbl = cust_yb_cash["tables"]["Your 2026 Monthly Ordering Journey"]
+    june_row = monthly_tbl[monthly_tbl["Month"] == "2026-06"]
+    assert not june_row.empty
+    assert float(june_row.iloc[0]["Order Value (INR)"]) == 5000.0
+    assert float(june_row.iloc[0]["Cash Bills (INR)"]) == 5000.0
 
     # 3. Manager & Associate Yearbooks
     mgr_yb = build_associate_or_manager_yearbook_2026(
