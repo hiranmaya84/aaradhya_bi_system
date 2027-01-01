@@ -71,6 +71,7 @@ def test_yearbook_2026_all_roles_and_customer_privacy_scope(tmp_path) -> None:
         [
             {"snapshot_key": "snap_26", "invoice_key": "INV-25-1", "customer_code": "C101", "invoice_date": "2025-11-10", "product_code": "P1", "product_name": "OLD MED", "line_amount": 10000.0},
             {"snapshot_key": "snap_26", "invoice_key": "INV-26-1", "customer_code": "C101", "invoice_date": "2026-04-15", "product_code": "P2", "product_name": "LIVINAC P TAB", "line_amount": 25000.0},
+            {"snapshot_key": "snap_26", "invoice_key": "INV-26-1", "customer_code": "C101", "invoice_date": "2026-04-15", "product_code": "GIFT1", "product_name": "PROMO GIFT PEN", "line_amount": 0.0},
             {"snapshot_key": "snap_26", "invoice_key": "INV-26-2", "customer_code": "C102", "invoice_date": "2026-08-20", "product_code": "P2", "product_name": "LIVINAC P TAB", "line_amount": 18000.0},
         ]
     ).to_sql("invoice_lines", con, if_exists="replace", index=False)
@@ -88,6 +89,12 @@ def test_yearbook_2026_all_roles_and_customer_privacy_scope(tmp_path) -> None:
         """
         INSERT INTO field_visits (visit_date, representative, customer_code, customer_name, purpose, status, outcome, order_value, notes, created_at)
         VALUES ('2026-05-01', 'rahul', 'C101', 'Solonika Medical Store', 'Order', 'Completed', 'Order Booked', 12000.0, '', '2026-05-01')
+        """
+    )
+    con.execute(
+        """
+        INSERT INTO field_receipts (customer_code, customer_name, associate_name, collected_date, payment_mode, amount, created_at)
+        VALUES ('C101', 'Solonika Medical Store', 'rahul', '2026-05-10', 'UPI', 15000.0, '2026-05-10')
         """
     )
     con.commit()
@@ -112,8 +119,15 @@ def test_yearbook_2026_all_roles_and_customer_privacy_scope(tmp_path) -> None:
         assert "xl/workbook.xml" in zf.namelist()
 
     # 2. Customer Yearbook — must NOT contain Aaradhya internal total revenue
-    cust_yb = build_customer_yearbook_2026(milestones, customer_row=cust_df.iloc[0])
+    cust_yb = build_customer_yearbook_2026(milestones, customer_row=cust_df.iloc[0], con=con)
     assert "Aaradhya 2026 Total Revenue" not in cust_yb["summary_metrics"]
+    assert cust_yb["summary_metrics"]["Association with Aaradhya Pharmaceuticals From"] == "2025-11-10"
+    assert "35,000" in cust_yb["summary_metrics"]["Total Purchased from Aaradhya Pharmaceuticals"]
+    assert "15,000" in cust_yb["summary_metrics"]["Total Amount Paid (Payment Receipt)"]
+    assert "LIVINAC P TAB" in cust_yb["summary_metrics"]["Product in Almost Every Order"]
+    assert "PROMO GIFT PEN" in cust_yb["summary_metrics"]["Gifts Received (Count & Names)"]
+    assert "Top 10 Products Ordered in 2026" in cust_yb["tables"]
+    assert "Gifts & Zero-Rate Items Received (2026)" in cust_yb["tables"]
     assert "Aaradhya 2026 — Companies Added" in cust_yb["summary_metrics"]
     assert "Aaradhya 2026 — New Areas Explored" in cust_yb["summary_metrics"]
     assert "Aaradhya 2026 — New Associations" in cust_yb["summary_metrics"]

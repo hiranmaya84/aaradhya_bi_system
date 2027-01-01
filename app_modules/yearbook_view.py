@@ -148,7 +148,7 @@ def render_yearbook_2026_section(
                     key="yb_cust_sel",
                 )
                 crow = cust[cust["code"].astype(str) == sel_c].iloc[0]
-                cust_bundle = build_customer_yearbook_2026(milestones, customer_row=crow)
+                cust_bundle = build_customer_yearbook_2026(milestones, customer_row=crow, con=con)
                 _render_bundle_preview_and_downloads(
                     cust_bundle,
                     file_prefix=f"customer_{sel_c}",

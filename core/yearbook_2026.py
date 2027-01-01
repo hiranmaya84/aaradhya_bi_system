@@ -242,6 +242,8 @@ def compute_aaradhya_2026_milestones(
 
     return {
         "year": year,
+        "inv_all": inv_all,
+        "lines_all": lines_all,
         "inv_2026": inv_2026,
         "lines_2026": lines_2026,
         "c_name_map": c_name_map,
@@ -290,10 +292,68 @@ def build_company_yearbook_2026(milestones: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _compute_customer_payment_receipt_2026(
+    con: sqlite3.Connection | None,
+    customer_code: str,
+    year: str = YEARBOOK_YEAR,
+) -> float:
+    """Compute total payment receipts for a customer in the target year (or latest ledger credits)."""
+    if con is None or not customer_code:
+        return 0.0
+    cc = customer_code.strip().upper()
+    total_paid = 0.0
+
+    # 1. Field receipts recorded in 2026
+    try:
+        r_row = con.execute(
+            """SELECT COALESCE(SUM(amount), 0.0)
+               FROM field_receipts
+               WHERE UPPER(TRIM(customer_code)) = ? AND substr(collected_date, 1, 4) = ?""",
+            (cc, year),
+        ).fetchone()
+        if r_row:
+            total_paid += float(r_row[0] or 0.0)
+    except Exception:
+        pass
+
+    # 2. Financial reconciliation adjustments (receipts / credits) in 2026 from latest run
+    adj_paid = 0.0
+    try:
+        run_row = con.execute(
+            "SELECT run_id FROM financial_reconciliation_runs ORDER BY run_id DESC LIMIT 1"
+        ).fetchone()
+        if run_row:
+            rid = int(run_row[0])
+            a_row = con.execute(
+                """SELECT COALESCE(SUM(ABS(signed_amount)), 0.0)
+                   FROM financial_adjustments
+                   WHERE run_id = ? AND UPPER(TRIM(account_code)) = ?
+                     AND substr(COALESCE(tx_date, ''), 1, 4) = ?
+                     AND (signed_amount < 0 OR UPPER(COALESCE(classification, '')) LIKE '%RECEIPT%')""",
+                (rid, cc, year),
+            ).fetchone()
+            if a_row:
+                adj_paid = float(a_row[0] or 0.0)
+            if adj_paid <= 0 and total_paid <= 0:
+                m_row = con.execute(
+                    """SELECT COALESCE(ledger_credits, 0.0)
+                       FROM financial_customer_metrics
+                       WHERE run_id = ? AND UPPER(TRIM(account_code)) = ?""",
+                    (rid, cc),
+                ).fetchone()
+                if m_row:
+                    adj_paid = float(m_row[0] or 0.0)
+    except Exception:
+        pass
+
+    return round(max(total_paid, adj_paid) if (total_paid > 0 and adj_paid > 0) else (total_paid + adj_paid), 2)
+
+
 def build_customer_yearbook_2026(
     milestones: dict[str, Any],
     *,
     customer_row: pd.Series | dict[str, Any],
+    con: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
     """Build Customer-specific Yearbook 2026.
 
@@ -305,14 +365,32 @@ def build_customer_yearbook_2026(
     cname = str(r.get("customer_name") or ccode).strip()
     carea = str(r.get("area") or r.get("city") or "—").strip()
 
+    inv_all = milestones.get("inv_all", milestones["inv_2026"])
     inv_2026 = milestones["inv_2026"]
     lines_2026 = milestones["lines_2026"]
 
+    c_inv_all = inv_all[inv_all["customer_code"] == ccode].copy() if not inv_all.empty else inv_all
     c_inv = inv_2026[inv_2026["customer_code"] == ccode].copy()
     c_lines = lines_2026[lines_2026["customer_code"] == ccode].copy()
 
+    # Association start date
+    first_dt = ""
+    if not c_inv_all.empty:
+        valid_dts = [d for d in c_inv_all["invoice_date"].astype(str).tolist() if d.strip()]
+        if valid_dts:
+            first_dt = min(valid_dts)
+    if not first_dt:
+        first_dt = str(r.get("first_purchase") or "—")[:10]
+
+    # 2026 & All-Time Purchase Totals
     c_spend = float(c_inv["final_amount"].sum()) if not c_inv.empty else 0.0
     c_orders = int(c_inv["invoice_key"].nunique()) if not c_inv.empty else 0
+    all_spend = float(c_inv_all["final_amount"].sum()) if not c_inv_all.empty else c_spend
+    all_orders = int(c_inv_all["invoice_key"].nunique()) if not c_inv_all.empty else c_orders
+
+    # Payment Receipts
+    total_paid_2026 = _compute_customer_payment_receipt_2026(con, ccode, year=milestones["year"])
+
     c_months = int(c_inv["ym"].nunique()) if not c_inv.empty else 0
     c_prods = int(c_lines["product_code"].nunique()) if not c_lines.empty else 0
     c_comps = int(c_lines[c_lines["company_name"] != "Unassigned"]["company_name"].nunique()) if not c_lines.empty else 0
@@ -328,17 +406,77 @@ def build_customer_yearbook_2026(
     if not c_monthly.empty:
         c_monthly["Order Value (INR)"] = c_monthly["Order Value (INR)"].round(2)
 
-    c_top_prods = (
+    # Top 10 Products Ordered in 2026
+    c_prod_stats = (
         c_lines.groupby(["product_code", "product_name", "company_name"], as_index=False)
         .agg(Orders=("invoice_key", "nunique"), **{"Amount (INR)": ("line_amount", "sum")})
-        .sort_values("Amount (INR)", ascending=False)
-        .head(15)
-        .rename(columns={"product_code": "Product Code", "product_name": "Product Name", "company_name": "Company"})
         if not c_lines.empty
+        else pd.DataFrame(columns=["product_code", "product_name", "company_name", "Orders", "Amount (INR)"])
+    )
+    c_top_prods = (
+        c_prod_stats.sort_values(["Amount (INR)", "Orders"], ascending=[False, False])
+        .head(10)
+        .rename(columns={"product_code": "Product Code", "product_name": "Product Name", "company_name": "Company"})
+        if not c_prod_stats.empty
         else pd.DataFrame(columns=["Product Code", "Product Name", "Company", "Orders", "Amount (INR)"])
     )
     if not c_top_prods.empty:
         c_top_prods["Amount (INR)"] = c_top_prods["Amount (INR)"].round(2)
+
+    # Product present in almost every order (highest order frequency)
+    staple_str = "—"
+    if not c_prod_stats.empty and c_orders > 0:
+        by_freq = c_prod_stats.sort_values(["Orders", "Amount (INR)"], ascending=[False, False]).iloc[0]
+        freq_cnt = int(by_freq["Orders"])
+        freq_pct = min(100.0, (freq_cnt / c_orders) * 100.0)
+        staple_str = f"{by_freq['product_name']} ({freq_cnt}/{c_orders} orders · {freq_pct:.0f}%)"
+
+    # Gifts received (items with name containing 'gift' or rate/amount 0)
+    gift_rows: list[dict[str, Any]] = []
+    if not c_lines.empty:
+        is_gift = (
+            c_lines["product_name"].fillna("").astype(str).str.contains("gift", case=False, regex=False)
+            | (pd.to_numeric(c_lines["line_amount"], errors="coerce").fillna(0.0) <= 0.0)
+        )
+        g_lines = c_lines[is_gift]
+        if not g_lines.empty:
+            for pname, grp in g_lines.groupby("product_name"):
+                gift_rows.append(
+                    {
+                        "Gift / Free Item Name": str(pname or "Gift Item"),
+                        "Times Received": int(grp["invoice_key"].nunique()),
+                        "Billed Value (INR)": round(float(grp["line_amount"].sum()), 2),
+                    }
+                )
+    if con is not None:
+        try:
+            rd_rows = con.execute(
+                """SELECT gift_name, status, COALESCE(delivered_at, created_at)
+                   FROM reward_deliveries
+                   WHERE UPPER(TRIM(customer_code)) = ?
+                     AND substr(COALESCE(delivered_at, created_at, ''), 1, 4) = ?""",
+                (ccode.upper(), milestones["year"]),
+            ).fetchall()
+            for gname, gstat, gdt in rd_rows:
+                if str(gname or "").strip():
+                    gift_rows.append(
+                        {
+                            "Gift / Free Item Name": f"{str(gname).strip()} ({gstat})",
+                            "Times Received": 1,
+                            "Billed Value (INR)": 0.0,
+                        }
+                    )
+        except Exception:
+            pass
+
+    gifts_df = (
+        pd.DataFrame(gift_rows).sort_values(["Times Received", "Gift / Free Item Name"], ascending=[False, True])
+        if gift_rows
+        else pd.DataFrame(columns=["Gift / Free Item Name", "Times Received", "Billed Value (INR)"])
+    )
+    gift_count = int(gifts_df["Times Received"].sum()) if not gifts_df.empty else 0
+    gift_names = gifts_df["Gift / Free Item Name"].tolist()[:5] if not gifts_df.empty else []
+    gifts_summary = f"{gift_count} ({', '.join(gift_names)})" if gift_count > 0 else "0"
 
     # Strictly limited Aaradhya Pharmaceuticals highlights for customers:
     # ONLY Companies Added, New Areas Explored, and New Associations (no internal revenue/profit/rep data).
@@ -349,18 +487,22 @@ def build_customer_yearbook_2026(
         "title": f"2026 Partner Yearbook — {cname} ({ccode})",
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "summary_metrics": {
-            "Valued Partner": f"{cname} ({ccode})",
-            "Area / City": carea,
-            "Your 2026 Orders & Value": f"{c_orders:,} orders | {format_inr(c_spend)}",
-            "Your 2026 Active Months": f"{c_months} / 12 months",
-            "Your 2026 Product & Company Reach": f"{c_prods:,} products across {c_comps:,} companies",
+            "Customer Name & Area": f"{cname} ({ccode}) · {carea}",
+            "Association with Aaradhya Pharmaceuticals From": first_dt,
+            "2026 Orders & Amount": f"{c_orders:,} orders | {format_inr(c_spend)}",
+            "Total Purchased from Aaradhya Pharmaceuticals": f"{all_orders:,} orders | {format_inr(all_spend)}",
+            "Total Amount Paid (Payment Receipt)": format_inr(total_paid_2026),
+            "Product in Almost Every Order": staple_str,
+            "Gifts Received (Count & Names)": gifts_summary,
+            "2026 Active Months & Reach": f"{c_months}/12 months | {c_prods:,} products across {c_comps:,} companies",
             "Aaradhya 2026 — Companies Added": str(len(milestones["companies_added_df"])),
             "Aaradhya 2026 — New Areas Explored": str(len(milestones["new_areas_df"])),
             "Aaradhya 2026 — New Associations": str(len(new_assoc_public)),
         },
         "tables": {
+            "Top 10 Products Ordered in 2026": c_top_prods,
             "Your 2026 Monthly Ordering Journey": c_monthly,
-            "Your Top Ordered Products in 2026": c_top_prods,
+            "Gifts & Zero-Rate Items Received (2026)": gifts_df,
             "Aaradhya Pharmaceuticals — Companies Added (2026)": milestones["companies_added_df"][["Company Added", "First 2026 Activity", "Products Active"]],
             "Aaradhya Pharmaceuticals — New Areas Explored (2026)": milestones["new_areas_df"][["New Area Explored", "First 2026 Visit / Order"]],
             "Aaradhya Pharmaceuticals — New Associations (2026)": new_assoc_public,
