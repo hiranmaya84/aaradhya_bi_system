@@ -339,8 +339,60 @@ def compute_aaradhya_2026_milestones(
             grid_data[f"Company ({c_i + 1})"].append(all_companies_list[idx_c] if idx_c < len(all_companies_list) else "")
     all_companies_grid_df = pd.DataFrame(grid_data)
 
-    # Top 10 Items Most Sold by Aaradhya Pharmaceuticals (across all parties/customers in 2026)
-    if not lines_2026.empty:
+    # Top 10 Items Most Sold by Aaradhya Pharmaceuticals (actual units sold across all parties in 2026)
+    most_sold_df = pd.DataFrame(columns=["Rank", "Product Name", "Company", "Parties Served", "Count Sold"])
+    try:
+        mov_sale = pd.read_sql_query(
+            """SELECT product_code, movement_date, source_voucher, customer_code, quantity_out
+               FROM inventory_movements
+               WHERE movement_type = 'Sale' AND substr(movement_date, 1, 4) = ?""",
+            con,
+            params=(year,),
+        )
+    except Exception:
+        mov_sale = pd.DataFrame()
+
+    if not mov_sale.empty:
+        mov_sale = mov_sale.drop_duplicates(
+            subset=["product_code", "movement_date", "source_voucher", "customer_code", "quantity_out"],
+            keep="first",
+        ).copy()
+        mov_sale["product_code"] = mov_sale["product_code"].fillna("").astype(str).str.strip().str.upper()
+        mov_sale["quantity_out"] = pd.to_numeric(mov_sale["quantity_out"], errors="coerce").fillna(0.0)
+        mov_sale = mov_sale[mov_sale["quantity_out"] > 0].copy()
+
+    if not mov_sale.empty:
+        # Resolve human-readable product_name from inventory_products or lines_2026
+        pname_map: dict[str, str] = {}
+        try:
+            for pc, pn in con.execute("SELECT product_code, product_name FROM inventory_products").fetchall():
+                if str(pc or "").strip() and str(pn or "").strip():
+                    pname_map[str(pc).strip().upper()] = str(pn).strip()
+        except Exception:
+            pass
+        if not lines_2026.empty:
+            for pc, pn in zip(lines_2026["product_code"], lines_2026["product_name"]):
+                if pc and pn and pc not in pname_map:
+                    pname_map[pc] = pn
+
+        mov_sale["Product Name"] = mov_sale["product_code"].map(pname_map).fillna(mov_sale["product_code"])
+        mov_sale["Company"] = mov_sale["product_code"].map(lambda pc: comp_map.get(str(pc).upper(), ("", "Unassigned"))[1])
+        most_sold_df = (
+            mov_sale.groupby(["Product Name", "Company"], as_index=False)
+            .agg(
+                **{
+                    "Parties Served": ("customer_code", "nunique"),
+                    "Count Sold": ("quantity_out", "sum"),
+                }
+            )
+            .sort_values(["Count Sold", "Parties Served", "Product Name"], ascending=[False, False, True])
+            .head(10)
+            .reset_index(drop=True)
+        )
+        most_sold_df["Count Sold"] = most_sold_df["Count Sold"].round(0).astype(int)
+        most_sold_df.insert(0, "Rank", range(1, len(most_sold_df) + 1))
+        most_sold_df = most_sold_df[["Rank", "Product Name", "Company", "Parties Served", "Count Sold"]]
+    elif not lines_2026.empty:
         most_sold_df = (
             lines_2026.groupby(["product_code", "product_name", "company_name"], as_index=False)
             .agg(
@@ -357,8 +409,6 @@ def compute_aaradhya_2026_milestones(
         most_sold_df = most_sold_df[["Rank", "product_name", "company_name", "Parties Served", "Count Sold"]].rename(
             columns={"product_name": "Product Name", "company_name": "Company"}
         )
-    else:
-        most_sold_df = pd.DataFrame(columns=["Rank", "Product Name", "Company", "Parties Served", "Count Sold"])
 
     cash_by_cust, cash_df = _load_cash_bills_2026(con, archive_dir, year=year)
     return {

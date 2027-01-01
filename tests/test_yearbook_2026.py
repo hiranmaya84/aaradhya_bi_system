@@ -168,6 +168,26 @@ def test_yearbook_2026_all_roles_and_customer_privacy_scope(tmp_path) -> None:
     assert float(june_row.iloc[0]["Order Value (INR)"]) == 5000.0
     assert float(june_row.iloc[0]["Cash Bills (INR)"]) == 5000.0
 
+    # Verify inventory_movements quantity_out is summed for Items Most Sold (instead of invoice line count)
+    con.executemany(
+        """
+        INSERT INTO inventory_movements (
+            snapshot_key, movement_date, product_code, batch_number, movement_type,
+            source_voucher, quantity_in, quantity_out, signed_quantity, unit,
+            customer_code, supplier_code, confidence, source_key
+        ) VALUES (?, ?, ?, '', 'Sale', ?, 0, ?, ?, 'PCS', ?, NULL, 'Validated', ?)
+        """,
+        [
+            ("snap_26", "2026-04-15", "P2", "V1", 400.0, -400.0, "C101", "S|C101|V1|P2|1"),
+            ("snap_26", "2026-08-20", "P2", "V2", 350.0, -350.0, "C102", "S|C102|V2|P2|2"),
+        ],
+    )
+    con.commit()
+    milestones_qty = compute_aaradhya_2026_milestones(con, cust_df, archive_dir=arch_dir, year="2026")
+    cust_yb_qty = build_customer_yearbook_2026(milestones_qty, customer_row=cust_df.iloc[0], con=con)
+    ms_qty = cust_yb_qty["tables"]["Items Most Sold by Aaradhya Pharmaceuticals (All Parties)"]
+    assert int(ms_qty.iloc[0]["Count Sold"]) == 750
+
     # 3. Manager & Associate Yearbooks
     mgr_yb = build_associate_or_manager_yearbook_2026(
         con, milestones, user_row={"user_id": admin_id, "username": "admin", "display_name": "Hiranmaya", "role": "Administrator"}
