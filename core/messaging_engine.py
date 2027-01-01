@@ -1727,6 +1727,7 @@ def load_campaign_automation_rules(con: sqlite3.Connection, *, active_only: bool
 def upsert_campaign_automation_rule(
     con: sqlite3.Connection,
     *,
+    rule_id: int | None = None,
     name: str,
     campaign_type: str,
     area_filter: list[str] | str = "",
@@ -1757,6 +1758,40 @@ def upsert_campaign_automation_rule(
     seg_str = ", ".join(segment_filter) if isinstance(segment_filter, list) else str(segment_filter or "").strip()
     eff_actor = actor.strip() or (acting_user["username"] if acting_user else "system")
     now = datetime.now().isoformat(timespec="seconds")
+
+    if rule_id is not None:
+        con.execute(
+            """UPDATE campaign_automation_rules
+               SET name=?, campaign_type=?, area_filter=?, segment_filter=?, min_growth_pct=?, max_growth_pct=?,
+                   min_overdue=?, min_days_since=?, max_days_since=?, template_name=?, scheme_details=?, offer_skus=?,
+                   schedule_type=?, run_day=?, run_time=?, delivery_mode=?, create_followup_task=?, is_active=?,
+                   updated_at=?
+               WHERE rule_id=?""",
+            (
+                clean_name,
+                campaign_type,
+                area_str,
+                seg_str,
+                min_growth_pct,
+                max_growth_pct,
+                float(min_overdue or 0.0),
+                int(min_days_since or 0),
+                int(max_days_since) if max_days_since is not None else None,
+                str(template_name or "").strip(),
+                str(scheme_details or "").strip(),
+                str(offer_skus or "").strip(),
+                schedule_type,
+                run_day,
+                run_time,
+                delivery_mode,
+                1 if create_followup_task else 0,
+                1 if is_active else 0,
+                now,
+                int(rule_id),
+            ),
+        )
+        con.commit()
+        return int(rule_id)
 
     con.execute(
         """INSERT INTO campaign_automation_rules

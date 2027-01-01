@@ -339,40 +339,94 @@ def render_messaging_campaigns_section(
                 )
                 st.rerun()
 
-            with st.form("campaign_auto_rule_form"):
-                st.markdown("**Create or update automated server campaign rule**")
+            edit_opts = [0] + (rules_df["rule_id"].astype(int).tolist() if not rules_df.empty else [])
+            rule_lookup = rules_df.set_index("rule_id").to_dict("index") if not rules_df.empty else {}
+            sel_edit_id = st.selectbox(
+                "Edit existing Server Automation Rule or create new",
+                edit_opts,
+                format_func=lambda rid: "+ Create New Server Automation Rule" if rid == 0 else f"Edit #{rid} · {rule_lookup[rid]['name']}",
+                key="auto_r_edit_sel",
+            )
+            cur_r = rule_lookup.get(sel_edit_id, {}) if sel_edit_id else {}
+            f_key_sfx = f"edit_{sel_edit_id}"
+
+            def _idx(opts_list: list[str], val: str, default: int = 0) -> int:
+                return opts_list.index(val) if val in opts_list else default
+
+            camp_opts = list(CAMPAIGN_TYPES)
+            sched_opts = ["Daily", "Weekly", "Monthly"]
+            day_opts = ["ALL", "Mon-Sat", "1st", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+            mode_opts = ["Queue & Webhook If Enabled", "Tasks & Queue Only"]
+            pre_segs = [
+                s.strip()
+                for s in str(cur_r.get("segment_filter") or "").split(",")
+                if s.strip() and s.strip() in seg_choices
+            ]
+            pre_ming = "" if pd.isna(cur_r.get("min_growth_pct")) or cur_r.get("min_growth_pct") is None else str(cur_r.get("min_growth_pct"))
+            pre_maxg = "" if pd.isna(cur_r.get("max_growth_pct")) or cur_r.get("max_growth_pct") is None else str(cur_r.get("max_growth_pct"))
+            pre_maxd = "" if pd.isna(cur_r.get("max_days_since")) or cur_r.get("max_days_since") is None else str(int(cur_r.get("max_days_since")))
+
+            with st.form(f"campaign_auto_rule_form_{f_key_sfx}"):
+                st.markdown(
+                    f"**Editing Rule #{sel_edit_id}: {cur_r.get('name', '')}**"
+                    if sel_edit_id
+                    else "**Create new automated server campaign rule**"
+                )
                 r1, r2, r3 = st.columns(3)
-                r_name = r1.text_input("Rule name", placeholder="e.g. Padampur Declining Growth Offer")
-                r_camp = r2.selectbox("Campaign type", list(CAMPAIGN_TYPES), key="auto_r_camp")
-                r_areas = r3.text_input("Area / City filter (comma-separated, blank=all)", placeholder="e.g. Padampur, Sohela")
+                r_name = r1.text_input("Rule name", value=str(cur_r.get("name") or ""), placeholder="e.g. Padampur Declining Growth Offer")
+                r_camp = r2.selectbox(
+                    "Campaign type",
+                    camp_opts,
+                    index=_idx(camp_opts, str(cur_r.get("campaign_type") or "")),
+                    key=f"auto_r_camp_{f_key_sfx}",
+                )
+                r_areas = r3.text_input(
+                    "Area / City filter (comma-separated, blank=all)",
+                    value=str(cur_r.get("area_filter") or ""),
+                    placeholder="e.g. Padampur, Sohela",
+                )
 
                 r4, r5, r6 = st.columns(3)
-                r_segs = r4.multiselect("Behaviour segments (blank=all)", seg_choices, key="auto_r_segs")
-                r_ming = r5.text_input("Min growth rate % (optional)", placeholder="e.g. -50")
-                r_maxg = r6.text_input("Max growth rate % (optional)", placeholder="e.g. -10")
+                r_segs = r4.multiselect("Behaviour segments (blank=all)", seg_choices, default=pre_segs, key=f"auto_r_segs_{f_key_sfx}")
+                r_ming = r5.text_input("Min growth rate % (optional)", value=pre_ming, placeholder="e.g. -50")
+                r_maxg = r6.text_input("Max growth rate % (optional)", value=pre_maxg, placeholder="e.g. -10")
 
                 r7, r8, r9 = st.columns(3)
-                r_min_ov = r7.number_input("Min overdue (₹)", min_value=0.0, value=0.0, step=500.0, key="auto_r_ov")
-                r_min_days = r8.number_input("Min inactive days", min_value=0, value=0, step=5, key="auto_r_days")
-                r_sched = r9.selectbox("Schedule", ["Daily", "Weekly", "Monthly"], key="auto_r_sched")
+                r_min_ov = r7.number_input("Min overdue (₹)", min_value=0.0, value=float(cur_r.get("min_overdue") or 0.0), step=500.0, key=f"auto_r_ov_{f_key_sfx}")
+                r_min_days = r8.number_input("Min inactive days", min_value=0, value=int(cur_r.get("min_days_since") or 0), step=5, key=f"auto_r_days_{f_key_sfx}")
+                r_max_days = r9.text_input("Max inactive days (optional)", value=pre_maxd, placeholder="e.g. 90")
 
                 r10, r11, r12 = st.columns(3)
-                r_day = r10.selectbox("Run day", ["ALL", "Mon-Sat", "1st", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], key="auto_r_day")
-                r_time = r11.text_input("Run time (HH:MM 24h)", value="09:30", key="auto_r_time")
-                r_mode = r12.selectbox(
+                r_sched = r10.selectbox("Schedule", sched_opts, index=_idx(sched_opts, str(cur_r.get("schedule_type") or "Daily")), key=f"auto_r_sched_{f_key_sfx}")
+                r_day = r11.selectbox("Run day", day_opts, index=_idx(day_opts, str(cur_r.get("run_day") or "ALL")), key=f"auto_r_day_{f_key_sfx}")
+                r_time = r12.text_input("Run time (HH:MM 24h)", value=str(cur_r.get("run_time") or "09:30"), key=f"auto_r_time_{f_key_sfx}")
+
+                r13, r14, r15 = st.columns(3)
+                r_mode = r13.selectbox(
                     "Delivery mode",
-                    ["Queue & Webhook If Enabled", "Tasks & Queue Only"],
-                    key="auto_r_mode",
+                    mode_opts,
+                    index=_idx(mode_opts, str(cur_r.get("delivery_mode") or mode_opts[0])),
+                    key=f"auto_r_mode_{f_key_sfx}",
                 )
-                r_scheme = st.text_input("Scheme / message benefit", value="10+2 Bonus Slab Offer", key="auto_r_scheme")
+                r_tpl = r14.text_input("Template name (optional)", value=str(cur_r.get("template_name") or ""))
+                r_skus = r15.text_input("Offer SKUs (optional)", value=str(cur_r.get("offer_skus") or ""))
+
+                r_scheme = st.text_input("Scheme / message benefit", value=str(cur_r.get("scheme_details") or "10+2 Bonus Slab Offer"))
                 c_task, c_act = st.columns(2)
-                r_create_task = c_task.checkbox("Also create Action Centre follow-up task for Associate", value=True)
-                r_active = c_act.checkbox("Rule active", value=True)
+                r_create_task = c_task.checkbox(
+                    "Also create Action Centre follow-up task for Associate",
+                    value=bool(int(cur_r.get("create_followup_task", 1))) if cur_r else True,
+                )
+                r_active = c_act.checkbox(
+                    "Rule active",
+                    value=bool(int(cur_r.get("is_active", 1))) if cur_r else True,
+                )
 
                 if st.form_submit_button("Save Server Automation Rule", type="primary"):
                     try:
                         upsert_campaign_automation_rule(
                             con,
+                            rule_id=int(sel_edit_id) if sel_edit_id else None,
                             name=r_name,
                             campaign_type=r_camp,
                             area_filter=r_areas,
@@ -381,7 +435,10 @@ def render_messaging_campaigns_section(
                             max_growth_pct=float(r_maxg) if r_maxg.strip() else None,
                             min_overdue=float(r_min_ov),
                             min_days_since=int(r_min_days),
+                            max_days_since=int(r_max_days) if r_max_days.strip() else None,
+                            template_name=r_tpl,
                             scheme_details=r_scheme,
+                            offer_skus=r_skus,
                             schedule_type=r_sched,
                             run_day=r_day,
                             run_time=r_time,
