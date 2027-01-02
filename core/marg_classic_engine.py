@@ -229,23 +229,42 @@ def compute_marg_classic_dashboard_data(
     except Exception:
         pass
 
-    # Sales Trend Analysis (daily)
-    cur_trend = (
-        cur_inv.groupby("invoice_date", as_index=False)["final_amount"]
-        .sum()
-        .sort_values("invoice_date")
-        .rename(columns={"invoice_date": "Date", "final_amount": "Current Sales"})
+    # Sales Trend Analysis (daily, aligned by day offset so Current vs Compare overlay cleanly)
+    cur_dates = pd.date_range(start_date, end_date, freq="D")
+    cmp_dates = pd.date_range(cmp_start_date, cmp_end_date, freq="D")
+
+    cur_daily_map = (
+        cur_inv.groupby("invoice_date")["final_amount"].sum().to_dict()
         if not cur_inv.empty
-        else pd.DataFrame(columns=["Date", "Current Sales"])
+        else {}
     )
-    cmp_trend = (
-        cmp_inv.groupby("invoice_date", as_index=False)["final_amount"]
-        .sum()
-        .sort_values("invoice_date")
-        .rename(columns={"invoice_date": "Date", "final_amount": "Compare Sales"})
+    cmp_daily_map = (
+        cmp_inv.groupby("invoice_date")["final_amount"].sum().to_dict()
         if not cmp_inv.empty
-        else pd.DataFrame(columns=["Date", "Compare Sales"])
+        else {}
     )
+    trend_rows: list[dict[str, Any]] = []
+    for idx_d, d_cur in enumerate(cur_dates):
+        d_cur_str = d_cur.strftime("%Y-%m-%d")
+        d_cmp_str = cmp_dates[idx_d].strftime("%Y-%m-%d") if idx_d < len(cmp_dates) else ""
+        trend_rows.append(
+            {
+                "DayLabel": d_cur.strftime("%d %b"),
+                "Date": d_cur_str,
+                "Current Sales": round(float(cur_daily_map.get(d_cur_str, 0.0)), 2),
+                "Compare Sales": round(float(cmp_daily_map.get(d_cmp_str, 0.0)), 2) if d_cmp_str else 0.0,
+            }
+        )
+    trend_df = pd.DataFrame(trend_rows)
+
+    # Sparkline series for Sales Analysis (daily sales & daily bills)
+    cur_bills_map = (
+        cur_inv.groupby("invoice_date")["invoice_key"].nunique().to_dict()
+        if not cur_inv.empty
+        else {}
+    )
+    spark_sales = [float(cur_daily_map.get(d.strftime("%Y-%m-%d"), 0.0)) for d in cur_dates[-10:]]
+    spark_bills = [float(cur_bills_map.get(d.strftime("%Y-%m-%d"), 0)) for d in cur_dates[-10:]]
 
     # Sales by Customer Type (Segment)
     if not cur_inv.empty:
@@ -260,19 +279,29 @@ def compute_marg_classic_dashboard_data(
     else:
         seg_df = pd.DataFrame({"Customer Type": ["Others"], "Sales": [0.0]})
 
-    # Recent Top Sales Invoices
+    # Recent Top Sales Invoices (including Items & Qty)
     if not cur_inv.empty:
         line_agg = (
             cur_lines.groupby("invoice_key", as_index=False).agg(Items=("product_code", "nunique"))
             if not cur_lines.empty
             else pd.DataFrame(columns=["invoice_key", "Items"])
         )
+        qty_by_vouch: dict[str, float] = {}
+        if not cur_mov.empty and "source_voucher" in cur_mov.columns:
+            for v, q in zip(cur_mov["source_voucher"].astype(str).str.strip(), cur_mov["quantity_out"]):
+                if v:
+                    qty_by_vouch[v] = qty_by_vouch.get(v, 0.0) + float(q or 0.0)
+
         inv_top = cur_inv.sort_values(["invoice_date", "final_amount"], ascending=[False, False]).head(15).copy()
         if not line_agg.empty:
             inv_top = inv_top.merge(line_agg, on="invoice_key", how="left")
         else:
             inv_top["Items"] = 0
         inv_top["Items"] = pd.to_numeric(inv_top["Items"], errors="coerce").fillna(0).astype(int)
+        # Match voucher part of invoice_key (e.g. '2026-12-28|INV-2' or 'INV-2')
+        inv_top["Qty"] = inv_top["invoice_key"].astype(str).map(
+            lambda ik: int(round(qty_by_vouch.get(ik, qty_by_vouch.get(ik.split("|")[-1].strip(), 0.0))))
+        )
         recent_invoices_df = pd.DataFrame(
             {
                 "Invoice No.": inv_top["invoice_key"].astype(str),
@@ -280,10 +309,11 @@ def compute_marg_classic_dashboard_data(
                 "Customer Name": inv_top["customer_code"].map(c_name_map).fillna(inv_top["customer_code"]),
                 "Amount (₹)": inv_top["final_amount"].round(2),
                 "Items": inv_top["Items"],
+                "Qty": inv_top["Qty"],
             }
         )
     else:
-        recent_invoices_df = pd.DataFrame(columns=["Invoice No.", "Date", "Customer Name", "Amount (₹)", "Items"])
+        recent_invoices_df = pd.DataFrame(columns=["Invoice No.", "Date", "Customer Name", "Amount (₹)", "Items", "Qty"])
 
     return {
         "cur": cur_s,
@@ -307,8 +337,9 @@ def compute_marg_classic_dashboard_data(
         },
         "top_customers_df": top_customers_df,
         "os_info": os_info,
-        "cur_trend": cur_trend,
-        "cmp_trend": cmp_trend,
+        "trend_df": trend_df,
+        "spark_sales": spark_sales,
+        "spark_bills": spark_bills,
         "seg_df": seg_df,
         "recent_invoices_df": recent_invoices_df,
         "new_customers_df": new_custs_df,

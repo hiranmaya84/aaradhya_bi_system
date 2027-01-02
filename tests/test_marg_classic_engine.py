@@ -74,6 +74,10 @@ def test_marg_classic_dashboard_data_and_excel_export(tmp_path) -> None:
     assert len(data["top_customers_df"]) == 2
     assert len(data["new_customers_df"]) == 1
     assert data["new_customers_df"].iloc[0]["Customer Name"] == "Sahu Medical Hall"
+    assert "Qty" in data["recent_invoices_df"].columns
+    assert int(data["recent_invoices_df"]["Qty"].sum()) == 150
+    assert not data["trend_df"].empty
+    assert len(data["spark_sales"]) > 0
 
     xlsx = export_marg_classic_excel(data, start_date="2026-12-24", end_date="2027-01-02")
     with zipfile.ZipFile(io.BytesIO(xlsx)) as zf:
