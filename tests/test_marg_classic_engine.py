@@ -50,10 +50,42 @@ def test_marg_classic_dashboard_data_and_excel_export(tmp_path) -> None:
     )
     con.commit()
 
+    # Add financial reconciliation run & customer metrics to test O/S & Aging buckets
+    con.execute(
+        """
+        INSERT INTO financial_reconciliation_runs (
+            run_id, run_at, run_by, snapshot_key, source_file, source_sha256, reporting_date,
+            method_version, debtor_account_count, reconciled_accounts, exception_accounts,
+            total_debtor_ledger, total_bill_outstanding, total_unallocated_credits,
+            total_unallocated_advances, quarantined_pending_rows, status
+        ) VALUES (
+            1, '2027-01-02T00:00:00', 'test', 'snap_1', 'fin.zip', 'finsha', '2027-01-02',
+            'v1', 1, 1, 0, 100000.0, 100000.0, 0.0, 0.0, 0, 'COMPLETED'
+        )
+        """
+    )
+    con.execute(
+        """
+        INSERT INTO financial_customer_metrics (
+            run_id, account_code, account_name, account_group, control_category,
+            excluded_from_customer_ci, ledger_opening, ledger_debits, ledger_credits,
+            ledger_closing, open_bill_outstanding, unallocated_advances, unallocated_credits,
+            other_adjustments, reconciliation_diff, reconciliation_status,
+            bucket_not_due, bucket_current, bucket_1_30, bucket_31_60, bucket_61_90, bucket_90_plus
+        ) VALUES (
+            1, 'C1', 'Saisradha Medical Store', 'SUNDRY DEBTORS', 'RECEIVABLE',
+            0, 0, 100000, 0, 100000, 100000, 0, 0, 0, 0, 'Reconciled',
+            20000, 10000, 25000, 15000, 10000, 20000
+        )
+        """
+    )
+    con.commit()
+
+    # Intentionally omit first_purchase from cust_df to verify invoice_sales fallback
     cust_df = pd.DataFrame(
         [
-            {"code": "C1", "customer_name": "Saisradha Medical Store", "segment": "Retailer", "days_since": 5, "first_purchase": "2026-01-10", "total_sales": 25000.0},
-            {"code": "C2", "customer_name": "Sahu Medical Hall", "segment": "Stockists", "days_since": 1, "first_purchase": "2027-01-01", "total_sales": 25000.0},
+            {"code": "C1", "customer_name": "Saisradha Medical Store", "segment": "Retailer", "days_since": 5, "total_sales": 25000.0},
+            {"code": "C2", "customer_name": "Sahu Medical Hall", "segment": "Stockists", "days_since": 1, "total_sales": 25000.0},
         ]
     )
 
@@ -78,6 +110,10 @@ def test_marg_classic_dashboard_data_and_excel_export(tmp_path) -> None:
     assert int(data["recent_invoices_df"]["Qty"].sum()) == 150
     assert not data["trend_df"].empty
     assert len(data["spark_sales"]) > 0
+    assert data["os_info"]["total_os"] == 100000.0
+    assert data["os_info"]["overdue_os"] == 70000.0
+    assert data["os_info"]["buckets"]["0 - 30 Days"] == 55000.0
+    assert data["os_info"]["buckets"]["Above 90 days"] == 20000.0
 
     xlsx = export_marg_classic_excel(data, start_date="2026-12-24", end_date="2027-01-02")
     with zipfile.ZipFile(io.BytesIO(xlsx)) as zf:

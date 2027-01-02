@@ -143,12 +143,42 @@ def compute_marg_classic_dashboard_data(
             cmp_set = set(cmp_inv["customer_code"].unique())
             retention_pct = round(len(cur_set & cmp_set) / len(cmp_set) * 100.0, 1)
 
+    # New customers in [start_date, end_date] from invoice_sales MIN(invoice_date)
+    try:
+        all_cust_first = pd.read_sql_query(
+            """SELECT customer_code, MIN(invoice_date) AS first_date, SUM(final_amount) AS total_sales
+               FROM invoice_sales
+               WHERE snapshot_key = ?
+               GROUP BY customer_code""",
+            con,
+            params=(snapshot_key,),
+        )
+    except Exception:
+        all_cust_first = pd.DataFrame(columns=["customer_code", "first_date", "total_sales"])
+
+    if not all_cust_first.empty:
+        all_cust_first["first_date"] = all_cust_first["first_date"].fillna("").astype(str).str[:10]
+        nc_rows = all_cust_first[
+            (all_cust_first["first_date"] >= start_date) & (all_cust_first["first_date"] <= end_date)
+        ].copy()
+        if not nc_rows.empty:
+            nc_rows["total_sales"] = pd.to_numeric(nc_rows["total_sales"], errors="coerce").fillna(0.0)
+            nc_rows = nc_rows.sort_values(["first_date", "total_sales"], ascending=[False, False]).head(5)
+            new_custs_df = pd.DataFrame(
+                {
+                    "Customer Name": nc_rows["customer_code"].map(c_name_map).fillna(nc_rows["customer_code"]),
+                    "Date": nc_rows["first_date"],
+                    "Type": nc_rows["customer_code"].map(c_type_map).fillna("Retailer"),
+                    "Amount (INR)": nc_rows["total_sales"].round(2),
+                }
+            )
+
     if cust_df is not None and not cust_df.empty:
         if "days_since" in cust_df.columns:
             ds = pd.to_numeric(cust_df["days_since"], errors="coerce").dropna()
             if not ds.empty:
                 avg_days_since = round(float(ds.mean()), 0)
-        if "first_purchase" in cust_df.columns:
+        if new_custs_df.empty and "first_purchase" in cust_df.columns:
             fp = cust_df["first_purchase"].fillna("").astype(str).str[:10]
             nc_mask = (fp >= start_date) & (fp <= end_date)
             nc = cust_df[nc_mask].copy()
@@ -192,40 +222,45 @@ def compute_marg_classic_dashboard_data(
         "buckets": {"0 - 30 Days": 0.0, "31 - 60 Days": 0.0, "61 - 90 Days": 0.0, "Above 90 days": 0.0},
     }
     try:
-        r_row = con.execute("SELECT run_id FROM financial_reconciliation_runs ORDER BY run_id DESC LIMIT 1").fetchone()
-        if r_row:
-            rid = int(r_row[0])
-            fcm = pd.read_sql_query(
-                """SELECT account_code, ledger_closing, bill_outstanding,
-                          bucket_current, bucket_1_30, bucket_31_60, bucket_61_90, bucket_90_plus
-                   FROM financial_customer_metrics WHERE run_id = ?""",
-                con,
-                params=(rid,),
-            )
-            if not fcm.empty:
-                for col in ("ledger_closing", "bill_outstanding", "bucket_current", "bucket_1_30", "bucket_31_60", "bucket_61_90", "bucket_90_plus"):
-                    fcm[col] = pd.to_numeric(fcm[col], errors="coerce").fillna(0.0)
-                pos = fcm[fcm["bill_outstanding"] > 0]
-                b_0_30 = float((pos["bucket_current"] + pos["bucket_1_30"]).sum())
-                b_31_60 = float(pos["bucket_31_60"].sum())
-                b_61_90 = float(pos["bucket_61_90"].sum())
-                b_90_plus = float(pos["bucket_90_plus"].sum())
-                tot_os = float(pos["bill_outstanding"].sum())
-                overdue_os = b_31_60 + b_61_90 + b_90_plus
-                os_info = {
-                    "total_os": round(tot_os, 2),
-                    "overdue_os": round(overdue_os, 2),
-                    "current_os": round(b_0_30, 2),
-                    "os_customers": int(len(pos)),
-                    "overdue_customers": int((pos["bucket_31_60"] + pos["bucket_61_90"] + pos["bucket_90_plus"] > 0).sum()),
-                    "overdue_pct": round((overdue_os / tot_os * 100.0), 2) if tot_os > 0 else 0.0,
-                    "buckets": {
-                        "0 - 30 Days": round(b_0_30, 2),
-                        "31 - 60 Days": round(b_31_60, 2),
-                        "61 - 90 Days": round(b_61_90, 2),
-                        "Above 90 days": round(b_90_plus, 2),
-                    },
-                }
+        from core.financial_reconciliation import load_financial_customer_metrics
+
+        fcm = load_financial_customer_metrics(con)
+        if not fcm.empty:
+            for col in (
+                "open_bill_outstanding",
+                "bucket_not_due",
+                "bucket_current",
+                "bucket_1_30",
+                "bucket_31_60",
+                "bucket_61_90",
+                "bucket_90_plus",
+            ):
+                if col not in fcm.columns:
+                    fcm[col] = 0.0
+                fcm[col] = pd.to_numeric(fcm[col], errors="coerce").fillna(0.0)
+            pos = fcm[fcm["open_bill_outstanding"] > 0]
+            b_not_due = float((pos["bucket_not_due"] + pos["bucket_current"]).sum())
+            b_1_30 = float(pos["bucket_1_30"].sum())
+            b_0_30 = b_not_due + b_1_30
+            b_31_60 = float(pos["bucket_31_60"].sum())
+            b_61_90 = float(pos["bucket_61_90"].sum())
+            b_90_plus = float(pos["bucket_90_plus"].sum())
+            tot_os = float(pos["open_bill_outstanding"].sum())
+            overdue_os = b_1_30 + b_31_60 + b_61_90 + b_90_plus
+            os_info = {
+                "total_os": round(tot_os, 2),
+                "overdue_os": round(overdue_os, 2),
+                "current_os": round(b_not_due, 2),
+                "os_customers": int(len(pos)),
+                "overdue_customers": int((pos["bucket_1_30"] + pos["bucket_31_60"] + pos["bucket_61_90"] + pos["bucket_90_plus"] > 0).sum()),
+                "overdue_pct": round((overdue_os / tot_os * 100.0), 2) if tot_os > 0 else 0.0,
+                "buckets": {
+                    "0 - 30 Days": round(b_0_30, 2),
+                    "31 - 60 Days": round(b_31_60, 2),
+                    "61 - 90 Days": round(b_61_90, 2),
+                    "Above 90 days": round(b_90_plus, 2),
+                },
+            }
     except Exception:
         pass
 
