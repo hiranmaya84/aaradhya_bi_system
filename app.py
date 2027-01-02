@@ -19,6 +19,7 @@ from app_modules.customer_view import (
     render_reorder_cadence_tab,
 )
 from app_modules.dashboard import render_management_dashboard
+from app_modules.marg_classic_dashboard import render_marg_classic_dashboard
 from app_modules.financial_reconciliation_view import (
     render_financial_reconciliation_dashboard,
 )
@@ -306,9 +307,20 @@ if cust.empty:
     st.stop()
 
 if selected_section == "Management Dashboard":
-    render_management_dashboard(
-        CON, selected, key, cust, monthly, CFG, current_user=current_user, archive_dir=ARCHIVE_DIR
-    )
+    ui_mode = st.segmented_control(
+        "Dashboard UI Switcher",
+        ["Aaradhya Modern UI", "Marg ERP AI+ Classic UI"],
+        default="Aaradhya Modern UI",
+        key="dashboard_ui_switcher",
+    ) or "Aaradhya Modern UI"
+    if ui_mode == "Marg ERP AI+ Classic UI":
+        render_marg_classic_dashboard(
+            CON, selected, key, cust, monthly, CFG, current_user=current_user, archive_dir=ARCHIVE_DIR
+        )
+    else:
+        render_management_dashboard(
+            CON, selected, key, cust, monthly, CFG, current_user=current_user, archive_dir=ARCHIVE_DIR
+        )
 
 elif selected_section == "Sales Intelligence":
     render_sales_intelligence_tab(CON, ARCHIVE_DIR, selected, key, cust, monthly, CFG)
