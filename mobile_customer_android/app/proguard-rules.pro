@@ -1,0 +1,1 @@
+-keep class com.aaradhya.b2bcustomer.** { *; }

@@ -37,6 +37,15 @@ from core.mobile_sync import (
     stop_mobile_impersonation_token,
     validate_mobile_token,
 )
+from core.customer_portal_api import (
+    authenticate_customer,
+    get_customer_catalog_payload,
+    get_customer_dashboard_payload,
+    get_customer_ledger_payload,
+    get_customer_orders_payload,
+    place_customer_order,
+    validate_customer_token,
+)
 
 ROOT_DIR = Path(__file__).resolve().parent
 PWA_DIR = ROOT_DIR / "mobile_pwa"
@@ -1258,6 +1267,109 @@ async def api_mobile_messaging_waha_logout(request: Request):
         con.close()
 
 
+async def api_customer_login(request: Request):
+    try:
+        body: dict[str, Any] = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+    identifier = str(body.get("identifier") or body.get("customer_code") or body.get("phone") or "").strip()
+    passcode = str(body.get("passcode") or body.get("password") or "").strip()
+    if not identifier:
+        return JSONResponse({"error": "Customer code or phone number is required."}, status_code=400)
+    con = _open_db()
+    try:
+        res = authenticate_customer(con, identifier=identifier, passcode=passcode)
+        if not res:
+            return JSONResponse({"error": "Invalid customer code/phone or PIN."}, status_code=401)
+        return JSONResponse(res, status_code=200)
+    finally:
+        con.close()
+
+
+async def api_customer_dashboard(request: Request):
+    token = _extract_bearer(request)
+    con = _open_db()
+    try:
+        cust = validate_customer_token(con, token)
+        if not cust:
+            return JSONResponse({"error": "Unauthorized customer session."}, status_code=401)
+        paths = get_app_paths(ROOT_DIR)
+        cfg = load_config(ROOT_DIR / "config.yaml")
+        payload = get_customer_dashboard_payload(
+            con, customer=cust, archive_dir=paths["archive_dir"], cfg=cfg
+        )
+        return JSONResponse(payload, status_code=200)
+    finally:
+        con.close()
+
+
+async def api_customer_catalog(request: Request):
+    token = _extract_bearer(request)
+    con = _open_db()
+    try:
+        cust = validate_customer_token(con, token)
+        if not cust:
+            return JSONResponse({"error": "Unauthorized customer session."}, status_code=401)
+        q = str(request.query_params.get("q") or "").strip()
+        category = str(request.query_params.get("category") or "All").strip()
+        limit = int(request.query_params.get("limit", "120") or 120)
+        paths = get_app_paths(ROOT_DIR)
+        items = get_customer_catalog_payload(
+            con, query=q, category=category, limit=max(1, min(limit, 300)), archive_dir=paths["archive_dir"]
+        )
+        return JSONResponse({"items": items, "count": len(items)}, status_code=200)
+    finally:
+        con.close()
+
+
+async def api_customer_orders(request: Request):
+    token = _extract_bearer(request)
+    con = _open_db()
+    try:
+        cust = validate_customer_token(con, token)
+        if not cust:
+            return JSONResponse({"error": "Unauthorized customer session."}, status_code=401)
+        if request.method == "POST":
+            try:
+                body: dict[str, Any] = await request.json()
+            except Exception:
+                return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+            items = body.get("items") or []
+            delivery_mode = str(body.get("delivery_mode") or "Standard")
+            payment_mode = str(body.get("payment_mode") or "Credit")
+            try:
+                order = place_customer_order(
+                    con,
+                    customer_code=cust["customer_code"],
+                    customer_name=cust["customer_name"],
+                    delivery_mode=delivery_mode,
+                    payment_mode=payment_mode,
+                    items=items,
+                )
+                trigger_cloud_sync_async(get_app_paths(ROOT_DIR)["db_path"])
+                return JSONResponse({"order": order}, status_code=201)
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
+        orders = get_customer_orders_payload(con, customer_code=cust["customer_code"])
+        return JSONResponse({"orders": orders}, status_code=200)
+    finally:
+        con.close()
+
+
+async def api_customer_ledger(request: Request):
+    token = _extract_bearer(request)
+    con = _open_db()
+    try:
+        cust = validate_customer_token(con, token)
+        if not cust:
+            return JSONResponse({"error": "Unauthorized customer session."}, status_code=401)
+        cfg = load_config(ROOT_DIR / "config.yaml")
+        payload = get_customer_ledger_payload(con, customer_code=cust["customer_code"], cfg=cfg)
+        return JSONResponse(payload, status_code=200)
+    finally:
+        con.close()
+
+
 def build_mobile_routes() -> list[Route]:
     return [
         Route("/mobile", mobile_redirect, methods=["GET"]),
@@ -1297,6 +1409,11 @@ def build_mobile_routes() -> list[Route]:
         Route("/api/mobile/messaging/waha/status", api_mobile_messaging_waha_status, methods=["GET"]),
         Route("/api/mobile/messaging/waha/qr", api_mobile_messaging_waha_qr, methods=["POST"]),
         Route("/api/mobile/messaging/waha/logout", api_mobile_messaging_waha_logout, methods=["POST"]),
+        Route("/api/customer/login", api_customer_login, methods=["POST"]),
+        Route("/api/customer/dashboard", api_customer_dashboard, methods=["GET"]),
+        Route("/api/customer/catalog", api_customer_catalog, methods=["GET"]),
+        Route("/api/customer/orders", api_customer_orders, methods=["GET", "POST"]),
+        Route("/api/customer/ledger", api_customer_ledger, methods=["GET"]),
     ]
 
 
